@@ -52,4 +52,8 @@ test('keeps what GitHub said before when it does not answer', async () => {
   await session.askGitHub({ isUrgent: true })
   assert.equal(session.found.changes[0].parts[0].pull.number, 1)
   assert.equal(session.found.github.problem, "GitHub didn't answer in time.")
+  session.others.ask = async () => { throw new Error('It speaks another language now.') }
+  await session.askGitHub({ isUrgent: true })
+  assert.equal(session.found.changes[0].parts[0].pull.number, 1)
+  assert.equal(session.found.github.problem, "Couldn't read what GitHub answered. It speaks another language now.")
 })

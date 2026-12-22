@@ -59,7 +59,8 @@ test('knows which files were there before the task, as long as nobody touched th
     { id: 'one', folder, start: { head: 'x', changes } },
     { id: 'unread', folder: parent, start: { repos: { api: null } } },
     { id: 'old', folder, start: null },
+    { id: 'strange', folder, start: { head: 'x', changes: 'another format' } },
     { id: 'elsewhere', folder: join(parent, 'web'), start: { head: 'x', changes } }
   ]
-  assert.deepEqual(await filesFromBefore(runs, folder, files), { many: ['same.js'], one: ['same.js'], unread: [], old: [] })
+  assert.deepEqual(await filesFromBefore(runs, folder, files), { many: ['same.js'], one: ['same.js'], unread: [], old: [], strange: [] })
 })

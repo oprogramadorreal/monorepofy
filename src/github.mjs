@@ -18,6 +18,9 @@ export function gitHubRepo(url) {
   return owner ? `${owner}/${name}` : null
 }
 
+/** GitHub leaves a gap in a list for everything that this account isn't allowed to see. */
+const nodesOf = (list) => (list?.nodes ?? []).filter(Boolean)
+
 const PULL = `fragment pull on PullRequest {
   number title url state isDraft body mergeable mergeStateStatus reviewDecision
   baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner }
@@ -39,16 +42,16 @@ export async function askPulls(wanted) {
   for (let i = 0; i < wanted.length; i += REPOS_AT_ONCE) groups.push(wanted.slice(i, i + REPOS_AT_ONCE))
   const answers = await Promise.all(groups.map((group, index) => ask(questionFor(group, index === 0))))
   const found = { repos: new Map(), missing: [], problem: answers.find(({ problem }) => problem)?.problem ?? null }
-  const own = answers[0]?.data?.viewer?.pullRequests.nodes ?? []
+  const own = nodesOf(answers[0]?.data?.viewer?.pullRequests)
   const rest = new Map()
   groups.forEach((group, index) => {
-    const { data } = answers[index]
+    const { data, problem } = answers[index]
     if (!data) return
     group.forEach(({ slug, branches }, r) => {
       const repo = data[`r${r}`]
       if (!repo) return found.missing.push(slug)
-      const pulls = branches.flatMap((_, b) => repo[`b${b}`].nodes)
-      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), mainBranch: repo.defaultBranchRef?.name ?? null, pulls: pulls.map(readPull) })
+      const pulls = branches.flatMap((_, b) => nodesOf(repo[`b${b}`]))
+      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), mainBranch: repo.defaultBranchRef?.name ?? null, pulls: pulls.map((pull) => readPull(pull, problem)) })
       // Theirs without a branch here: from another computer, or the branch is gone.
       const others = own.filter((pull) => pull.repository.nameWithOwner === repo.nameWithOwner && !pulls.some(({ number }) => number === pull.number))
       if (others.length) rest.set(slug, others.map(({ number }) => number))
@@ -94,7 +97,7 @@ async function addByNumber(found, rest) {
   })
   const { data, problem } = await ask(write(parts, variables))
   found.problem ??= problem
-  slugs.forEach((slug, r) => found.repos.get(slug).pulls.push(...Object.values(data?.[`r${r}`] ?? {}).filter(Boolean).map(readPull)))
+  slugs.forEach((slug, r) => found.repos.get(slug).pulls.push(...Object.values(data?.[`r${r}`] ?? {}).filter(Boolean).map((pull) => readPull(pull, problem))))
 }
 
 const NOT_SIGNED_IN = /gh auth login|authentication|HTTP 401|Bad credentials/i
@@ -129,23 +132,26 @@ const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED',
 const CHECKS_START_WITHIN_MS = 2 * 60_000
 
 /** Only what a check says for sure. No checks, or an answer nobody knows, is never the same as passed. */
-function readChecks({ statusCheckRollup: rollup, state: pullState, updatedAt }) {
+function readChecks({ statusCheckRollup: rollup, state: pullState, updatedAt }, problem) {
+  // Some sign-ins can see a pull request but not its checks.
+  if (!rollup && problem) return { state: 'unknown', failed: [], total: 0 }
   if (!rollup) return { state: pullState === 'OPEN' && Date.now() - Date.parse(updatedAt) < CHECKS_START_WITHIN_MS ? 'waiting' : 'none', failed: [], total: 0 }
-  const each = rollup.contexts.nodes.map((node) => node.__typename === 'CheckRun'
+  const each = nodesOf(rollup.contexts).map((node) => node.__typename === 'CheckRun'
     ? { name: node.name, url: node.detailsUrl, hasFailed: FAILED.includes(node.conclusion) }
     : { name: node.context, url: node.targetUrl, hasFailed: FAILED.includes(node.state) })
   const state = { SUCCESS: 'passed', FAILURE: 'failed', ERROR: 'failed', PENDING: 'running', EXPECTED: 'running' }[rollup.state] ?? 'unknown'
   return { state, failed: each.filter(({ hasFailed }) => hasFailed).map(({ name, url }) => ({ name, url })), total: rollup.contexts.totalCount }
 }
 
-function readPull(pull) {
+/** `problem` is what GitHub couldn't answer. Something that's missing can be missing because of that. */
+function readPull(pull, problem) {
   return {
     number: pull.number,
     title: pull.title,
     url: pull.url,
     body: pull.body ?? '',
     state: pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'open') : pull.state.toLowerCase(),
-    checks: readChecks(pull),
+    checks: readChecks(pull, problem),
     review: { APPROVED: 'approved', CHANGES_REQUESTED: 'changes', REVIEW_REQUIRED: 'required' }[pull.reviewDecision] ?? 'none',
     hasConflicts: pull.mergeable === 'CONFLICTING' || pull.mergeStateStatus === 'DIRTY',
     // GitHub's own word on it: what its merge button would do now.

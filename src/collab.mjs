@@ -108,7 +108,7 @@ export function spansOf(run, now = Date.now()) {
  */
 export async function filesFromBefore(runs, folder, files) {
   const befores = runs.filter((run) => isInside(folder, run.folder)).map((run) => [run.id, startsOf(run)[wayTo(folder, run.folder)]?.changes ?? {}])
-  const known = files.filter(({ path }) => befores.some(([, before]) => path in before))
+  const known = files.filter(({ path }) => befores.some(([, before]) => typeof before[path] === 'string'))
   const marks = await Promise.all(known.map(async ({ path, state }) => [path, `${state} ${await contentMark(join(folder, path))}`]))
   return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([path, mark]) => before[path] === mark).map(([path]) => path)]))
 }

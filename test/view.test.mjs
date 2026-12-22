@@ -42,6 +42,7 @@ test('never calls something ready when nobody knows', () => {
   assert.equal(next({ api: { github: 'local' } })[1], 'api has no remote')
   assert.equal(next({ api: open(1, { canMerge: 'unknown' }) })[1], 'GitHub is still looking at api #1')
   assert.equal(next({ api: open(1, { canMerge: 'no' }) })[1], "GitHub won't merge api #1 yet")
+  assert.equal(next({ api: open(1, { checks: { state: 'unknown', failed: [] } }) })[1], 'No word from GitHub about the checks in api #1')
   const justPushed = { api: open(1, { checks: { state: 'waiting', failed: [] } }) }
   assert.equal(next(justPushed)[1], 'GitHub is still looking at api #1')
   assert.deepEqual(notesOf(changeOf(justPushed).parts[0], []).map(({ text }) => text), ['No checks yet'])
@@ -60,6 +61,19 @@ test('says where a review is, until nobody works on it anymore', () => {
   assert.deepEqual(next({ api: {} }, running({ ...round('blocked'), status: 'needs-human' })), ['warning', "The agents didn't agree", "They stopped after 1 round. The lead's tab has both sides, and you decide."])
   // Somebody closed its chats days ago.
   assert.equal(next({ api: {} }, running({ ...round(null), updatedAt: Date.now() - 24 * 60 * 60_000 }))[1], 'Open a pull request for api')
+})
+
+test('a disagreement comes first, until somebody decided', () => {
+  const stopped = { runs: [run({ status: 'needs-human', rounds: [{ number: 3, result: 'blocked', commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }] })] }
+  const both = (api) => {
+    const change = changeOf({ api }, stopped)
+    return [nextOf(change).title, approvalOf(change)?.title]
+  }
+  assert.deepEqual(both({}), ["The agents didn't agree", undefined])
+  assert.deepEqual(both(open(1, { state: 'draft', head: 'h' })), ["The agents didn't agree", undefined])
+  // Somebody took it as it is, or went on with it.
+  assert.deepEqual(both(open(1, { head: 'h' })), ['api #1 is ready to merge', "The agents didn't agree"])
+  assert.deepEqual(both({ head: 'later' }), ['Open a pull request for api', "The agents didn't agree"])
 })
 
 test('an approval says what it is still worth', () => {

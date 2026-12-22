@@ -189,7 +189,7 @@ export class Session {
     const isFresh = mark === this.pulls.question && now - this.pulls.askedAt < (isMoving ? PULLS_ARE_FRESH_WHILE_MOVING_MS : PULLS_ARE_FRESH_MS)
     if (!wanted.length || (isFresh && !isUrgent)) return false
     Object.assign(this.pulls, { question: mark, askedAt: now })
-    const { repos, missing, problem } = await this.others.ask(wanted)
+    const { repos, missing, problem } = await this.others.ask(wanted).catch(({ message }) => ({ repos: new Map(), missing: [], problem: `Couldn't read what GitHub answered. ${message}` }))
     this.pulls = {
       ...this.pulls,
       at: repos.size ? now : this.pulls.at,

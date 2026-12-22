@@ -39,6 +39,14 @@ test('reads patches of new, empty and binary files, and of permissions', () => {
   assert.deepEqual(readPatch('diff --git a/x b/x\nold mode 100644\nnew mode 100755\n').notes, ['Its permissions changed.'])
 })
 
+test('says so when nobody can see what is different', () => {
+  const notes = (removed, added) => readPatch(`@@ -1,2 +1,2 @@\n${removed}${added}`).notes
+  assert.deepEqual(notes('-a\n-b\n', '+a\r\n+b\r\n'), ['Only its line endings changed.'])
+  assert.deepEqual(notes('-a\n-b\n', '+a\r\n+c\r\n'), [])
+  // This one has a sign of its own.
+  assert.deepEqual(notes('-a\n-b\n\\ No newline at end of file\n', '+a\n+b\n'), [])
+})
+
 const changed = (parts) => parts.filter(({ isChanged }) => isChanged).map(({ text }) => text)
 
 test('marks only the words that changed', () => {

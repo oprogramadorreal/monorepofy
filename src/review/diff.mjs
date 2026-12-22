@@ -47,9 +47,14 @@ export function readPatch(text) {
     else if (line === 'new file mode 120000') notes.push('This is a link.')
     else if (/^(new|deleted) file mode 160000|^index .* 160000$/.test(line)) notes.push('This is another repository inside this one.')
   }
+  // Nobody would see what's different.
+  if (hunks.length && hunks.every(({ lines: all }) => hasSameWords(all))) notes.push('Only its line endings changed.')
   for (const { lines: all } of hunks) markWords(all)
   return { hunks, notes, isBinary }
 }
+
+const withoutEnding = ({ text, hasNoEnd = false }) => `${hasNoEnd} ${text.replace(/\r$/, '')}`
+const hasSameWords = (lines) => [...pairsIn(lines)].every(({ removed, added }) => removed.length === added.length && removed.every((old, index) => withoutEnding(old) === withoutEnding(added[index])))
 
 /** A run of removed lines, and the added ones that took their place. */
 export function* pairsIn(lines) {

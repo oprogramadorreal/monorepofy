@@ -70,6 +70,14 @@ test('keeps what GitHub did answer when it could not find everything', async () 
   assert.deepEqual([[...repos.keys()], missing, problem], [['example/api'], ['example/gone'], null])
 })
 
+test("what this account isn't allowed to see is a gap, and never good news", async () => {
+  const says = { data: { viewer: viewer(null, { number: 9, repository: { nameWithOwner: 'example/api' } }), r0: repo([null, { ...PULL, statusCheckRollup: null }]) }, errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by personal access token' }] }
+  await fakeGitHub(says, { then: { data: { r0: { p0: null } } }, fails: true })
+  const { repos, problem } = await askPulls([{ slug: 'example/api', branches: ['feature'] }])
+  assert.deepEqual(repos.get('example/api').pulls.map(({ number, checks }) => [number, checks.state]), [[7, 'unknown']])
+  assert.equal(problem, "GitHub couldn't answer everything: Resource not accessible by personal access token")
+})
+
 test("adds the person's other open pull requests, without a branch here", async () => {
   const asked = await fakeGitHub(
     { data: { viewer: viewer({ number: 7, repository: { nameWithOwner: 'example/api' } }, { number: 9, repository: { nameWithOwner: 'example/api' } }, { number: 1, repository: { nameWithOwner: 'example/other' } }), r0: repo([PULL]) } },

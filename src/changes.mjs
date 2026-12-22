@@ -154,10 +154,11 @@ function finish(group, project) {
   const { description, run } = group
   const about = new Map((description?.repositories ?? []).map((item) => [item.name, item]))
   const round = run && approvedRound(run)
+  const last = run?.rounds.at(-1)
   const isPart = (part) => hasWork(part) || part.how === 'described'
   const parts = group.parts.filter(isPart).map((part) => {
     const { what = null, after = [] } = (part.how === 'described' && about.get(part.repo)) || {}
-    return { ...part, what, after, isMerged: isMerged(part) || isLanded(part), isClosed: isClosed(part), approval: round ? approvalOf(part, round, run, project) : null }
+    return { ...part, what, after, isMerged: isMerged(part) || isLanded(part), isClosed: isClosed(part), approval: round ? standingOf(part, round, run, project) : null }
   })
   const isHere = group.parts.some(({ folder, place }) => (place?.kind === 'original' ? isSame(project.here, project.folder) : place && isSame(place.root ?? folder, project.here)))
   // A task that nobody has worked on yet. Orca shows its workspace already.
@@ -177,6 +178,8 @@ function finish(group, project) {
     untouched: group.parts.filter((part) => !isPart(part)).map(({ repo }) => repo),
     run,
     isApproved: Boolean(round),
+    /** The reviewers had the last word and it was no, until somebody changes something or takes it as it is. */
+    isUndecided: run?.status === 'needs-human' && !parts.some((part) => part.isMerged || part.pull?.state === 'open' || (last && standingOf(part, last, run, project).state === 'changed')),
     isFinished: parts.length > 0 && parts.every((part) => part.isMerged || part.isClosed),
     isHere,
     place: placeOf(group.parts),
@@ -211,10 +214,10 @@ export function stepsOf(parts) {
 }
 
 /**
- * What an approval is still worth. It was for one exact commit in each repository, so anything after
- * that isn't covered.
+ * What the word of the reviewers is still worth. It was about one exact commit in each repository, so
+ * anything after that isn't covered.
  */
-function approvalOf(part, round, run, project) {
+function standingOf(part, round, run, project) {
   const commit = round.commits.find((item) => isPiece(part, item, run, project))
   if (!commit) return { state: 'outside', commit: null, isPartial: false }
   // What GitHub would merge counts as much as what's here.
@@ -241,7 +244,8 @@ export function obstacles(part) {
   if (pull.hasConflicts) found.push('conflicts')
   if (pull.checks.state === 'failed') found.push('checks-failed')
   if (pull.checks.state === 'running') found.push('checks-running')
-  if (['waiting', 'unknown'].includes(pull.checks.state)) found.push('unknown')
+  if (pull.checks.state === 'unknown') found.push('checks-unknown')
+  if (pull.checks.state === 'waiting') found.push('unknown')
   if (pull.review === 'changes') found.push('changes-requested')
   if (pull.review === 'required') found.push('needs-review')
   if (pull.state === 'draft') found.push('draft')

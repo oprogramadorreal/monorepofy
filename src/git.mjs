@@ -12,16 +12,23 @@ async function git(cwd, args, input) {
   return error ? null : stdout
 }
 
-/** Answers about commits never change, so each question is asked once. */
+/** Answers about commits never change, so each question is asked once, as long as there's room for them. */
 const answers = new Map()
-const MOST_ANSWERS = 3000
+const MOST_LETTERS = 50_000_000
+let letters = 0
 async function gitOnce(cwd, args) {
   const key = [cwd, ...args].join('\0')
   if (answers.has(key)) return answers.get(key)
   const answer = await git(cwd, args)
-  if (answer === null) return null
+  // Somebody else can have asked the same in the meantime.
+  if (answer === null || answers.has(key)) return answer
   answers.set(key, answer)
-  if (answers.size > MOST_ANSWERS) answers.delete(answers.keys().next().value)
+  letters += key.length + answer.length
+  for (const [oldest, text] of answers) {
+    if (letters <= MOST_LETTERS) break
+    answers.delete(oldest)
+    letters -= oldest.length + text.length
+  }
   return answer
 }
 

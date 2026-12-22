@@ -82,6 +82,7 @@ const LATER = {
   'checks-failed': (parts) => say('danger', `Checks failed in ${listed(parts.map(named))}`, failedChecks(parts)),
   'changes-requested': (parts) => say('warning', `Changes were requested in ${listed(parts.map(named))}`),
   'checks-running': (parts) => say('accent', `Checks are running in ${listed(parts.map(named))}`),
+  'checks-unknown': (parts) => say('neutral', `No word from GitHub about the checks in ${listed(parts.map(named))}`, 'Its page there can say more.'),
   'needs-review': (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'needs', 'need')} a review`),
   draft: (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'is a draft', 'are drafts')}`, `Mark ${are(parts, 'it', 'them')} as ready when you've read ${are(parts, 'it', 'them')}.`),
   behind: (parts) => say('neutral', `Update ${listed(parts.map(named))}`, `${are(parts, 'It needs', 'They need')} the newest commits from ${listed([...new Set(parts.map(({ into }) => into))])} first.`),
@@ -116,7 +117,7 @@ export function nextOf(change, now = Date.now()) {
   const open = parts.filter(isOpen)
   if (!parts.length) return say('neutral', 'Nothing changed yet')
   if (!open.length) return finishedLine(parts)
-  if (run?.status === 'needs-human') return say('warning', "The agents didn't agree", `They stopped after ${plural(run.rounds.length, 'round')}. The lead's tab has both sides, and you decide.`)
+  if (change.isUndecided) return say('warning', "The agents didn't agree", `They stopped after ${plural(run.rounds.length, 'round')}. The lead's tab has both sides, and you decide.`)
   const [early] = mergedTooSoon(change)
   if (early) return say('warning', `${early.repo} was merged too soon`, `It needs ${listed(waitsFor(early, parts))}, which isn't in yet.`, onGitHub(parts.filter(({ repo }) => waitsFor(early, parts).includes(repo))))
   const busy = open.find((part) => part.busy)
@@ -152,8 +153,9 @@ function mergeLine(change) {
   return say('success', `Merge ${listed(turn.map(named))} ${others.length ? (isFirst ? 'first' : 'next') : 'now'}`, others.length ? `${listed(others.map(({ repo }) => repo))} ${are(others, 'waits', 'wait')} for ${are(turn, 'it', 'them')}.` : "It's the last step.", links)
 }
 
-/** What the approval of a review is worth now. */
-export function approvalOf({ isApproved, run, parts }) {
+/** What the approval of a review is worth now, or that there was none. */
+export function approvalOf({ isApproved, isUndecided, run, parts }) {
+  if (run?.status === 'needs-human' && !isUndecided) return say('warning', "The agents didn't agree", `They stopped after ${plural(run.rounds.length, 'round')} without an approval.`)
   if (!isApproved) return null
   const who = listed([...new Set(run.reviewers)])
   const names = (state) => parts.filter(({ approval }) => approval?.state === state).map(({ repo }) => repo)
@@ -298,7 +300,7 @@ export const detailOf = (change, context = {}) => ({
 export function looseChange(part, here) {
   return {
     id: `loose:${part.id}`, task: null, title: null, why: null, by: null, parts: [{ ...part, what: null, after: [], how: 'loose', isMerged: false, isClosed: false, approval: null, step: 1 }],
-    hasOrder: false, isGuess: false, untouched: [], run: null, isApproved: false, isFinished: false, isHere: part.place ? isSame(part.place.root ?? part.folder, here) : false, place: part.place, changedAt: part.changedAt
+    hasOrder: false, isGuess: false, untouched: [], run: null, isApproved: false, isUndecided: false, isFinished: false, isHere: part.place ? isSame(part.place.root ?? part.folder, here) : false, place: part.place, changedAt: part.changedAt
   }
 }
 
