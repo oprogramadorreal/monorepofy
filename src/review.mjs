@@ -112,7 +112,7 @@ export async function findFile(change, { view, part: id, group: groupId, path },
   return { part, group, file }
 }
 
-/** @param {number} context How many unchanged lines to show around each change. */
+/** What changed in one file of the page. */
 export async function patchFor(change, asked, session) {
   const { part, group, file } = await findFile(change, asked, session)
   return patchOf(part.folder, group.range, file, asked.isWhole ? 1_000_000 : 3)

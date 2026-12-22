@@ -47,6 +47,10 @@ const ask = (name, more = {}) => orca.plugin.request(name, { text, ...more }, { 
 
 let loading = null
 let loadAgain = false
+let askedAt = 0
+let againInMs = 30_000
+/** What the page shows now, to leave it alone when there's nothing new. */
+let shownMark = ''
 
 /** Asks what the change looks like now. Calls that come in the meantime become one more at the end. */
 function load() {
@@ -57,9 +61,13 @@ function load() {
 async function loadUntilDone() {
   while (loadAgain) {
     loadAgain = false
+    askedAt = Date.now()
     try {
-      const next = await ask('review.load', { view })
-      if (!loadAgain) show(next)
+      const { againInMs: soon, ...next } = await ask('review.load', { view })
+      againInMs = soon
+      const mark = JSON.stringify(next)
+      if (!loadAgain && mark !== shownMark) show(next)
+      if (!loadAgain) shownMark = mark
     } catch (error) {
       if (!loadAgain) fail(error)
     }
@@ -67,8 +75,18 @@ async function loadUntilDone() {
   loading = null
 }
 
+/**
+ * Asks again once in a while without being told. Orca stops a worker that nobody asks anything for five
+ * minutes, and then it can't tell anybody about a change. On Linux it doesn't notice changes at all.
+ */
+const isInSight = () => document.visibilityState === 'visible' && document.documentElement.clientWidth > 0
+setInterval(() => {
+  if (text && !loading && Date.now() - askedAt > againInMs && isInSight()) void load()
+}, 1000)
+
 function fail(error) {
   outline = null
+  shownMark = ''
   find('top').hidden = find('main').hidden = true
   find('message').hidden = false
   find('message').replaceChildren(el('p', {}, error?.message || "This didn't work."), el('button', { type: 'button', on: { click: () => void load() } }, 'Try again'))
@@ -138,13 +156,21 @@ function showParts(parts) {
       })
       return [group.title ? el('p', { className: 'group' }, group.title) : '', ...inside, group.moreFiles ? el('p', { className: 'file-note' }, `${plural(group.moreFiles, 'more file')}. That's too many for one page.`) : '']
     })
-    const section = el('section', { className: 'repo' }, repoHead(part), ...groups)
+    const section = partElements.get(part.id) ?? el('section', { className: 'repo' })
     partElements.set(part.id, section)
+    fill(section, [repoHead(part), ...groups.filter(Boolean)])
     return section
   })
   for (const [key, file] of files) if (!keep.has(key)) file.drop(key)
-  // The same elements in the same order, so nothing moves under the reader's eyes.
-  find('content').replaceChildren(...(sections.length ? sections : [el('p', { className: 'file-note' }, 'Nothing changed yet.')]))
+  fill(find('content'), sections.length ? sections : [el('p', { className: 'file-note' }, 'Nothing changed yet.')])
+}
+
+/** Puts these into an element. What's there already stays, and with it the reader's place, selection and focus. */
+function fill(parent, children) {
+  for (const child of [...parent.childNodes]) if (!children.includes(child)) child.remove()
+  children.forEach((child, index) => {
+    if (parent.childNodes[index] !== child) parent.insertBefore(child, parent.childNodes[index] ?? null)
+  })
 }
 
 function repoHead(part) {

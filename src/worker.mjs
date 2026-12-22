@@ -17,7 +17,10 @@ import { canWatch, watchFolders } from './watch.mjs'
 
 /** More projects than this at a time only happen to people who are looking for something. */
 const MOST_SESSIONS = 4
-/** How soon an open panel asks again. That keeps the pull requests fresh, and Linux needs it for everything. */
+/**
+ * How soon an open panel or page asks again. That keeps the pull requests fresh and this worker running,
+ * and Linux needs it for everything.
+ */
 const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
 
 /** Ends what the last start of the worker left running. */
@@ -178,7 +181,8 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('review.load', async ({ text, view }) => {
     const { change, session, tab, names } = await changeOf(text, true)
     void askGitHub(session)
-    return { ...(await outlineOf(change, { view, session, names, seen: stateOf })), shown: { part: tab.part, path: tab.path, at: tab.at } }
+    const outline = await outlineOf(change, { view, session, names, seen: stateOf })
+    return { ...outline, shown: { part: tab.part, path: tab.path, at: tab.at }, againInMs: LOOK_AGAIN_MS }
   })
 
   orca.panels.handle('review.patch', async ({ text, ...asked }) => {
