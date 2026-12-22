@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cleanTabs, hasTab, readTab, writeTab } from '../src/tab.mjs'
-import { git, isThere, manyRepos, newFolder, newTask, write } from './helpers.mjs'
+import { readTab, writeTab } from '../src/tab.mjs'
+import { git, manyRepos, newFolder, newTask } from './helpers.mjs'
 
 const shown = { id: 'task:login', parts: ['api\nlogin\n'], part: 'api\nlogin\n', path: 'app.js' }
 
@@ -27,33 +27,19 @@ test('a file that anybody could have written is not taken for granted', () => {
   assert.deepEqual(readTab(JSON.stringify({ workspace: 'w', id: 'x', parts: [1, 'a'], part: {}, path: 7, at: 'soon' })), { workspace: 'w', id: 'x', parts: ['a'], part: null, path: null, at: 0 })
 })
 
-/** What Orca does when somebody deletes a task: the worktrees and its own file go, and what it doesn't know stays. */
-function deleteTask(folder, root, names) {
-  for (const name of names) git(join(folder, name), 'worktree', 'remove', '--force', join(root, name))
-  rmSync(join(root, '.orca-task-folder.json'))
-}
-
 test('nothing stays behind when Orca deletes a task folder', async () => {
   const folder = manyRepos('api', 'web')
-  const [one, two] = ['one', 'two'].map((name) => newTask(folder, name, ['api', 'web']))
-  await writeTab(one, shown)
-  await writeTab(two, shown)
-  await cleanTabs()
-  assert.deepEqual([hasTab(one), hasTab(two)], [true, true])
-  deleteTask(folder, one, ['api', 'web'])
-  await cleanTabs()
-  assert.deepEqual([isThere(one), hasTab(two)], [false, true])
+  const root = newTask(folder, 'login', ['api', 'web'])
+  assert.equal(await writeTab(root, shown), join(root, 'api', '.orca', 'monorepofy', 'Review.monorepofy'))
+  // This is what Orca does, and neither Git nor the computer agrees to it when there's anything left.
+  for (const name of ['api', 'web']) git(join(folder, name), 'worktree', 'remove', join(root, name))
+  rmSync(join(root, '.orca-task-folder.json'))
+  rmdirSync(root)
 })
 
-test("never takes away somebody else's files", async () => {
-  const folder = manyRepos('api')
-  const root = newTask(folder, 'kept', ['api'])
-  await writeTab(root, shown)
-  write(root, '.orca/settings.json', '{}')
-  write(root, 'notes.txt', 'mine')
-  deleteTask(folder, root, ['api'])
-  await cleanTabs()
-  assert.deepEqual([readdirSync(root).sort(), readdirSync(join(root, '.orca'))], [['.orca', 'notes.txt'], ['settings.json']])
+test("in a task folder without repositories, it's in the folder itself", async () => {
+  const root = newTask(manyRepos('api'), 'empty', [])
+  assert.equal(await writeTab(root, shown), join(root, '.orca', 'monorepofy', 'Review.monorepofy'))
 })
 
 test('never writes through a link', async (t) => {

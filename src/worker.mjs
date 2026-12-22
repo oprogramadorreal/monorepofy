@@ -10,7 +10,7 @@ import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
 import { Session } from './session.mjs'
-import { cleanTabs, readTab, writeTab } from './tab.mjs'
+import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
 import { setViewed, stateOf } from './viewed.mjs'
 import { canWatch, watchFolders } from './watch.mjs'
@@ -124,7 +124,6 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.commands.register('open', () => cli.openPanel())
 
   orca.panels.handle('look', async ({ workspaceId, open, isRefresh }) => {
-    await cleanTabs()
     const { all, front } = await workspaces(workspaceId)
     if (!front) return { workspace: null, view: null, againInMs: LOOK_AGAIN_MS }
     const workspace = { id: front.id, name: front.name, isOnThisComputer: isLocal(front) }
@@ -215,7 +214,6 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   // The agents' server has to be there before the first agent asks for it.
   installServer().catch((error) => orca.log(`Couldn't write the file for the agents' server: ${error.message}`))
-  cleanTabs().catch((error) => orca.log(`Couldn't clean up after a deleted workspace: ${error.message}`))
 }
 
 export default workerWith(realOrca)

@@ -85,7 +85,7 @@ Work on a main branch isn't a change yet. It's in the list under **Not on a bran
 
 ## Good to know
 
-- **It only looks at your repositories.** It never commits, pushes or merges, and it writes nothing to GitHub. The only thing it adds to a workspace is a small file for the review tab, in `.orca/monorepofy`. Git ignores that folder.
+- **It only looks at your repositories.** It never commits, pushes or merges, and it writes nothing to GitHub. The only thing it adds to a workspace is a small file for the review tab, in an `.orca/monorepofy` folder. Git ignores that folder, and when you delete a task, it goes away too.
 - **“Merge this first” isn't a promise.** It means that nothing is in the way as far as GitHub and the agents say. Whether the change is right is still up to you.
 - **Pull requests only come from GitHub.** Everything else also works with repositories from somewhere else, or without a remote.
 - **Why it runs with your account's access:** it runs Git, GitHub's command line and Orca's command line.
@@ -103,7 +103,7 @@ orca plugin update oprogramadorreal.monorepofy
 
 Remove the plugin in **Settings → Plugins**.
 
-What it saved stays in the `.monorepofy` folder in your home folder. In the workspaces where you opened a review, there's also an `.orca/monorepofy` folder. Delete them if you don't need them any more.
+What it saved stays in the `.monorepofy` folder in your home folder. In the workspaces where you opened a review, there's also an `.orca/monorepofy` folder. In a task folder, it's inside the first repository. Delete them if you don't need them any more.
 
 ## Questions and changes
 

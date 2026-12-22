@@ -48,9 +48,9 @@ test('opens a review of a change, and shows, marks and opens its files', async (
   assert.deepEqual([workspace?.name, view?.changes.map(({ title, repos }) => [title, repos])], ['Workspace 0', [['Workspace 0', ['api', 'web']]]])
   const [card] = view!.changes
   await worker.request('openReview', { id: card.id, parts: [], path: 'form.js' })
-  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'identity:0', path: '.orca/monorepofy/Review.monorepofy' })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'identity:0', path: 'api/.orca/monorepofy/Review.monorepofy' })
 
-  const text = read(root, '.orca/monorepofy/Review.monorepofy')
+  const text = read(root, 'api/.orca/monorepofy/Review.monorepofy')
   const outline: any = await worker.request('review.load', { text, view: 'all' })
   assert.deepEqual(outline.parts.map((part: any) => [part.repo, part.groups[0].files.map(({ path, seen }: any) => [path, seen])]), [['api', [['login.js', 'new']]], ['web', [['form.js', 'new']]]])
   assert.equal(outline.shown.path, 'form.js')

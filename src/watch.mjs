@@ -5,8 +5,8 @@ import { join } from 'node:path'
 /** Linux can only watch one folder at a time, and a project has thousands. There, somebody has to look again. */
 export const canWatch = process.platform !== 'linux'
 
-/** Nobody works on these by hand, and there are many of them. */
-const NOISE = /(^|[\\/])(node_modules|\.git[\\/](objects|lfs|fsmonitor--daemon))([\\/]|$)|\.lock$/
+/** Nobody works on these by hand, and there are many of them. The review tab has its own file, which is no work either. */
+const NOISE = /(^|[\\/])(node_modules|\.orca[\\/]monorepofy|\.git[\\/](objects|lfs|fsmonitor--daemon))([\\/]|$)|\.lock$/
 
 const QUIET_MS = 250
 const LONGEST_WAIT_MS = 1500

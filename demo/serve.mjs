@@ -97,6 +97,7 @@ export async function startDemo({ root, port = 0 }) {
   const handlers = new Map()
   const events = new EventEmitter()
   const calls = []
+  let tab
   const answers = { 'workspace.list': { workspaces: [{ id: 'task', name: 'Order again', path: task, hostId: 'local' }, { id: 'shop', name: 'shop', path: shop, hostId: 'local' }] }, 'workspace.readContext': { workspaceId: 'task' } }
   const orca = {
     log: (text) => console.log(text),
@@ -106,8 +107,11 @@ export async function startDemo({ root, port = 0 }) {
       async call(name, input) {
         if (answers[name]) return answers[name]
         calls.push({ name, ...input })
-        // Orca tells an open page when its file says something else.
-        if (input.path?.endsWith('.monorepofy')) events.emit('post', 'document')
+        if (input.path?.endsWith('.monorepofy')) {
+          tab = join(task, input.path)
+          // Orca tells an open page when its file says something else.
+          events.emit('post', 'document')
+        }
         return {}
       }
     }
@@ -135,7 +139,7 @@ export async function startDemo({ root, port = 0 }) {
       const answer = await handlers.get(name)(input).then((value) => ({ value: value ?? null }), (error) => ({ error: error.message }))
       return response.end(JSON.stringify(answer))
     }
-    if (pathname === '/document') return response.end(readFileSync(join(task, '.orca/monorepofy/Review.monorepofy')))
+    if (pathname === '/document') return response.end(readFileSync(tab))
     if (pathname === '/events') {
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       const tell = (name) => response.write(`data: ${name}\n\n`)

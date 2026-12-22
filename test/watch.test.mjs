@@ -17,7 +17,7 @@ async function heard(calls, isDone) {
 
 test('tells once about many files, and never about the ones that nobody works on', { skip }, async (t) => {
   const folder = newFolder()
-  for (const name of ['src', 'node_modules/lib', '.git/objects/ab']) mkdirSync(join(folder, name), { recursive: true })
+  for (const name of ['src', 'node_modules/lib', '.git/objects/ab', '.orca/monorepofy']) mkdirSync(join(folder, name), { recursive: true })
   const calls = []
   const watcher = watchFolders((paths) => calls.push(paths))
   t.after(() => watcher.close())
@@ -25,14 +25,14 @@ test('tells once about many files, and never about the ones that nobody works on
   assert.deepEqual(watcher.set([folder]), [])
   await sleep(200)
   calls.length = 0
-  for (const path of ['node_modules/lib/x.js', '.git/objects/ab/cd', '.git/index.lock']) write(folder, path, 'x')
+  for (const path of ['node_modules/lib/x.js', '.git/objects/ab/cd', '.git/index.lock', '.orca/monorepofy/Review.monorepofy']) write(folder, path, 'x')
   for (let i = 0; i < 20; i++) write(folder, `src/${i}.js`, 'x')
   write(folder, '.git/HEAD', 'x')
   const found = await heard(calls, (all) => all.flat().some((path) => path?.endsWith('HEAD')))
   const paths = new Set(found.flat())
   assert.ok(found.length < 5, `${found.length} calls`)
   assert.ok(paths.has(join(folder, 'src/19.js')) && paths.has(join(folder, '.git/HEAD')))
-  assert.deepEqual([...paths].filter((path) => /node_modules[\\/]|objects[\\/]|\.lock$/.test(path)), [])
+  assert.deepEqual([...paths].filter((path) => /node_modules[\\/]|objects[\\/]|\.lock$|monorepofy$/.test(path)), [])
   // Whoever is still busy with it can't start it again.
   watcher.close()
   assert.deepEqual(watcher.set([folder]), [])
