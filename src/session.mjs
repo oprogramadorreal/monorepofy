@@ -76,8 +76,8 @@ export class Session {
     this.isAllTouched = false
     const seen = await Promise.all(project.repos.map(async (repo) => {
       const before = this.seen.get(repo.folder)
-      const isSame = !isEverything && before && !touched.has(repo.folder) && (await hasSameBranches(before))
-      return isSame ? { ...before, repo } : lookEverywhere(repo)
+      const looks = !isEverything && before && !touched.has(repo.folder) && (await withSameBranches(before))
+      return looks ? { ...before, repo, looks } : lookEverywhere(repo)
     }))
     this.seen = new Map(seen.map((item) => [item.repo.folder, item]))
     this.project = project
@@ -223,10 +223,13 @@ export class Session {
 /** Windows doesn't care about capitals. */
 const comparable = (path) => (process.platform === 'win32' ? path.toLowerCase() : path)
 
-/** Whether every branch and worktree is still where it was. This reads files and starts nothing. */
-async function hasSameBranches({ repo, looks }) {
-  if (!looks.length) return false
+/**
+ * The looks from before, when every branch and worktree is still where it was. Otherwise null. This reads
+ * files and starts nothing. What it read replaces the rest: Git can have put its branches in another file.
+ */
+async function withSameBranches({ repo, looks }) {
   const now = await Promise.all(looks.map(({ look }) => readRepository(look.folder, repo)))
   const mark = (look) => look && JSON.stringify([look.branch, look.head, look.busy, look.mainBranch, look.remotes, look.branches.map(({ name, head, upstream }) => [name, head, upstream]), look.worktrees])
-  return now.every((look, index) => look && mark(look) === mark(looks[index].look))
+  const isSame = looks.length > 0 && now.every((look, index) => look && mark(look) === mark(looks[index].look))
+  return isSame ? looks.map(({ look, place }, index) => ({ place, look: { ...look, ...now[index] } })) : null
 }

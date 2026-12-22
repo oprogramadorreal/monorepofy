@@ -101,3 +101,15 @@ test('only reads again what changed, and always notices a branch', async () => {
   write(join(task, 'api'), 'export.js', 'x\n')
   assert.equal((await session.look({ isWatched: true })).changes.length, 2)
 })
+
+test('still knows every branch after Git put them all in one file', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  git(api, 'switch', '-qc', 'login')
+  commit(api, { 'login.js': 'x\n' })
+  const session = openSession(folder)
+  const before = linesOf(await session.look())
+  git(api, 'pack-refs', '--all')
+  const found = await session.look({ isWatched: true })
+  assert.deepEqual([linesOf(found), viewOf(found).problems], [before, []])
+})
