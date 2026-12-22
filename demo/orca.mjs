@@ -48,15 +48,16 @@ function orca(...args) {
 /** Asks the plugin's worker, as the panel does. */
 const request = (name, data = {}) => orca('plugin', 'dev', 'request', 'local.monorepofy', name, '--data', JSON.stringify(data), '--timeout-ms', '60000').result
 const here = () => request('look').view.changes.find(({ isHere }) => isHere)
-/** What's there once Orca shows the task, or the original folder. Its window needs a moment for that. */
-async function lookIn(name) {
+/** Orca's window needs a moment to show another workspace, and the computer to say which files changed. */
+async function lookUntil(isRight, what) {
   for (let i = 0; i < 40; i++) {
     const { view } = request('look')
-    if (view?.project.isTask === (name === 'task')) return view
+    if (view && isRight(view)) return view
     await sleep(250)
   }
-  throw new Error(`Orca doesn't show the ${name}`)
+  throw new Error(`Nobody sees ${what}`)
 }
+const lookIn = (name) => lookUntil(({ project }) => project.isTask === (name === 'task'), `the ${name}`)
 
 mkdirSync(PICTURES, { recursive: true })
 const window = await connectTo(ORCA_PORT)
@@ -134,8 +135,8 @@ test('an agent works in the task folder and describes its change', async () => {
   })
   child.stdin.end()
   assert.match(answer, /^Saved\.[^]*1\. shared, on order-again[^]*2\. api[^]*3\. web[^]*Nothing changed in docs\./)
-  const { title, way, next } = here()
-  assert.deepEqual([title, way, next.title], [TITLE, 'shared → api → web', "Commit what's left in web"])
+  const { changes } = await lookUntil(({ changes: [first] }) => first.next.title === "Commit what's left in web", "what's left in web")
+  assert.deepEqual(changes.map(({ title, way }) => [title, way]), [[TITLE, 'shared → api → web']])
 })
 
 test('the panel shows it, and opens the review', async () => {
