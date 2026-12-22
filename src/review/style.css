@@ -170,7 +170,7 @@ summary:hover { color: var(--orca-foreground); }
 .fold[aria-expanded='false']::before { content: '▸'; }
 .path { flex: 0 1 auto; min-width: 60px; font-weight: 500; overflow-wrap: anywhere; }
 .path .muted { font-weight: 400; }
-.file-head .grow { flex: 1; }
+.actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
 .viewed-box { display: flex; align-items: center; gap: 5px; color: var(--orca-muted-foreground); cursor: pointer; white-space: nowrap; }
 .viewed-box input { margin: 0; accent-color: var(--orca-primary); }
 .file-note { padding: 10px 14px; color: var(--orca-muted-foreground); }

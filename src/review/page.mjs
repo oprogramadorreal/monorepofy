@@ -266,11 +266,11 @@ class FileView {
       isFolded && !this.isOpen ? el('span', { className: 'tag' }, 'generated') : '',
       seen === 'changed' ? el('span', { className: 'tag accent' }, 'changed since you viewed it') : '',
       el('span', {}, added ? el('ins', {}, `+${number(added)}`) : '', added && removed ? ' ' : '', removed ? el('del', {}, `−${number(removed)}`) : ''),
-      el('span', { className: 'grow' }),
-      this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
-      this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
-      el('label', { className: 'viewed-box', title: 'Viewed. It comes back when the file changes again.' },
-        el('input', { type: 'checkbox', checked: seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed'))
+      el('span', { className: 'actions' },
+        this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
+        this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
+        el('label', { className: 'viewed-box', title: 'Viewed. It comes back when the file changes again.' },
+          el('input', { type: 'checkbox', checked: seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
   }
 
   canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.file.status)
