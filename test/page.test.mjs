@@ -94,6 +94,22 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
     assert.deepEqual(demo.calls.at(-1), { name: 'editor.open', workspaceId: 'task', path: 'api/src/stock.ts' })
   })
 
+  test('keeps up while somebody works without a break', async () => {
+    await page.run(() => {
+      const { request } = orca.plugin
+      window.takeABreak = () => void (orca.plugin.request = request)
+      orca.plugin.request = async (name, input) => {
+        const answer = await request(name, input)
+        // Before the page has it, there's already something newer.
+        if (name === 'review.load') heard.changed()
+        return answer
+      }
+    })
+    write(demo.task, 'docs/new.md', 'Just written.\n')
+    await page.run(() => void heard.changed())
+    await waitForText('new.md').finally(() => page.run(() => window.takeABreak()))
+  })
+
   test('never fails without telling anybody', () => {
     assert.deepEqual(page.errors, [])
   })

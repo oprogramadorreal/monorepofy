@@ -14,7 +14,8 @@ process.env.HOME = process.env.USERPROFILE = join(root, 'home')
 process.env.GH_PATH = join(root, 'no-gh')
 process.env.ORCA_CLI_COMMAND = join(root, 'no-orca')
 mkdirSync(process.env.HOME)
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+// Windows deletes nothing that a program still has open, and a browser needs a moment to end.
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }))
 
 let folders = 0
 export function newFolder(name = 'folder') {

@@ -62,12 +62,15 @@ async function loadUntilDone() {
   while (loadAgain) {
     loadAgain = false
     askedAt = Date.now()
+    const asked = [text, view]
     try {
       const { againInMs: soon, ...next } = await ask('review.load', { view })
       againInMs = soon
+      // Somebody chose something else in the meantime, and the next answer is about that.
+      if (asked[0] !== text || asked[1] !== view) continue
       const mark = JSON.stringify(next)
-      if (!loadAgain && mark !== shownMark) show(next)
-      if (!loadAgain) shownMark = mark
+      if (mark !== shownMark) show(next)
+      shownMark = mark
     } catch (error) {
       if (!loadAgain) fail(error)
     }
