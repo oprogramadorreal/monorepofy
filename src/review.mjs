@@ -1,5 +1,5 @@
 // What the review page shows: the files of one change, for each way to look at it, and their patches.
-import { emptyTree, filesBetween, hasCommit, looseFiles, patchOf, startOfPull } from './git.mjs'
+import { emptyTree, filesBetween, looseFiles, patchOf, startOfPull } from './git.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
 import { authorsOf, cardOf, commitsIn, notesOf, partView } from './view.mjs'
@@ -99,7 +99,7 @@ async function groupsOf(part, view, session) {
     if (unstaged.length) groups.push(group('unstaged', groups.length ? 'Not staged' : '', { from: 'index', to: null }, unstaged))
   } else if (view === 'pull' && pull) {
     const look = session.lookAt(folder)
-    const start = look && (await hasCommit(folder, pull.head)) && (await startOfPull(look, pull.head, pull))
+    const start = look && pull.isHere && (await startOfPull(look, pull.head, pull))
     if (!start) return onlyOnGitHub()
     const range = { from: start, to: pull.head }
     groups.push(group('pull', '', range, await filesBetween(folder, range)))

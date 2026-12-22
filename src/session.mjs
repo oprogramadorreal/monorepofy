@@ -17,6 +17,13 @@ const PROJECTS_ARE_FRESH_MS = 60_000
 const PULLS_ARE_FRESH_MS = 60_000
 /** But while checks are running, the next answer is soon another one. */
 const PULLS_ARE_FRESH_WHILE_MOVING_MS = 20_000
+/**
+ * What somebody named counts for this long, even when nothing is left of it here. After that, only while its
+ * branch is still here or has an open pull request. There can be hundreds of them after some months, and
+ * GitHub gives up on a question about too many.
+ */
+const NAMES_ARE_FRESH_MS = 30 * 24 * 60 * 60_000
+const MOST_NAMED = 40
 
 export class Session {
   /**
@@ -102,7 +109,7 @@ export class Session {
     const seen = [...this.seen.values()]
     const spans = runs.flatMap((run) => spansOf(run, now))
     const isAsking = !pulls.at && !pulls.problem && !pulls.missing.length
-    const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), spans, now })))
+    const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name, now), spans, now })))
     const pieces = read.flatMap((item) => item.pieces)
     await Promise.all(pieces.map(async (piece) => {
       Object.assign(piece, await distances(piece))
@@ -124,11 +131,12 @@ export class Session {
 
   lookAt = (folder) => [...this.seen.values()].flatMap(({ looks }) => looks).find(({ look }) => look.folder === folder)?.look ?? null
 
-  /** The branches of a repository that somebody named, whether they're here or not. */
-  namedIn(name) {
-    const described = this.descriptions.flatMap(({ repositories }) => repositories.filter((item) => item.name === name).map(({ branch }) => branch))
+  /** The branches of a repository that somebody named lately, whether they're here or not. */
+  namedIn(name, now) {
+    const newest = (items) => items.filter(({ updatedAt }) => now - updatedAt < NAMES_ARE_FRESH_MS).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MOST_NAMED)
+    const described = newest(this.descriptions).flatMap(({ repositories }) => repositories.filter((item) => item.name === name).map(({ branch }) => branch))
     const isOfThis = (run) => run.folder === this.project.folder
-    const reviewed = this.taskRuns.filter(isOfThis).flatMap(({ rounds }) => (rounds.at(-1)?.commits ?? []).filter(({ repo }) => repo === name).map(({ branch }) => branch))
+    const reviewed = newest(this.taskRuns.filter(isOfThis)).flatMap(({ rounds }) => (rounds.at(-1)?.commits ?? []).filter(({ repo }) => repo === name).map(({ branch }) => branch))
     return new Set([...described, ...reviewed])
   }
 
@@ -164,11 +172,11 @@ export class Session {
   // ---- GitHub ----------------------------------------------------------------------------------
 
   /** The question for GitHub: which branches, in every repository that's there. */
-  async question() {
+  async question(now) {
     const bySlug = new Map()
     const heads = []
     for (const item of this.seen.values()) {
-      const branches = await branchesToAsk(item, this.namedIn(item.repo.name))
+      const branches = await branchesToAsk(item, this.namedIn(item.repo.name, now))
       for (const slug of slugsOf(item)) {
         bySlug.set(slug, new Set([...(bySlug.get(slug) ?? []), ...branches.map(({ name }) => name)]))
         heads.push(...branches.map(({ name, head }) => [slug, name, head]))
@@ -184,7 +192,7 @@ export class Session {
    * @returns {Promise<boolean>} Whether it asked.
    */
   async askGitHub({ isUrgent = false, now = Date.now() } = {}) {
-    const { wanted, mark } = await this.question()
+    const { wanted, mark } = await this.question(now)
     const isMoving = [...this.pulls.repos.values()].some(({ pulls }) => pulls.some(({ state, checks }) => (state === 'open' || state === 'draft') && ['running', 'waiting'].includes(checks.state)))
     const isFresh = mark === this.pulls.question && now - this.pulls.askedAt < (isMoving ? PULLS_ARE_FRESH_WHILE_MOVING_MS : PULLS_ARE_FRESH_MS)
     if (!wanted.length || (isFresh && !isUrgent)) return false

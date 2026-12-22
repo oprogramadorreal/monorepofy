@@ -62,6 +62,14 @@ test('a file that nobody can read is as good as none', () => {
   assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: ['web'] }] }])
 })
 
+test('what nobody touched for half a year goes when somebody writes something new', async () => {
+  const folder = newFolder()
+  const DAY_MS = 24 * 60 * 60_000
+  const now = Date.now()
+  for (const days of [181, 179, 0]) await describe({ title: `${days} days ago`, repositories: [{ name: 'api' }] }, context(folder, { task: `task:${days}`, now: now - days * DAY_MS }))
+  assert.deepEqual(descriptionsFor(folder).map(({ title }) => title).sort(), ['0 days ago', '179 days ago'])
+})
+
 test('nothing gets lost when several agents write at the same time', async () => {
   const folder = newFolder()
   const names = ['a', 'b', 'c', 'd', 'e', 'f']

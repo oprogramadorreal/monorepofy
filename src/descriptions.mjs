@@ -13,19 +13,18 @@ export const changesFolder = () => join(homeFolder(), 'changes')
 
 const LONGEST = { title: 120, why: 2000, what: 300 }
 const MOST_REPOSITORIES = 60
+/** A description that nobody touched for half a year goes when somebody writes another one. */
+const KEPT_FOR_MS = 180 * 24 * 60 * 60_000
+
+const files = () => readdirSync(changesFolder()).filter((name) => name.endsWith('.json')).map((name) => join(changesFolder(), name))
 
 /** Every description for a project, whoever wrote it. A file that nobody can read is as good as none. */
 export function descriptionsFor(folder) {
-  let names = []
   try {
-    names = readdirSync(changesFolder())
+    return files().map(read).filter((item) => item && isSame(item.project, folder))
   } catch {
     return []
   }
-  return names
-    .filter((name) => name.endsWith('.json'))
-    .map((name) => read(join(changesFolder(), name)))
-    .filter((item) => item && isSame(item.project, folder))
 }
 
 function read(file) {
@@ -91,6 +90,7 @@ export async function describe(said, { folder, task, by, chat = null, checkouts,
       repositories: [...repositories.values()]
     }
     await replaceFile(join(changesFolder(), `${next.id}.json`), `${JSON.stringify(next, null, 2)}\n`)
+    for (const file of files()) if (now - (read(file)?.updatedAt ?? now) > KEPT_FOR_MS) rmSync(file, { force: true })
     return next
   })
 }

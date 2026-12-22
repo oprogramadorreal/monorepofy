@@ -20,9 +20,17 @@ export async function runsIn(folders, from = runsFolder()) {
     .sort((a, b) => b.createdAt - a.createdAt)
 }
 
+/** What each file said the last time. They have whole conversations in them, and most tasks are long over. */
+const known = new Map()
 async function readRun(file) {
+  const { ino, size, mtimeMs } = await stat(file).catch(() => ({}))
+  const mark = `${ino} ${size} ${mtimeMs}`
+  if (known.get(file)?.mark !== mark) known.set(file, { mark, run: readText(await readFile(file, 'utf8').catch(() => ''), mtimeMs) })
+  return known.get(file).run
+}
+
+function readText(said, mtimeMs) {
   try {
-    const [said, { mtimeMs }] = await Promise.all([readFile(file, 'utf8'), stat(file)])
     const run = JSON.parse(said)
     const folder = text(run.workspace)
     if (!folder || run.goal === 'plan') return null

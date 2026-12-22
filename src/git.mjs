@@ -79,6 +79,7 @@ export function readStatus(text) {
 
 /** One look at a repository, or null when Git can't read it. */
 export async function lookAt(folder, chosen = {}) {
+  forgetMissing(folder)
   const [status, known] = await Promise.all([
     git(folder, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
     readRepository(folder, chosen)
@@ -173,8 +174,28 @@ export async function apart(folder, a, b) {
   return counts ? { onlyA: counts[0], onlyB: counts[1] } : null
 }
 
-/** Whether this computer has a commit. */
-export const hasCommit = async (folder, id) => (await gitOnce(folder, ['cat-file', '-e', `${id}^{commit}`])) !== null
+/** Which commits a repository has, by its folder. The ones that it doesn't have can come with the next fetch. */
+const commitsHere = new Map()
+function forgetMissing(folder) {
+  const known = commitsHere.get(folder) ?? new Map()
+  for (const [id, isHere] of known) if (!isHere) known.delete(id)
+}
+
+/**
+ * Finds out which of these commits this computer has. That's one question for all of them: there are several
+ * for each finished change, and after a while Git throws them away.
+ * @returns {Promise<(id: string | null) => boolean>}
+ */
+export async function hasCommits(folder, ids) {
+  const known = commitsHere.get(folder) ?? new Map()
+  commitsHere.set(folder, known)
+  const unknown = [...new Set(ids)].filter((id) => /^[0-9a-f]{40,64}$/.test(id) && !known.has(id))
+  if (unknown.length) {
+    const kinds = (await git(folder, ['cat-file', '--batch-check=%(objecttype)'], `${unknown.join('\n')}\n`))?.split('\n') ?? []
+    unknown.forEach((id, index) => known.set(id, kinds[index] === 'commit'))
+  }
+  return (id) => known.get(id) ?? false
+}
 
 /** The most commits it lists for one branch. */
 const MOST_COMMITS = 100

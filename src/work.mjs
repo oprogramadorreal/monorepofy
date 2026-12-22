@@ -1,6 +1,6 @@
 // Turns what Git says about a repository into pieces of work: one for each branch that changes
 // something, with where it's checked out.
-import { apart, hasCommit, lookAt, mergeBase, pushedTo, startOf, startOfPull, tipInOriginal, tipsOf, workOn } from './git.mjs'
+import { apart, hasCommits, lookAt, mergeBase, pushedTo, startOf, startOfPull, tipInOriginal, tipsOf, workOn } from './git.mjs'
 import { gitHubRepo } from './github.mjs'
 import { isSame } from './paths.mjs'
 import { placeOf } from './project.mjs'
@@ -70,16 +70,19 @@ export async function branchesToAsk({ looks }, wanted, now = Date.now()) {
  *   they have to be there even without changes. `spans` is what single tasks did on a branch that they
  *   share with other work, see `spansOf`.
  */
-export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set(), spans = [], now = Date.now() } = {}) {
+export async function piecesOf({ repo, looks }, { pulls: asked = [], wanted = new Set(), spans = [], now = Date.now() } = {}) {
   if (!looks.length) return { pieces: [], older: [] }
+  const { look } = looks[0]
   const slug = slugsOf({ looks })[0] ?? null
   const older = []
+  // About a commit that isn't here, Git has nothing to say.
+  const isHere = await hasCommits(look.folder, asked.flatMap(({ head, baseHead }) => [head, baseHead]))
+  const pulls = asked.map((pull) => ({ ...pull, isHere: isHere(pull.head), baseHead: isHere(pull.baseHead) ? pull.baseHead : null }))
   const open = looks.filter(({ look }) => !look.isBare).map(async ({ look, place }) => {
     const branch = look.branches.find(({ name }) => name === look.branch) ?? { name: look.branch, head: look.head, date: null, upstream: null }
     const all = await piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls })
     return takeApart(all, look, spans.filter((span) => isSame(span.folder, look.folder)))
   })
-  const { look } = looks[0]
   const closed = look.branches.filter(({ name }) => (look.isBare || name !== look.branch) && name !== look.mainBranch).map(async (branch) => {
     const isFresh = !branch.date || now - branch.date < STILL_FRESH_MS
     if (!isFresh && !wanted.has(branch.name) && !pulls.some((pull) => pull.branch === branch.name && isOpen(pull))) {
@@ -89,8 +92,8 @@ export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set()
     return piece(repo, look, branch, { place: null, slug, isCheckedOut: false, pulls })
   })
   const pieces = (await Promise.all([...open, ...closed])).flat().filter(Boolean)
-  const isHere = new Set([look.mainBranch, ...pieces.flatMap(({ branch, pull }) => [branch, pull?.branch])])
-  const away = await Promise.all(awayFrom(isHere, pulls, wanted, older).map((branch) => pieceAway(repo, look, branch, slug)))
+  const names = new Set([look.mainBranch, ...pieces.flatMap(({ branch, pull }) => [branch, pull?.branch])])
+  const away = await Promise.all(awayFrom(names, pulls, wanted, older).map((branch) => pieceAway(repo, look, branch, slug)))
   // Without a place, it's only worth showing for what it changes.
   return { pieces: [...pieces.filter((item) => item.place || !item.isEmpty || item.pull || wanted.has(item.branch)), ...away], older }
 }
@@ -115,7 +118,7 @@ function bestOf(name, pulls) {
 
 /** What's left of a branch that was deleted here, or that never was here. Its commits can still be. */
 async function pieceAway(repo, look, { name, pull, otherPulls }, slug) {
-  const head = pull && (await hasCommit(look.folder, pull.head)) ? pull.head : null
+  const head = pull?.isHere ? pull.head : null
   const base = head && (await startOfPull(look, head, pull))
   const work = base ? await workOn(look, { base, head, isCheckedOut: false }) : null
   return {
@@ -144,7 +147,7 @@ async function pullOf(look, { head, name }, pushed, pulls) {
 async function isSameWork(look, pull, head) {
   const { folder } = look
   if (head === pull.head) return true
-  const way = await apart(folder, pull.head, head)
+  const way = pull.isHere && (await apart(folder, pull.head, head))
   if (!way || (way.onlyA && way.onlyB)) return false
   if (way.onlyA) {
     // Somebody pushed more from another computer. Or it's a new branch where nobody did anything yet.
@@ -275,7 +278,7 @@ async function beginningOf(look, { name, head }, { repo, isLoose, pushed, pull }
 export async function distances({ folder, head, pushed, pull }) {
   const [remote, github] = await Promise.all([
     pushed && head ? apart(folder, pushed.head, head) : null,
-    pull && head ? apart(folder, pull.head, head) : null
+    pull?.isHere && head ? apart(folder, pull.head, head) : null
   ])
   return {
     notPushed: remote?.onlyB ?? null,

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { commit, git, gitHub, linesOf, manyRepos, openSession, pull, push } from './helpers.mjs'
+import { describe } from '../src/descriptions.mjs'
+import { commit, git, gitHub, linesOf, manyRepos, newFolder, newRepo, openSession, pull, push } from './helpers.mjs'
+
+const DAY_MS = 24 * 60 * 60_000
 
 test('old branches are only counted, unless somebody named them or they have an open pull request', async () => {
   const folder = manyRepos('api', 'web')
@@ -11,7 +14,7 @@ test('old branches are only counted, unless somebody named them or they have an 
     commit(api, { [`${name}.js`]: 'x\n' })
   }
   git(api, 'switch', '-q', 'main')
-  const later = Date.now() + 40 * 24 * 60 * 60_000
+  const later = Date.now() + 40 * DAY_MS
   const session = openSession(folder, { 'example/api': [pull({ branch: 'open', head: git(api, 'rev-parse', 'open'), baseHead: git(api, 'rev-parse', 'main') })], 'example/web': [] })
   await session.look()
   await session.askGitHub()
@@ -19,6 +22,40 @@ test('old branches are only counted, unless somebody named them or they have an 
   const found = await session.sum(later)
   assert.deepEqual(linesOf(found), [['api open name open.js']])
   assert.deepEqual(found.older.map(({ branch }) => branch), ['fresh', 'old'])
+})
+
+test('what somebody named a long time ago is no question for GitHub anymore', async () => {
+  const folder = manyRepos('api', 'web')
+  const now = Date.now()
+  const describeOn = (branch, days) => describe({ title: branch, repositories: [{ name: 'api' }] }, { folder, task: `task:${branch}`, by: 'Claude', checkouts: new Map([['api', { branch, isLoose: false }]]), now: now - days * DAY_MS })
+  let asked
+  const session = openSession(folder, {}, { ask: async (wanted) => gitHub({})((asked = wanted)) })
+  const askedAbout = async () => {
+    await session.look()
+    await session.askGitHub({ isUrgent: true, now })
+    return asked.find(({ slug }) => slug === 'example/api').branches
+  }
+  for (const [branch, days] of [['new', 1], ['older', 29], ['old', 31]]) await describeOn(branch, days)
+  assert.deepEqual(await askedAbout(), ['new', 'older'])
+  // One question can't have everything in it that somebody does in a busy month.
+  for (let index = 0; index < 39; index++) await describeOn(`newer-${index}`, 0)
+  const branches = await askedAbout()
+  assert.deepEqual([branches.length, branches.includes('new'), branches.includes('older')], [40, true, false])
+})
+
+test('shows what a pull request changes as soon as its commits are here', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const elsewhere = newRepo(join(newFolder(), 'api'))
+  git(elsewhere, 'switch', '-qc', 'login')
+  const head = commit(elsewhere, { 'login.js': 'x\n' })
+  const session = openSession(folder, { 'example/api': [pull({ branch: 'login', head, baseHead: git(api, 'rev-parse', 'main') })], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  assert.deepEqual(linesOf(session.found), [['api login name ']])
+  git(api, 'fetch', '-q', elsewhere, 'login')
+  session.touch(join(api, '.git', 'FETCH_HEAD'))
+  assert.deepEqual(linesOf(await session.look({ isWatched: true })), [['api login name login.js']])
 })
 
 test('asks GitHub again after a push, but not every time', async () => {

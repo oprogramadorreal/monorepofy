@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { looseFiles, patchOf } from '../src/git.mjs'
+import { hasCommits, looseFiles, lookAt, patchOf } from '../src/git.mjs'
 import { run } from '../src/run.mjs'
 import { APP, commit, git, newFeature, newFolder, seen, write } from './helpers.mjs'
 
@@ -59,6 +59,19 @@ test('knows every commit, even when there are too many to list', async () => {
   const all = git(folder, 'rev-list', 'HEAD', `^${base}`).split('\n')
   assert.deepEqual([work.commits.map(({ id }) => id), work.otherCommits], [all.slice(0, 100), all.slice(100)])
   assert.equal(work.otherCommits.length, 30)
+})
+
+test('knows which commits are here, and asks again about the others after another look', async () => {
+  const { folder, base } = newFeature()
+  const elsewhere = newFeature().folder
+  const later = commit(elsewhere, { 'later.js': 'x\n' })
+  // GitHub said these, so they can be anything.
+  const ids = [base, git(folder, 'rev-parse', 'HEAD^{tree}'), later, null, '--help', `${base}\n${base}`]
+  const areHere = async () => ids.map(await hasCommits(folder, ids))
+  assert.deepEqual(await areHere(), [true, false, false, false, false, false])
+  git(folder, 'fetch', '-q', elsewhere, 'feature')
+  await lookAt(folder)
+  assert.deepEqual(await areHere(), [true, false, true, false, false, false])
 })
 
 test('committing a file as it is changes nothing about it', async () => {
