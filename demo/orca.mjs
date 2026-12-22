@@ -1,0 +1,195 @@
+// Tries the plugin in a real Orca, with a made-up project and an agent that works in it. It approves the
+// plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test, { after } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { multiRepoProjects } from '../src/orca.mjs'
+import { startAgent } from './agent.mjs'
+import { connectTo } from './browser.mjs'
+
+const { CI, ORCA_PORT, PICTURES } = process.env
+if (!CI) throw new Error("This changes the Orca on this computer, so it only runs on one of GitHub's.")
+
+const plugin = resolve(import.meta.dirname, '..')
+const root = mkdtempSync(join(tmpdir(), 'shop-'))
+const shop = join(root, 'shop')
+const NAMES = ['api', 'docs', 'shared', 'web']
+const TITLE = 'Order the same things again'
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trimEnd()
+function write(folder, path, text) {
+  mkdirSync(dirname(join(folder, path)), { recursive: true })
+  writeFileSync(join(folder, path), text)
+}
+function commit(folder, path, text, message) {
+  write(folder, path, text)
+  git(folder, 'add', '-A')
+  git(folder, 'commit', '-qm', message)
+}
+
+/** What Orca's command line answers. */
+function ask(...args) {
+  const { stdout, stderr } = spawnSync('orca-ide', [...args, '--json'], { cwd: tmpdir(), encoding: 'utf8', maxBuffer: 64e6, timeout: 120_000 })
+  try {
+    return JSON.parse(stdout)
+  } catch {
+    throw new Error(`orca-ide ${args.join(' ')}: ${stdout}${stderr}`)
+  }
+}
+function orca(...args) {
+  const { ok, result, error } = ask(...args)
+  if (!ok) throw new Error(`orca-ide ${args.join(' ')}: ${error.message}`)
+  return result
+}
+/** Asks the plugin's worker, as the panel does. */
+const request = (name, data = {}) => orca('plugin', 'dev', 'request', 'local.monorepofy', name, '--data', JSON.stringify(data), '--timeout-ms', '60000').result
+const here = () => request('look').view.changes.find(({ isHere }) => isHere)
+/** What's there once Orca shows the task, or the original folder. Its window needs a moment for that. */
+async function lookIn(name) {
+  for (let i = 0; i < 40; i++) {
+    const { view } = request('look')
+    if (view?.project.isTask === (name === 'task')) return view
+    await sleep(250)
+  }
+  throw new Error(`Orca doesn't show the ${name}`)
+}
+
+const window = await connectTo(ORCA_PORT)
+after(() => window.close())
+const openPanel = () => orca('plugin', 'open', 'local.monorepofy', '--panel', 'changes')
+const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words)
+/** Presses what starts with these words, as soon as it's there. */
+const press = (words) => window.waitFor((wanted) => {
+  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent }) => textContent.trim().startsWith(wanted))
+  found?.click()
+  return Boolean(found)
+}, words)
+/** Takes a picture of the panel, of the review tab or of all of Orca. */
+function shot(file, ...what) {
+  const { ok, result, error } = ask('plugin', 'shot', 'local.monorepofy', ...what, '--out', join(PICTURES, file))
+  assert.ok(ok, error?.message)
+  assert.deepEqual(result.errors, [])
+}
+
+const newTask = () => orca('worktree', 'create', '--repo', `path:${shop}`, '--name', 'order-again', '--no-parent', '--activate').worktree.path
+/** Orca keeps branches with commits that aren't merged. Without them, the name of the task is free again. */
+function deleteBranches() {
+  for (const name of NAMES) if (git(join(shop, name), 'branch', '--list', 'order-again')) git(join(shop, name), 'branch', '-qD', 'order-again')
+}
+/** What's still in a folder that should be gone, or null when it is. */
+async function leftIn(folder) {
+  for (let i = 0; i < 20 && existsSync(folder); i++) await sleep(250)
+  return existsSync(folder) ? readdirSync(folder, { recursive: true }) : null
+}
+
+let task
+const reviewIn = (folder) => join(folder, 'api/.orca/monorepofy/Review.monorepofy')
+
+test('a folder with several repositories becomes one project', async () => {
+  for (const name of NAMES) {
+    const first = join(root, 'first', name)
+    mkdirSync(first, { recursive: true })
+    git(first, 'init', '-qb', 'main')
+    commit(first, 'src/app.js', `export const name = '${name}'\n`, 'Start')
+    git(root, 'clone', '-q', '--bare', first, join(root, 'remotes', name))
+    mkdirSync(shop, { recursive: true })
+    git(shop, 'clone', '-q', join(root, 'remotes', name))
+  }
+  // The questions that Orca asks somebody new would be in front of everything.
+  await window.run(async () => {
+    const detail = await window.api.onboarding.update({ closedAt: Date.now(), outcome: 'dismissed', checklist: { dismissed: true } })
+    window.dispatchEvent(new CustomEvent('orca:onboarding-reopened', { detail }))
+  })
+  // Orca's command line can't do this. It's what the window calls when somebody imports a folder.
+  const { importedCount } = await window.run((parentPath, projectPaths) => window.api.projectGroups.importNested({ parentPath, projectPaths, groupName: 'Shop', mode: 'project' }), shop, NAMES.map((name) => join(shop, name)))
+  assert.equal(importedCount, 1)
+  const [project] = (await multiRepoProjects()).filter(({ folder }) => folder === shop)
+  assert.deepEqual([project.name, project.members.map(({ name }) => name)], ['Shop', NAMES])
+})
+
+test('the plugin starts, and a new task is one empty change', () => {
+  const { approvalFingerprint } = ask('plugin', 'dev', 'load', plugin).error.data
+  orca('plugin', 'dev', 'load', plugin, '--approve', approvalFingerprint)
+  task = newTask()
+  const { project, changes } = request('look').view
+  assert.deepEqual([project.isTask, project.isMultiRepo, project.repos], [true, true, 4])
+  assert.deepEqual(changes.map(({ title, isHere, next }) => [title, isHere, next.title]), [['order-again', true, 'Nothing changed yet']])
+})
+
+test('an agent works in the task folder and describes its change', async () => {
+  commit(join(task, 'shared'), 'src/again.js', 'export const again = true\n', 'Say what it takes to order again')
+  commit(join(task, 'api'), 'src/again.js', 'export const route = 1\n', 'Put an old order in the cart')
+  write(join(task, 'web'), 'src/again.js', 'export const button = 1\n')
+  const { child, send, call } = startAgent(task)
+  const { result } = await send('initialize', { protocolVersion: '2025-11-25' })
+  assert.match(result.instructions, /4 Git repositories that belong together: api, docs, shared, web.*already on the branch order-again/s)
+  const answer = await call('describe_change', {
+    title: TITLE, why: 'People buy the same things every month.',
+    repositories: [{ name: 'shared', what: 'Says what it takes' }, { name: 'api', what: 'Puts an old order in the cart', after: ['shared'] }, { name: 'web', what: 'Shows the button', after: ['api'] }]
+  })
+  child.stdin.end()
+  assert.match(answer, /^Saved\.[^]*1\. shared, on order-again[^]*2\. api[^]*3\. web[^]*Nothing changed in docs\./)
+  const { title, way, next } = here()
+  assert.deepEqual([title, way, next.title], [TITLE, 'shared → api → web', "Commit what's left in web"])
+})
+
+test('the panel shows it, and opens the review', async () => {
+  const panel = ['--panel', 'changes', '--width', '400']
+  openPanel()
+  await sees(TITLE)
+  // Right after it starts, Orca draws its own window instead, so the first picture is for nobody.
+  shot('first.png', ...panel)
+  shot('list.png', ...panel)
+  await press(TITLE)
+  await sees('Repositories, in merge order')
+  shot('change.png', ...panel)
+  await press('Review all changes')
+  await sees('Review.monorepofy')
+  // The review is a page of its own, and nobody can see from here when it's ready.
+  await sleep(3000)
+  shot('window.png', '--window')
+  shot('review.png', '--editor', reviewIn(task), '--width', '1100', '--height', '700')
+})
+
+test('from the original folder, it is one of the other changes, and two presses away', async () => {
+  request('openWorkspace', { root: shop })
+  const { changes } = await lookIn('original folder')
+  assert.deepEqual(changes.map(({ title, isHere, place }) => [title, isHere, place.root]), [[TITLE, false, task]])
+  openPanel()
+  // The review of the task is still open too.
+  await sees('in order-again')
+  await press(TITLE)
+  await press('Open workspace')
+  await lookIn('task')
+  assert.equal(here().title, TITLE)
+})
+
+test('nothing is left when Orca removes the task, and its name works again', async () => {
+  assert.match(ask('worktree', 'rm', '--worktree', `path:${task}`).error.message, /uncommitted changes: web/)
+  orca('worktree', 'rm', '--worktree', `path:${task}`, '--force')
+  assert.equal(await leftIn(task), null)
+  // What's committed is still there, on its branches.
+  request('openWorkspace', { root: shop })
+  const { changes } = await lookIn('original folder')
+  assert.deepEqual(changes.map(({ title, place }) => [title, place]), [[TITLE, null]])
+  deleteBranches()
+  assert.equal(newTask(), task)
+  await lookIn('task')
+  // It's another task, so the old description isn't about it.
+  assert.deepEqual([here().title, here().next.title], ['order-again', 'Nothing changed yet'])
+})
+
+test('the same goes for a task that is removed while the plugin is off', async () => {
+  write(join(task, 'web'), 'src/again.js', 'export const button = 2\n')
+  request('openReview', { id: here().id, parts: [] })
+  assert.ok(existsSync(reviewIn(task)))
+  orca('plugin', 'disable', 'local.monorepofy')
+  orca('worktree', 'rm', '--worktree', `path:${task}`, '--force')
+  assert.equal(await leftIn(task), null)
+  deleteBranches()
+  assert.equal(newTask(), task)
+})

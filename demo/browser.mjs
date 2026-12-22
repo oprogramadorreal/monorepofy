@@ -36,7 +36,25 @@ export async function openBrowser(profile) {
 async function connect(profile, ended) {
   const portFile = join(profile, 'DevToolsActivePort')
   await until(() => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n'), 'the browser to start')
-  const [port] = readFileSync(portFile, 'utf8').split('\n')
+  const { send, ...page } = await connectTo(readFileSync(portFile, 'utf8').split('\n')[0])
+  return {
+    ...page,
+    open: (url) => send('Page.navigate', { url }),
+    size: (width, height, scale = 1) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false }),
+    press: async (key) => {
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key })
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key })
+    },
+    picture: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
+    async close() {
+      await send('Browser.close').catch(() => {})
+      await ended
+    }
+  }
+}
+
+/** The first page of a program that listens on this port: a browser, or one with a browser inside. */
+export async function connectTo(port) {
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
   const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
   await new Promise((resolve, reject) => Object.assign(socket, { onopen: resolve, onerror: reject }))
@@ -68,21 +86,7 @@ async function connect(profile, ended) {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     return result.value
   }
-  return {
-    errors, run,
-    open: (url) => send('Page.navigate', { url }),
-    waitFor: (work, ...values) => until(() => run(work, ...values), work),
-    size: (width, height, scale = 1) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false }),
-    press: async (key) => {
-      await send('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key })
-      await send('Input.dispatchKeyEvent', { type: 'keyUp', key })
-    },
-    picture: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'),
-    async close() {
-      await send('Browser.close').catch(() => {})
-      await ended
-    }
-  }
+  return { send, run, errors, waitFor: (work, ...values) => until(() => run(work, ...values), work), close: () => socket.close() }
 }
 
 async function until(isTrue, what) {

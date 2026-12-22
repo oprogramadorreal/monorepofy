@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { installServer } from '../src/home.mjs'
-import { startServer, talkTo } from './agents.mjs'
+import { startAgent } from '../demo/agent.mjs'
+import { startServer } from './agents.mjs'
 import { git, manyRepos, write } from './helpers.mjs'
 
 const META = 'io.modelcontextprotocol/'
@@ -54,10 +53,8 @@ test('in the original folder, work has to be on a branch before anybody can desc
 
 test('starts the way Orca starts it, in the folder where the agent works', async (t) => {
   await installServer()
-  const { command, args } = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')).contributes.mcpServers[0]
-  const child = spawn(command, args, { cwd: manyRepos('api', 'web'), stdio: ['pipe', 'pipe', 'inherit'] })
+  const { child, send } = startAgent(manyRepos('api', 'web'))
   t.after(() => child.kill())
-  const { send } = talkTo(child.stdin, child.stdout)
   assert.match((await send('initialize', { protocolVersion: '2025-11-25' })).result.instructions, /2 Git repositories/)
   child.stdin.end()
   assert.equal(await new Promise((resolve) => child.on('exit', resolve)), 0)

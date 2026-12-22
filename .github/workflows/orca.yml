@@ -1,0 +1,52 @@
+# Tries the plugin in the newest Orca. Somebody has to start it, see CONTRIBUTING.md.
+name: Orca
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISPLAY: ':90'
+      ORCA_PORT: '9333'
+      # Orca tells its agents where its command line is.
+      ORCA_CLI_COMMAND: orca-ide
+      # Not in this repository: Orca starts the plugin again whenever a file changes there.
+      PICTURES: /tmp/pictures
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install the newest Orca
+        run: |
+          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --output /tmp/orca.deb
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet /tmp/orca.deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Orca only presses things in a panel while nobody sees its window.
+      - name: Start Orca with a hidden window that listens
+        run: |
+          git config --global user.name Ana
+          git config --global user.email ana@example.com
+          Xvfb "$DISPLAY" -screen 0 1600x1200x24 > /dev/null 2>&1 &
+          /opt/Orca/orca-ide --remote-debugging-port="$ORCA_PORT" > /tmp/orca.log 2>&1 &
+          timeout 60 bash -c 'until orca-ide status --json | grep -q "\"running\": *true"; do sleep 1; done'
+          sleep 10
+        env:
+          ORCA_BACKGROUND_LAUNCH: '1'
+      - run: |
+          mkdir "$PICTURES"
+          node --test demo/orca.mjs
+      - if: failure()
+        run: tail -50 /tmp/orca.log
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: orca
+          path: ${{ env.PICTURES }}
