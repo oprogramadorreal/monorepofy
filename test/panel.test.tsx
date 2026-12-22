@@ -8,7 +8,7 @@ const elsewhere = { id: 'identity:other', name: 'other', isOnThisComputer: true 
 const size = { files: 2, added: 5, removed: 1, viewed: 0, changedAgain: 0 }
 
 const card = (id: string, more: Partial<Card> = {}): Card => ({
-  id, title: `Change ${id}`, branch: 'stores', authors: ['Claude'], repos: ['api', 'web'], hasOrder: true, size, pulls: { all: 0, merged: 0 },
+  id, title: `Change ${id}`, branch: 'stores', authors: ['Claude'], repos: ['api', 'web'], way: 'api → web', hasOrder: true, size, pulls: { all: 0, merged: 0 },
   next: { tone: 'warning', title: "Commit what's left in web", text: "1 file isn't in a commit yet.", inSourceControl: true, links: [] }, approval: null, place: { root: '/tasks/stores', name: 'stores' }, isHere: true, isFinished: false, changedAt: 1, ...more
 })
 const part = (repo: string, more: Partial<Part> = {}): Part => ({
@@ -52,12 +52,13 @@ const goTo = ({ id, name }: typeof here) => panel.emit('workspace.changed', { co
 const asked = (name: string) => (panel.host.callsOf('plugin.request') as { name: string; input: Record<string, unknown> }[]).filter((call) => call.name === name).map(({ input }) => input)
 /** The title of a list item or an empty state is its label. */
 const sees = (text: string | RegExp) => panel.find({ text }) !== null || panel.find({ label: text }) !== null
-const press = (name: string) => panel.press(panel.find({ role: 'button', text: name }) ?? { label: name })
+/** A change in the list is a button too, and says more than its title. */
+const press = (name: string) => panel.press(panel.find({ role: 'button', text: name }) ?? panel.find({ role: 'button', text: new RegExp(`^${name} `) }) ?? { label: name })
 const isClean = () => assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
 
 test('goes from the list into one change and back', async () => {
   await open({ details: { two: detail('two') } })
-  assert.ok(sees('In this workspace') && sees('Other changes') && sees('1 repository without changes'))
+  assert.ok(sees('In this workspace') && sees('Other changes') && sees('1 repository without changes') && sees('api → web'))
   await press('Change two')
   assert.ok(sees('Because people say store.') && sees('What api adds') && sees('Repositories, in merge order') && sees(/^Nothing changed in docs/))
   // After Orca starts again, the same change is still open.

@@ -30,7 +30,7 @@ export function descriptionsFor(folder) {
 
 function read(file) {
   try {
-    const { id, project, task, title, why, by, createdAt, updatedAt, repositories } = JSON.parse(readIfThere(file))
+    const { id, project, task, title, why, by, chats, createdAt, updatedAt, repositories } = JSON.parse(readIfThere(file))
     if (typeof id !== 'string' || typeof project !== 'string' || typeof title !== 'string' || !Array.isArray(repositories)) return null
     return {
       id,
@@ -39,6 +39,7 @@ function read(file) {
       title,
       why: why ?? '',
       by: by ?? null,
+      chats: Array.isArray(chats) ? chats : [],
       createdAt: Number(createdAt) || 0,
       updatedAt: Number(updatedAt) || 0,
       repositories: repositories
@@ -55,10 +56,11 @@ function read(file) {
  * of them can each describe their own part.
  *
  * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
- * @param {{ folder: string, task: string | null, by: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
- *   `checkouts` is what's checked out where the agent works, by the name of the repository.
+ * @param {{ folder: string, task: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
+ *   `checkouts` is what's checked out where the agent works, by the name of the repository. `chat` is
+ *   Orca's ID of the chat it works in, when somebody knows it.
  */
-export async function describe(said, { folder, task, by, checkouts, now = Date.now() }) {
+export async function describe(said, { folder, task, by, chat = null, checkouts, now = Date.now() }) {
   if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
   const parts = (said.repositories ?? []).map((part) => checkPart(part ?? {}, checkouts, task))
   const title = oneLine(said.title, 'title')
@@ -83,6 +85,7 @@ export async function describe(said, { folder, task, by, checkouts, now = Date.n
       title: title ?? old.title,
       why: why ?? old?.why ?? '',
       by: by ?? old?.by ?? null,
+      chats: [...new Set([...(old?.chats ?? []), chat])].filter(Boolean),
       createdAt: old?.createdAt ?? now,
       updatedAt: now,
       repositories: [...repositories.values()]
@@ -98,7 +101,7 @@ function checkPart({ name, what, after }, checkouts, task) {
   if (!checkout) throw new Problem(`There's no repository "${clean}" here. There are: ${list([...checkouts.keys()])}`)
   if (!checkout.branch || (checkout.isLoose && !task)) {
     const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
-    throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again.`)
+    throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again. If the person wants the work to stay where it is, go on without a description.`)
   }
   if (after !== undefined && !Array.isArray(after)) throw new Problem(`In ${clean}: "after" is a list of repository names.`)
   return { name: clean, branch: checkout.branch, what: oneLine(what, 'what'), after: after?.map((other) => String(other).trim()) }

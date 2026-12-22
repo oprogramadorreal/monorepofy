@@ -18,6 +18,8 @@ export type Card = {
   branch: string | null
   authors: string[]
   repos: string[]
+  /** All of them as one text, with the order to merge them if there is one. */
+  way: string
   hasOrder: boolean
   size: Size
   pulls: { all: number; merged: number }

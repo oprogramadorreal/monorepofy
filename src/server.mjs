@@ -105,7 +105,7 @@ function howTo({ repos, task }) {
   const names = repos.length > MOST_NAMES ? `${repos.slice(0, MOST_NAMES).join(', ')} and ${repos.length - MOST_NAMES} more` : repos.join(', ')
   const branch = task
     ? `Every repository here is already on ${task.branch ? `the branch ${task.branch}, which` : 'a branch that'} Orca made for this task. Stay on it.`
-    : 'Before you edit, create a branch in each repository that you change, with the same name in all of them.'
+    : 'Before you edit, create a branch in each repository that you change, with the same name in all of them. Only stay on the branch that is there when the person wants that.'
   return `This folder holds ${repos.length} Git repositories that belong together: ${names}. Each one keeps its own branches, commits and pull requests. The person you work with follows them as one change, in Orca's Monorepofy panel.
 
 When a task needs changes in more than one repository:
@@ -161,7 +161,7 @@ const TOOLS = [
     async run(said, { session, by }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, task: task && `task:${task.id}`, by, checkouts: checkoutsIn(session, project.here) })
+      const { id } = await describe(said, { folder: project.folder, task: task && `task:${task.id}`, by, chat: process.env.ORCA_AGENT_SESSION_ID, checkouts: checkoutsIn(session, project.here) })
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
   },

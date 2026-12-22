@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import test from 'node:test'
-import { approvedRound, filesFromBefore, runsIn } from '../src/collab.mjs'
+import { approvedRound, filesFromBefore, isRunning, runsIn, spansOf } from '../src/collab.mjs'
 import { newFolder, saveRun, write } from './helpers.mjs'
 
 test('reads the tasks in these folders, the newest first', async () => {
@@ -27,6 +27,24 @@ test('knows the commits of a round in the old format and in the new one', async 
   assert.deepEqual(approvedRound(one).commits, [{ repo: '', id: 'abc', branch: 'login', base: 'def' }])
   assert.deepEqual(many.rounds[0].commits, [{ repo: 'api', id: 'abc', branch: 'login', base: 'def' }])
   assert.equal(approvedRound(many), undefined)
+})
+
+test('knows what belongs to a task that stays on the branch that is there', async () => {
+  const folder = newFolder('shop')
+  const start = { repos: { api: { head: 'a1', branch: 'main', changes: {} }, docs: null, shared: { head: 's1', branch: null, changes: {} }, web: { head: 'w1', branch: 'main', changes: {} } } }
+  saveRun({ id: 'stays', workspace: folder, goal: 'current-branch', createdAt: 7, start, lead: { agent: 'claude', sessionId: 'chat-1' } })
+  const [run] = await runsIn([folder])
+  assert.deepEqual([run.staysOnBranch, run.chat], [true, 'chat-1'])
+  const span = (repo, base, until) => ({ task: 'stays', at: 7, folder: join(folder, repo), branch: 'main', base, until })
+  // While it runs, that's everything since it started.
+  assert.deepEqual(spansOf(run), [span('api', 'a1', null), span('web', 'w1', null)])
+  const rounds = [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'a2', branch: 'main', base: 'a1' }] }]
+  assert.deepEqual(spansOf({ ...run, status: 'approved', rounds }), [span('api', 'a1', 'a2')])
+  // Nobody is working on it anymore, whatever its file says.
+  const tomorrow = Date.now() + 24 * 60 * 60_000
+  assert.deepEqual([isRunning(run), isRunning(run, tomorrow), spansOf(run, tomorrow)], [true, false, []])
+  assert.deepEqual(spansOf({ ...run, status: 'approved', rounds }, Date.now() + 31 * 24 * 60 * 60_000), [])
+  assert.deepEqual(spansOf({ ...run, staysOnBranch: false }), [])
 })
 
 test('knows which files were there before the task, as long as nobody touched them', async () => {

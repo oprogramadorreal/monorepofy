@@ -1,5 +1,6 @@
 // The text that tells the readers of one pull request about the others in the same change. This only
 // writes the text. An agent or a person puts it there.
+import { listed } from './view.mjs'
 
 const START = '<!-- monorepofy: related pull requests -->'
 const END = '<!-- /monorepofy -->'
@@ -28,7 +29,9 @@ export function relatedTo(change, part, visibility) {
   const title = leftOut.length ? 'a change in several repositories' : change.title
   // Counted without the ones that aren't there. A gap would tell on them.
   const steps = [...new Set(shown.map(({ step }) => step))].sort((a, b) => a - b)
-  const items = shown.map((item) => `${isOrdered ? `${steps.indexOf(item.step) + 1}.` : '-'} ${nameOf(item)}${item === part ? ' (this one)' : ''}`)
+  const named = (item) => `${nameOf(item)}${item === part ? ' (this one)' : ''}`
+  // GitHub counts the lines of a list itself, so the ones that can go at the same time share one.
+  const items = isOrdered ? steps.map((step, index) => `${index + 1}. ${listed(shown.filter((item) => item.step === step).map(named), Infinity)}`) : shown.map((item) => `- ${named(item)}`)
   const text = [START, `Part of ${leftOut.length ? title : `**${escaped(title)}**`}. ${isOrdered ? 'Merge in this order:' : 'The pull requests belong together:'}`, '', ...items, END].join('\n')
   return { text, others: shown.filter((item) => item !== part).map(({ slug }) => slug), leftOut: leftOut.map(({ repo }) => repo) }
 }

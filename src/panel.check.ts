@@ -14,7 +14,7 @@ const pull = (number: number, repo: string, label = 'Open', tone: Next['tone'] =
 const note = (tone: Note['tone'], text: string): Note => ({ tone, text })
 
 const card = (more: Partial<Card>): Card => ({
-  id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], hasOrder: true, size: size(18, 412, 98),
+  id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], way: 'shared → api → web', hasOrder: true, size: size(18, 412, 98),
   pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
 })
 const part = (repo: string, more: Partial<Part>): Part => ({
@@ -34,7 +34,7 @@ const ready: Detail = {
   ]
 }
 const early: Detail = {
-  ...card({ id: 'two', title: 'export-csv', branch: 'export-csv', authors: ['Codex'], repos: ['api', 'web'], hasOrder: false, size: size(7, 143, 12, { viewed: 3, changedAgain: 2 }), pulls: { all: 0, merged: 0 }, isHere: false, place: null, next: next('warning', "Commit what's left in web", "2 files aren't in a commit yet.", { inSourceControl: true }) }),
+  ...card({ id: 'two', title: 'export-csv', branch: 'export-csv', authors: ['Codex'], repos: ['api', 'web'], way: 'api, web', hasOrder: false, size: size(7, 143, 12, { viewed: 3, changedAgain: 2 }), pulls: { all: 0, merged: 0 }, isHere: false, place: null, next: next('warning', "Commit what's left in web", "2 files aren't in a commit yet.", { inSourceControl: true }) }),
   why: '',
   reason: 'They only have a branch name in common, so this is a guess.',
   untouched: [],
@@ -48,11 +48,11 @@ const found: View = {
   project: { name: 'Shop', repos: 6, isTask: true, isMultiRepo: true },
   changes: [
     card({}),
-    card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, next: early.next, changedAt: at - 3 * HOUR }),
-    card({ id: 'three', title: 'Sign in with a passkey', repos: ['api', 'web', 'docs'], isHere: false, place: { root: '/tasks/passkeys', name: 'passkeys' }, size: size(31, 1204, 87, { viewed: 31 }), next: next('accent', 'In review, round 2 of 3'), approval: null, changedAt: at - 26 * HOUR }),
-    card({ id: 'four', title: 'Faster search', repos: ['api', 'search'], isHere: false, place: { root: '/tasks/search', name: 'search' }, size: size(6, 90, 41), next: next('danger', 'Checks failed in api #44'), approval: { tone: 'warning', title: 'Changed after the approval', text: '' }, changedAt: at - 50 * HOUR })
+    card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], way: early.way, hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, next: early.next, changedAt: at - 3 * HOUR }),
+    card({ id: 'three', title: 'Sign in with a passkey', repos: ['api', 'web', 'docs'], way: 'api → docs, web', isHere: false, place: { root: '/tasks/passkeys', name: 'passkeys' }, size: size(31, 1204, 87, { viewed: 31 }), next: next('accent', 'In review, round 2 of 3'), approval: null, changedAt: at - 26 * HOUR }),
+    card({ id: 'four', title: 'Faster search', repos: ['api', 'search'], way: 'search → api', isHere: false, place: { root: '/tasks/search', name: 'search' }, size: size(6, 90, 41), next: next('danger', 'Checks failed in api #44'), approval: { tone: 'warning', title: 'Changed after the approval', text: '' }, changedAt: at - 50 * HOUR })
   ],
-  finished: [card({ id: 'five', title: 'New footer', repos: ['web'], isHere: false, isFinished: true, next: next('success', 'Merged'), place: null, changedAt: at - 90 * HOUR })],
+  finished: [card({ id: 'five', title: 'New footer', repos: ['web'], way: 'web', isHere: false, isFinished: true, next: next('success', 'Merged'), place: null, changedAt: at - 90 * HOUR })],
   loose: [{ id: 'loose:docs', repo: 'docs', text: '3 files on main', size: size(3, 12, 4) }],
   waiting: [{ id: 'run', title: 'Fix the login on phones', text: 'Claude is on it. Nothing to see yet.', at }],
   quiet: ['mobile', 'infra'],
@@ -77,7 +77,7 @@ export default defineCheck({
   empty: seeing(empty),
   'ready to merge': opened(ready),
   'still going': opened(early),
-  'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
+  'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], way: '', parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
   'one repository': seeing({ ...empty, project: { ...found.project, repos: 1 } }),
   'another computer': seeing(null, { look: { workspace: { ...workspace, isOnThisComputer: false }, view: null, againInMs: 30_000 } }),
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] }

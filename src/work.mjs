@@ -2,6 +2,7 @@
 // something, with where it's checked out.
 import { apart, hasCommit, lookAt, mergeBase, pushedTo, startOf, tipOf, workOn } from './git.mjs'
 import { gitHubRepo } from './github.mjs'
+import { isSame } from './paths.mjs'
 import { placeOf } from './project.mjs'
 import { LONG_LIVED } from './repository.mjs'
 
@@ -54,7 +55,7 @@ export async function branchesToAsk({ looks }, wanted, now = Date.now()) {
     .filter((branch) => branch.name !== mainBranch && (branch.name === look.branch || !branch.date || now - branch.date < STILL_FRESH_MS))
     .map((branch) => ({ look, branch })))
   fresh.sort((a, b) => (b.branch.date ?? 0) - (a.branch.date ?? 0))
-  const found = new Map([...wanted].map((name) => [name, null]))
+  const found = new Map([...wanted].filter((name) => name !== mainBranch).map((name) => [name, null]))
   for (const { look, branch } of fresh.slice(0, MOST_BRANCHES)) {
     const pushed = await pushedTo(look, branch)
     found.set(pushed?.name ?? branch.name, pushed?.head ?? null)
@@ -64,17 +65,19 @@ export async function branchesToAsk({ looks }, wanted, now = Date.now()) {
 
 /**
  * Every piece of work in one repository.
- * @param {{ pulls?: object[], wanted?: Set<string>, now?: number }} context
+ * @param {{ pulls?: object[], wanted?: Set<string>, spans?: object[], now?: number }} context
  *   `pulls` are the pull requests of this repository, and `wanted` the branches that somebody named, so
- *   they have to be there even without changes.
+ *   they have to be there even without changes. `spans` is what single tasks did on a branch that they
+ *   share with other work, see `spansOf`.
  */
-export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set(), now = Date.now() } = {}) {
+export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set(), spans = [], now = Date.now() } = {}) {
   if (!looks.length) return { pieces: [], older: [] }
   const slug = slugsOf({ looks })[0] ?? null
   const older = []
-  const open = looks.map(({ look, place }) => {
+  const open = looks.map(async ({ look, place }) => {
     const branch = look.branches.find(({ name }) => name === look.branch) ?? { name: look.branch, head: look.head, date: null, upstream: null }
-    return piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls })
+    const all = await piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls })
+    return takeApart(all, look, spans.filter((span) => isSame(span.folder, look.folder)))
   })
   const { look } = looks[0]
   const closed = look.branches.filter(({ name }) => name !== look.branch && name !== look.mainBranch).map(async (branch) => {
@@ -85,8 +88,8 @@ export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set()
     }
     return piece(repo, look, branch, { place: null, slug, isCheckedOut: false, pulls })
   })
-  const pieces = (await Promise.all([...open, ...closed])).filter(Boolean)
-  const isHere = new Set(pieces.flatMap(({ branch, pull }) => [branch, pull?.branch]))
+  const pieces = (await Promise.all([...open, ...closed])).flat().filter(Boolean)
+  const isHere = new Set([look.mainBranch, ...pieces.flatMap(({ branch, pull }) => [branch, pull?.branch])])
   const away = await Promise.all(awayFrom(isHere, pulls, wanted, older).map(({ name, pull }) => pieceAway(repo, look, name, pull, slug)))
   // Without a place, it's only worth showing for what it changes.
   return { pieces: [...pieces.filter((item) => item.place || !item.isEmpty || item.pull || wanted.has(item.branch)), ...away], older }
@@ -147,17 +150,23 @@ async function isSameWork(look, pull, head) {
   return !start || start === pull.head || (await mergeBase(folder, start, pull.head)) !== pull.head
 }
 
+/** Work goes into these, so what's on one of them isn't on a branch of its own. */
+const isShared = (look, name) => !name || name === look.mainBranch || LONG_LIVED.includes(name)
+
 async function piece(repo, look, branch, { place, slug, isCheckedOut, pulls }) {
-  const { folder } = look
-  const { name, head } = branch
-  // Work goes into these, so what's on one of them isn't on a branch of its own yet.
-  const isLoose = !name || name === look.mainBranch || LONG_LIVED.includes(name)
+  const { name } = branch
+  const isLoose = isShared(look, name)
   const pushed = name ? await pushedTo(look, branch) : null
   const pull = name && name !== look.mainBranch ? await pullOf(look, branch, pushed, pulls) : null
   const base = await baseOf(look, branch, { isLoose, pushed, pull })
+  return withWork(describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull }), look, base)
+}
+
+/** Adds what changed between a commit and this piece of work. */
+async function withWork(about, look, base) {
+  const { repo, branch, head, isCheckedOut } = about
   const work = await workOn(look, { base, head, isCheckedOut })
-  const about = describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull })
-  if (!work) return { ...about, isEmpty: false, problem: `Git can't compare ${name ?? 'the files'} in ${repo.name} with where it started.` }
+  if (!work) return { ...about, isEmpty: false, problem: `Git can't compare ${branch ?? 'the files'} in ${repo} with where it started.` }
   const files = look.files.map(({ editedAt }) => editedAt ?? 0)
   return {
     ...about,
@@ -165,6 +174,40 @@ async function piece(repo, look, branch, { place, slug, isCheckedOut, pulls }) {
     isEmpty: !work.commits.length && !work.files.length,
     changedAt: Math.max(0, work.commits[0]?.date ?? 0, ...(isCheckedOut ? files : [])) || null
   }
+}
+
+/**
+ * Takes what single tasks did out of a branch that all work goes into. Each of them becomes a piece of its
+ * own, also when it's pushed. Everything else there stays loose.
+ * @param {object} all What's checked out: the commits that aren't pushed, and the files without a commit.
+ */
+async function takeApart(all, look, spans) {
+  const { folder } = look
+  const isBefore = async (a, b) => (await mergeBase(folder, a, b)) === a
+  const cut = (base, head, more) => withWork({ ...all, isCheckedOut: false, uncommitted: 0, conflicts: 0, busy: null, ...more, head }, look, base)
+  const pieces = []
+  /** Where the commits start that aren't pushed and that no task has said anything about. */
+  let from = all.pushed ? all.base : null
+  let isFree = true
+  const inOrder = [...spans].sort((a, b) => a.at - b.at)
+  for (const [index, { task, branch: name, base, ...span }] of inOrder.entries()) {
+    const isNow = name === all.branch
+    const branch = isNow ? all : look.branches.find((item) => item.name === name)
+    // A task that still runs has everything since it started, until another one starts in the same place.
+    const until = span.until ?? inOrder.slice(index + 1).find((later) => later.branch === name)?.base
+    const end = until ?? (isNow ? all.head : null)
+    // Once somebody rewrote the branch, or went to another one in the middle, nobody can tell anymore.
+    if (!isShared(look, name) || !branch?.head || !end || !(await isBefore(base, end)) || !(await isBefore(end, branch.head))) continue
+    const mine = until ? {} : { isCheckedOut: true, uncommitted: all.uncommitted, conflicts: all.conflicts, busy: all.busy }
+    const pushed = isNow ? all.pushed : await pushedTo(look, branch)
+    pieces.push(await cut(base, end, { ...mine, id: `${all.id}\n${task}`, branch: name, isLoose: true, pull: null, pushed, task, isOver: Boolean(until) }))
+    if (!until) isFree = false
+    if (!isNow || !from) continue
+    if (from !== base && (await isBefore(from, base))) pieces.push(await cut(from, base, { id: `${all.id}\nbefore ${task}` }))
+    if (await isBefore(from, end)) from = end
+  }
+  if (!isFree) return pieces
+  return [...pieces, from && from !== all.base ? await withWork(all, look, from) : all]
 }
 
 /** Everything about a piece of work except what it changes. */
@@ -179,6 +222,9 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   source: repo.folder,
   isCheckedOut,
   isLoose,
+  /** The task that did this on a branch that other work goes into too, and whether it's over. */
+  task: null,
+  isOver: false,
   isAway: false,
   slug,
   pull,

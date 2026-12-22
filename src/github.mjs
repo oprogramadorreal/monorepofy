@@ -125,9 +125,12 @@ function parse(text) {
 
 const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']
 
+/** GitHub needs a moment to start the checks of a new commit. Until then, it says that there are none. */
+const CHECKS_START_WITHIN_MS = 2 * 60_000
+
 /** Only what a check says for sure. No checks, or an answer nobody knows, is never the same as passed. */
-function readChecks(rollup) {
-  if (!rollup) return { state: 'none', failed: [], total: 0 }
+function readChecks({ statusCheckRollup: rollup, state: pullState, updatedAt }) {
+  if (!rollup) return { state: pullState === 'OPEN' && Date.now() - Date.parse(updatedAt) < CHECKS_START_WITHIN_MS ? 'waiting' : 'none', failed: [], total: 0 }
   const each = rollup.contexts.nodes.map((node) => node.__typename === 'CheckRun'
     ? { name: node.name, url: node.detailsUrl, hasFailed: FAILED.includes(node.conclusion) }
     : { name: node.context, url: node.targetUrl, hasFailed: FAILED.includes(node.state) })
@@ -142,7 +145,7 @@ function readPull(pull) {
     url: pull.url,
     body: pull.body ?? '',
     state: pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'open') : pull.state.toLowerCase(),
-    checks: readChecks(pull.statusCheckRollup),
+    checks: readChecks(pull),
     review: { APPROVED: 'approved', CHANGES_REQUESTED: 'changes', REVIEW_REQUIRED: 'required' }[pull.reviewDecision] ?? 'none',
     hasConflicts: pull.mergeable === 'CONFLICTING' || pull.mergeStateStatus === 'DIRTY',
     // GitHub's own word on it: what its merge button would do now.

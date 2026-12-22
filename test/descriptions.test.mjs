@@ -17,13 +17,14 @@ const refuses = (said, more, expected) => assert.rejects(describe(said, context(
 
 test('two agents can each describe their own part', async () => {
   const folder = newFolder()
-  const first = await describe({ title: ' Rename  the seller ', why: 'People say store.', repositories: [{ name: 'api', what: 'Renames the endpoints' }] }, context(folder, { now: 1 }))
+  const first = await describe({ title: ' Rename  the seller ', why: 'People say store.', repositories: [{ name: 'api', what: 'Renames the endpoints' }] }, context(folder, { chat: 'chat-1', now: 1 }))
   assert.match(first.id, /^rename-the-seller-[0-9a-f]{4}$/)
-  await describe({ repositories: [{ name: 'api' }, { name: 'web', what: 'Uses the new endpoints', after: ['api'] }] }, context(folder, { by: 'Codex', now: 2 }))
+  await describe({ repositories: [{ name: 'api' }, { name: 'web', what: 'Uses the new endpoints', after: ['api'] }] }, context(folder, { by: 'Codex', chat: 'chat-2', now: 2 }))
+  await describe({ title: 'Rename the seller', repositories: [{ name: 'api' }] }, context(folder, { by: 'Codex', now: 3 }))
   const [found, ...others] = descriptionsFor(folder)
   assert.deepEqual(others, [])
   assert.deepEqual(found, {
-    id: first.id, project: folder, task: null, title: 'Rename the seller', why: 'People say store.', by: 'Codex', createdAt: 1, updatedAt: 2,
+    id: first.id, project: folder, task: null, title: 'Rename the seller', why: 'People say store.', by: 'Codex', chats: ['chat-1', 'chat-2'], createdAt: 1, updatedAt: 3,
     repositories: [{ name: 'api', branch: 'rename', what: 'Renames the endpoints', after: [] }, { name: 'web', branch: 'rename', what: 'Uses the new endpoints', after: ['api'] }]
   })
   assert.deepEqual(descriptionsFor(newFolder()), [])
@@ -43,7 +44,7 @@ test('says what is wrong, and what to do about it', async () => {
   await refuses({ title: 'x' }, {}, /Name the repositories/)
   await refuses({ title: 'x', repositories: [{ name: 'app' }] }, {}, /no repository "app" here\. There are: api, web, docs, shared/)
   await refuses({ title: 'x', repositories: [{ name: '../api' }] }, {}, /no repository "\.\.\/api"/)
-  await refuses({ title: 'x', repositories: [{ name: 'docs' }] }, {}, /docs is on main.*Create a branch there first/)
+  await refuses({ title: 'x', repositories: [{ name: 'docs' }] }, {}, /docs is on main.*Create a branch there first.*If the person wants the work to stay where it is, go on without a description/)
   await refuses({ title: 'x', repositories: [{ name: 'shared' }] }, {}, /shared isn't on a branch/)
   await refuses({ title: 'x', repositories: [{ name: 'api', after: ['web'] }] }, {}, /api waits for "web", which isn't part of this change/)
   await refuses({ title: 'x', repositories: [{ name: 'api', after: ['web'] }, { name: 'web', after: ['api'] }] }, {}, /wait for each other.*api → web → api/)
@@ -58,7 +59,7 @@ test('a file that nobody can read is as good as none', () => {
   write(process.env.HOME, '.monorepofy/changes/broken.json', '{')
   write(process.env.HOME, '.monorepofy/changes/strange.json', JSON.stringify({ id: 1, project: folder }))
   write(process.env.HOME, '.monorepofy/changes/old.json', JSON.stringify({ id: 'old', project: folder, title: 'Old', repositories: [{ name: 'api', branch: 'x', after: [7, 'web'] }, { name: 8 }] }))
-  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: ['web'] }] }])
+  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: ['web'] }] }])
 })
 
 test('nothing gets lost when several agents write at the same time', async () => {

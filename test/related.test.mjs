@@ -26,6 +26,12 @@ test('tells the readers of one pull request about the others', () => {
     '3. example/web#3',
     '<!-- /monorepofy -->'
   ])
+  // GitHub counts the lines itself, so the ones that can go at the same time are on the same one.
+  const wide = groupWork({
+    pieces: ['api', 'docs', 'web'].map((repo, index) => piece(repo, 'rename', { isAway: true, pull: pull({ number: index + 1 }) })), project,
+    descriptions: [described({ repositories: ['api', 'docs', 'web'].map((name) => ({ name, branch: 'rename', what: '', after: name === 'api' ? [] : ['api'] })) })]
+  }).changes[0]
+  assert.deepEqual(lines(relatedTo(wide, wide.parts[2], seenBy({ api: 'private', docs: 'private', web: 'private' }))).slice(3, -1), ['1. example/api#1', '2. example/docs#2 and example/web#3 (this one)'])
   const loose = changeOf(['api', 'web'], { hasOrder: false })
   assert.deepEqual(lines(relatedTo(loose, loose.parts[0], visibility)).slice(1, -1), ['Part of **Rename the seller**. The pull requests belong together:', '', '- example/api#1 (this one)', '- example/web#2'])
 })

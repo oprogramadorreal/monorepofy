@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { isInside } from './paths.mjs'
+import { isInside, wayTo } from './paths.mjs'
 
 export const runsFolder = () => join(homedir(), '.adversarial-collab', 'runs')
 
@@ -35,10 +35,14 @@ async function readRun(file) {
       createdAt: Number(run.createdAt) || 0,
       updatedAt: mtimeMs,
       lead: NAMES[run.lead?.agent] ?? null,
+      /** Orca's ID of the lead's chat. */
+      chat: text(run.lead?.sessionId),
       reviewers: (run.reviewers ?? []).map(({ agent, name }) => NAMES[agent] ?? text(name) ?? 'A reviewer'),
       maxRounds: Number(run.maxRounds) || null,
       rounds,
-      start: run.start ?? null
+      start: run.start ?? null,
+      /** The person wanted the work on the branch that was already there, so it isn't all of that branch. */
+      staysOnBranch: run.goal === 'current-branch'
     }
   } catch {
     // Being written right now, or from a version that nobody here knows.
@@ -56,6 +60,44 @@ function commitsOf(run, { commits, target, branch, base }) {
 
 /** The round that got the approval. Only its commits are approved, whatever other rounds were about. */
 export const approvedRound = (run) => (run.status === 'approved' ? run.rounds.findLast(({ result }) => result === 'approved') : undefined)
+
+/** After this long without a word, nobody is working on a task anymore, whatever its file says. */
+const STILL_RUNNING_MS = 12 * 60 * 60_000
+export const isRunning = (run, now = Date.now()) => ['starting', 'running'].includes(run?.status) && now - run.updatedAt < STILL_RUNNING_MS
+
+/** What each repository was like when the task started, by its path in the folder of the task. Null when nobody could read it. */
+const startsOf = ({ start }) => start?.repos ?? (start ? { '': start } : {})
+
+/**
+ * What isn't as it was when the task started, in the folder where it runs. That's most likely the task's
+ * work, but somebody else can work in the same folder.
+ */
+export function changedSince(run, pieces) {
+  if (!run.start) return []
+  const starts = startsOf(run)
+  return pieces.filter((piece) => {
+    if (!piece.isCheckedOut || !isInside(piece.folder, run.folder)) return false
+    const start = starts[wayTo(piece.folder, run.folder)]
+    if (start === null) return false
+    // One that wasn't there is new.
+    if (!start) return !piece.isEmpty
+    return piece.head !== start.head || piece.branch !== (start.branch ?? piece.branch) || piece.uncommitted > piece.fromBefore.length
+  })
+}
+
+/** What a task put on main is worth seeing for as long as a branch would be. */
+const STILL_FRESH_MS = 30 * 24 * 60 * 60_000
+
+/**
+ * What belongs to a task that stays on its branch, in each repository: everything since it started. Once
+ * it's over, `until` is the last commit that it was about.
+ */
+export function spansOf(run, now = Date.now()) {
+  if (!run.staysOnBranch || now - run.updatedAt > STILL_FRESH_MS) return []
+  const span = (repo, branch, base, until) => ({ task: run.id, at: run.createdAt, folder: join(run.folder, repo), branch, base, until })
+  if (!isRunning(run, now)) return (run.rounds.at(-1)?.commits ?? []).filter(({ base }) => base).map(({ repo, branch, base, id }) => span(repo, branch, base, id))
+  return Object.entries(startsOf(run)).filter(([, start]) => start?.head && start.branch).map(([repo, { branch, head }]) => span(repo, branch, head, null))
+}
 
 /**
  * The files in one repository that somebody had already changed before the task started, and that are

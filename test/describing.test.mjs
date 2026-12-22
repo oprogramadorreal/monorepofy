@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
+import { descriptionsFor } from '../src/descriptions.mjs'
 import { startServer } from './agents.mjs'
 import { commit, manyRepos, newTask, write } from './helpers.mjs'
 
@@ -15,8 +16,11 @@ test('an agent describes its change, and reads what is left to do', async () => 
   commit(join(root, 'api'), { 'stores.js': 'x\n' }, 'Answer on /stores')
   write(join(root, 'web'), 'stores.js', 'x\n')
   write(join(root, 'docs'), 'stores.md', 'x\n')
+  // Orca says which chat it's in, but not to every agent.
+  process.env.ORCA_AGENT_SESSION_ID = 'chat-1'
   const answer = await call('describe_change', { title: 'Call sellers stores', repositories: [{ name: './api/', what: 'Answers on /stores' }, { name: 'web', what: 'Says store on every page', after: ['api'] }] })
   assert.match(answer, /^Saved\./)
+  assert.deepEqual(descriptionsFor(folder).map(({ by, chats }) => [by, chats]), [['Claude', ['chat-1']]])
   assert.match(answer, /### Call sellers stores \(Claude\)/)
   assert.match(answer, /1\. api, on stores: Answers on \/stores\n {3}1 file \(\+1 −0\), 1 commit\./)
   assert.match(answer, /2\. web, on stores: Says store on every page[^]*Waits for api\.\n {3}Not committed: stores\.js/)

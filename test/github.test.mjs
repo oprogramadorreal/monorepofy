@@ -39,6 +39,10 @@ test('says what GitHub knows about a pull request', async () => {
 test("nothing that GitHub doesn't say for sure looks like a green light", async () => {
   const state = async (more) => (await only({ data: { viewer: viewer(), r0: repo([{ ...PULL, ...more }]) } })).repos.get('example/api').pulls[0]
   assert.equal((await state({ statusCheckRollup: null })).checks.state, 'none')
+  // Right after a push there are no checks yet, which isn't the same.
+  const updatedAt = new Date().toISOString()
+  assert.equal((await state({ statusCheckRollup: null, updatedAt })).checks.state, 'waiting')
+  assert.equal((await state({ statusCheckRollup: null, updatedAt, state: 'MERGED' })).checks.state, 'none')
   assert.equal((await state({ statusCheckRollup: { state: 'SOMETHING_NEW', contexts: { totalCount: 0, nodes: [] } } })).checks.state, 'unknown')
   assert.equal((await state({ mergeStateStatus: 'UNKNOWN' })).canMerge, 'unknown')
   assert.equal((await state({ mergeStateStatus: 'SOMETHING_NEW' })).canMerge, 'unknown')

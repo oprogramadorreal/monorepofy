@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { commit, git, linesOf, manyRepos, newTask, openSession, write } from './helpers.mjs'
+import { commit, git, gitHub, linesOf, manyRepos, newTask, openSession, pull, write } from './helpers.mjs'
 
 test('shows the work of every task, from the original folder and from any of them', async () => {
   const folder = manyRepos('api', 'web')
@@ -31,6 +31,26 @@ test('in a folder that Orca knows nothing about, the same branch name holds a ch
   assert.deepEqual(linesOf(found), [['api login name login.js in original', 'web login name login.js in original']])
   assert.deepEqual(found.notOnABranch.map(({ repo, branch }) => [repo, branch]), [['docs', 'main']])
   assert.equal(found.changes[0].isGuess, true)
+})
+
+test('asks GitHub again sooner while something is moving there', async () => {
+  const folder = manyRepos('api', 'web')
+  git(join(folder, 'api'), 'switch', '-qc', 'login')
+  const head = commit(join(folder, 'api'), { 'login.js': 'x\n' })
+  const session = openSession(folder)
+  await session.look()
+  const answer = (state) => (session.others.ask = gitHub({ 'example/api': [pull({ branch: 'login', head, checks: { state, failed: [] } })], 'example/web': [] }))
+  const asks = async (...times) => {
+    const asked = []
+    for (const now of times) if (await session.askGitHub({ now })) asked.push(now)
+    return asked
+  }
+  answer('waiting')
+  assert.deepEqual(await asks(100_000, 110_000, 121_000), [100_000, 121_000])
+  answer('running')
+  assert.deepEqual(await asks(142_000, 163_000), [142_000, 163_000])
+  answer('passed')
+  assert.deepEqual(await asks(184_000, 205_000, 245_000), [184_000, 245_000])
 })
 
 test('only reads again what changed, and always notices a branch', async () => {

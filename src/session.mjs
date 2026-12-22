@@ -2,7 +2,7 @@
 import { realpath } from 'node:fs/promises'
 import { sep } from 'node:path'
 import { groupWork } from './changes.mjs'
-import { filesFromBefore, runsIn } from './collab.mjs'
+import { filesFromBefore, runsIn, spansOf } from './collab.mjs'
 import { descriptionsFor } from './descriptions.mjs'
 import { askPulls } from './github.mjs'
 import { multiRepoProjects } from './orca.mjs'
@@ -15,6 +15,8 @@ import { branchesToAsk, distances, lookEverywhere, piecesOf, slugsOf } from './w
 const PROJECTS_ARE_FRESH_MS = 60_000
 /** GitHub counts questions, so the same one isn't asked again before this. */
 const PULLS_ARE_FRESH_MS = 60_000
+/** But while checks are running, the next answer is soon another one. */
+const PULLS_ARE_FRESH_WHILE_MOVING_MS = 20_000
 
 export class Session {
   /**
@@ -96,7 +98,8 @@ export class Session {
   async sum(now = Date.now()) {
     const { project, descriptions, taskRuns: runs, pulls } = this
     const seen = [...this.seen.values()]
-    const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), now })))
+    const spans = runs.flatMap((run) => spansOf(run, now))
+    const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), spans, now })))
     const pieces = read.flatMap((item) => item.pieces)
     await Promise.all(pieces.map(async (piece) => {
       Object.assign(piece, await distances(piece), { fromBefore: await this.fromBefore(piece) })
@@ -104,7 +107,7 @@ export class Session {
     }))
     this.found = {
       project,
-      ...groupWork({ pieces, descriptions, runs, project }),
+      ...groupWork({ pieces, descriptions, runs, project, now }),
       older: read.flatMap((item) => item.older),
       problems: [...seen, ...pieces].map(({ problem }) => problem).filter(Boolean),
       github: { at: pulls.at, missing: pulls.missing, problem: pulls.problem, isUsed: seen.some((item) => slugsOf(item).length) },
@@ -184,7 +187,8 @@ export class Session {
    */
   async askGitHub({ isUrgent = false, now = Date.now() } = {}) {
     const { wanted, mark } = await this.question()
-    const isFresh = mark === this.pulls.question && now - this.pulls.askedAt < PULLS_ARE_FRESH_MS
+    const isMoving = [...this.pulls.repos.values()].some(({ pulls }) => pulls.some(({ state, checks }) => (state === 'open' || state === 'draft') && ['running', 'waiting'].includes(checks.state)))
+    const isFresh = mark === this.pulls.question && now - this.pulls.askedAt < (isMoving ? PULLS_ARE_FRESH_WHILE_MOVING_MS : PULLS_ARE_FRESH_MS)
     if (!wanted.length || (isFresh && !isUrgent)) return false
     Object.assign(this.pulls, { question: mark, askedAt: now })
     const { repos, missing, problem } = await this.others.ask(wanted)

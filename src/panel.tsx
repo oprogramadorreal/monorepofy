@@ -158,14 +158,16 @@ function readingOf({ files, viewed, changedAgain }: Size) {
 }
 
 function ChangeItem({ card }: { card: Card }) {
-  const { title, repos, hasOrder, next, size, approval, place, changedAt } = card
+  const { title, way, next, size, approval, place, changedAt } = card
   const reading = readingOf(size)
   return (
-    <ListItem title={title} onPress={() => show(card)}>
+    <ListItem onPress={() => show(card)}>
       <Stack gap="xs">
-        {repos.length > 0 && <Text size="xs" muted>{repos.join(hasOrder ? ' → ' : ', ')}</Text>}
+        {/* As the title of the item, Orca would cut it after one line. */}
+        <Text size="sm">{title}</Text>
+        {way && <Text size="xs" muted>{way}</Text>}
         <Text size="xs" tone={next.tone} weight="medium">{next.title}</Text>
-        {approval?.tone === 'warning' && <Text size="xs" tone="warning">{approval.title}</Text>}
+        {approval && <Text size="xs" tone={approval.tone} muted={approval.tone === 'neutral'}>{approval.title}</Text>}
         <Row gap="sm" wrap>
           {size.files > 0 && <Changed size={size} />}
           {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}

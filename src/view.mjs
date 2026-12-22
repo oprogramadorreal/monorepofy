@@ -1,6 +1,7 @@
 // What people and agents read about the work: what each repository adds, what's missing, and what comes
 // next. It's told what's known, and asks nobody.
 import { mergedTooSoon, nextInOrder, obstacles, waitsFor } from './changes.mjs'
+import { isRunning } from './collab.mjs'
 import { isSame } from './paths.mjs'
 
 /** The most files or branches in one list of the panel. The review page has them all. */
@@ -27,6 +28,8 @@ const named = ({ repo, pull }) => (pull ? `${repo} #${pull.number}` : repo)
 const isOpen = (part) => !part.isMerged && !part.isClosed
 const sum = (parts, count) => parts.reduce((total, part) => total + count(part), 0)
 const loose = (part) => part.uncommitted - part.fromBefore.length
+/** The branch can have commits from before that aren't pushed either. */
+const onlyHere = ({ notPushed, commits }) => Math.min(notPushed ?? Infinity, commits.length)
 
 // ---- A whole change ----------------------------------------------------------------------------
 
@@ -51,28 +54,27 @@ export function reasonOf({ parts, by }) {
   const forAll = {
     described: `${who} described them as one change.`,
     task: "They're in the same Orca workspace.",
-    run: 'They were reviewed as one task.',
+    run: "They're from the same task of Adversarial Collab.",
+    since: 'They changed in this folder since the task started, so this is a guess.',
     name: "They only have a branch name in common, so this is a guess."
   }
   if (groups.size === 1) return forAll[parts[0].how] ?? ''
   const forSome = {
     described: (names) => `${who} described ${listed(names)} as one change.`,
     task: (names) => `${listed(names)} ${are(names)} in the same Orca workspace.`,
-    run: (names) => `${listed(names)} ${are(names, 'was', 'were')} reviewed in the same task.`,
+    run: (names) => `${listed(names)} ${are(names)} from the same task of Adversarial Collab.`,
+    since: (names) => `${listed(names)} changed in the same folder since the task started, so that's a guess.`,
     name: (names) => `${listed(names)} only ${are(names, 'has', 'have')} the branch name in common, so that's a guess.`
   }
   return Object.keys(forSome).filter((how) => groups.has(how)).map((how) => forSome[how](groups.get(how).map(({ repo }) => repo))).join(' ')
 }
-
-/** After this long without a word, nobody is working on a task anymore, whatever its file says. */
-const STILL_RUNNING_MS = 12 * 60 * 60_000
-export const isRunning = (run, now) => ['starting', 'running'].includes(run?.status) && now - run.updatedAt < STILL_RUNNING_MS
 
 /** What each thing in the way means for the person. The first ones have to be done in every repository. */
 const EARLY = {
   uncommitted: (parts) => say('warning', `Commit what's left in ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, loose), "file isn't", "files aren't")} in a commit yet.`, inSourceControl),
   'no-pull': (parts) => say('neutral', parts.length > 1 ? `Open ${parts.length} pull requests` : `Open a pull request for ${parts[0].repo}`, `${parts.length > 1 ? `For ${listed(parts.map(({ repo }) => repo))}. ` : ''}Do it in Source Control, or ask the agent.`, inSourceControl),
   closed: (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'was', 'were')} closed`, 'If the work goes on, it needs a new pull request.', onGitHub(parts)),
+  'only-here': (parts) => say('warning', `Push ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, onlyHere), 'commit is', 'commits are')} only on this computer. For a pull request, move ${sum(parts, onlyHere) > 1 ? 'them' : 'it'} to a branch first.`, inSourceControl),
   'not-pushed': (parts) => say('warning', `Push ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, ({ notInPull }) => notInPull), "commit isn't", "commits aren't")} in the pull request yet.`, inSourceControl)
 }
 /** And these only when it's a repository's turn. Before that, its checks can fail because of what it waits for. */
@@ -125,7 +127,8 @@ export function nextOf(change, now = Date.now()) {
 
 function finishedLine(parts) {
   const merged = parts.filter(({ isMerged }) => isMerged)
-  if (merged.length === parts.length) return say('success', 'Merged', parts.length > 1 ? 'In every repository.' : '')
+  const hasLanded = merged.length > 0 && merged.every(({ pull }) => !pull)
+  if (merged.length === parts.length) return say('success', hasLanded ? `On ${listed([...new Set(merged.map(({ branch }) => branch))])}` : 'Merged', parts.length > 1 ? 'In every repository.' : '')
   return merged.length ? say('neutral', 'Finished', `Merged in ${listed(merged.map(({ repo }) => repo))}. Closed in ${listed(parts.filter(({ isMerged }) => !isMerged).map(({ repo }) => repo))}.`) : say('neutral', 'Closed', "It wasn't merged.")
 }
 
@@ -155,9 +158,13 @@ export function approvalOf({ isApproved, run, parts }) {
   const who = listed([...new Set(run.reviewers)])
   const names = (state) => parts.filter(({ approval }) => approval?.state === state).map(({ repo }) => repo)
   const [changed, outside] = [names('changed'), names('outside')]
-  const more = outside.length ? ` ${listed(outside)} ${are(outside, "isn't", "aren't")} part of it.` : ''
-  if (changed.length) return say('warning', 'Changed after the approval', `${who} approved an older version of ${listed(changed)}.${more}`)
-  return say(outside.length ? 'neutral' : 'success', `Approved by ${who}`, outside.length ? more.trim() : 'Exactly as it is now.')
+  const partial = parts.filter(({ approval }) => approval?.isPartial).map(({ repo }) => repo)
+  const more = [
+    partial.length && `What was on the branch before the task isn't part of it, in ${listed(partial)}.`,
+    outside.length && `${listed(outside)} ${are(outside, "isn't", "aren't")} part of it.`
+  ].filter(Boolean).join(' ')
+  if (changed.length) return say('warning', 'Changed after the approval', `${who} approved an older version of ${listed(changed)}. ${more}`.trim())
+  return say(more ? 'neutral' : 'success', `Approved by ${who}`, more || 'Exactly as it is now.')
 }
 
 // ---- One repository in a change ----------------------------------------------------------------
@@ -181,13 +188,15 @@ export function notesOf(part, parts) {
     if (part.onlyInPull) add('neutral', `${plural(part.onlyInPull, 'commit')} only in the pull request`)
     if (isOpen(part)) {
       if (pull.hasConflicts) add('danger', `Conflicts with ${pull.into}`)
-      add(...{ passed: ['success', 'Checks passed'], failed: ['danger', `Checks failed${pull.checks.failed.length ? `: ${listed(pull.checks.failed.map(({ name }) => name), 3)}` : ''}`], running: ['accent', 'Checks running'], none: ['neutral', 'No checks'] }[pull.checks.state] ?? ['neutral', 'Checks unknown'])
+      add(...{ passed: ['success', 'Checks passed'], failed: ['danger', `Checks failed${pull.checks.failed.length ? `: ${listed(pull.checks.failed.map(({ name }) => name), 3)}` : ''}`], running: ['accent', 'Checks running'], waiting: ['neutral', 'No checks yet'], none: ['neutral', 'No checks'] }[pull.checks.state] ?? ['neutral', 'Checks unknown'])
       if (pull.review !== 'none') add(...{ approved: ['success', 'Approved on GitHub'], changes: ['danger', 'Changes requested'], required: ['warning', 'Needs a review'] }[pull.review])
     }
+  } else if (part.isMerged) {
+    add('success', github === 'local' ? `On ${part.branch}` : `Pushed to ${part.branch}`)
   } else if (part.commits.length) {
     if (github === 'local') add('neutral', 'No remote')
     if (github === 'elsewhere') add('neutral', 'Not on GitHub')
-    if (github === 'known' && part.pushed && part.notPushed) add('warning', `${plural(part.notPushed, 'commit')} not pushed`)
+    if (github === 'known' && part.pushed && part.notPushed) add('warning', `${plural(onlyHere(part), 'commit')} not pushed`)
     if (github === 'known' && !part.pushed) add('neutral', 'Not pushed')
   }
   if (isOpen(part)) {
@@ -196,7 +205,9 @@ export function notesOf(part, parts) {
   }
   if (part.approval?.state === 'changed') add('warning', `Changed after the approval of ${part.approval.commit.slice(0, 7)}`)
   if (part.approval?.state === 'outside') add('neutral', 'Not part of the approval')
-  if (part.how === 'name' && parts.length > 1 && parts.some(({ how }) => how !== 'name')) add('neutral', 'Here because of its branch name')
+  const isAlone = !parts.some(({ how }) => how !== part.how)
+  if (part.how === 'name' && !isAlone) add('neutral', 'Here because of its branch name')
+  if (part.how === 'since' && !isAlone) add('neutral', 'Here because it changed since the task started')
   return notes
 }
 
@@ -206,9 +217,9 @@ export function notesOf(part, parts) {
  */
 export const purposeOf = ({ what, pull, commits }, title) => [what, pull?.title, commits.at(-1)?.title].find((text) => text && text !== title) ?? ''
 
-export function whereOf({ place, isAway, isCheckedOut }, names = new Map()) {
+export function whereOf({ place, isAway }, names = new Map()) {
   if (isAway) return 'Not on this computer'
-  if (!isCheckedOut) return 'Not checked out'
+  if (!place) return 'Not checked out'
   return place?.root ? `In ${names.get(place.root) ?? place.name}` : 'In the original folder'
 }
 
@@ -256,9 +267,10 @@ export function cardOf(change, { names, seen, now } = {}) {
     branch: new Set(parts.map(({ branch }) => branch)).size === 1 ? parts[0].branch : null,
     authors: authorsOf(change),
     repos: parts.map(({ repo }) => repo),
+    way: wayOf(change),
     hasOrder: change.hasOrder,
     size: sizeOf(parts, seen),
-    pulls: { all: parts.filter(({ pull }) => pull).length, merged: parts.filter(({ isMerged }) => isMerged).length },
+    pulls: { all: parts.filter(({ pull }) => pull).length, merged: parts.filter(({ pull, isMerged }) => pull && isMerged).length },
     next: nextOf(change, now),
     approval: approvalOf(change),
     place: place?.root ? { root: place.root, name: names?.get(place.root) ?? place.name } : null,
@@ -266,6 +278,12 @@ export function cardOf(change, { names, seen, now } = {}) {
     isFinished: change.isFinished,
     changedAt: change.changedAt
   }
+}
+
+/** The repositories in the order to merge them. A comma is between the ones that can go at the same time. */
+function wayOf({ parts, hasOrder }) {
+  const names = (some) => some.map(({ repo }) => repo).join(', ')
+  return hasOrder ? [...Map.groupBy(parts, ({ step }) => step).values()].map(names).join(' → ') : names(parts)
 }
 
 export const detailOf = (change, context = {}) => ({

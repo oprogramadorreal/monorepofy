@@ -44,7 +44,47 @@ test('puts together what was reviewed together, whatever the branches are called
   const pieces = [piece('api', 'login', { place: original }), piece('web', 'sign-in', { place: original })]
   const { changes: [change] } = groupWork({ pieces, project, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
   assert.deepEqual([change.title, names(change)], ['Fix the login', ['api run', 'web run']])
-  assert.deepEqual(change.parts.map(({ approval }) => approval), [{ state: 'current', commit: 'h' }, { state: 'current', commit: 'h' }])
+  assert.deepEqual(change.parts.map(({ approval }) => approval), [{ state: 'current', commit: 'h', isPartial: false }, { state: 'current', commit: 'h', isPartial: false }])
+})
+
+const asItWas = { head: 'h', branch: 'main', changes: {} }
+
+test('while a task runs, what changed since it started is a guess', () => {
+  const pieces = [
+    piece('api', 'login', { place: original }),
+    piece('docs', 'main', { place: original, isEmpty: true, files: [], commits: [] }),
+    // Nobody could read this one when the task started.
+    piece('shared', 'faster', { place: original }),
+    piece('web', 'main', { place: original, commits: [], uncommitted: 1 })
+  ]
+  const running = run({ status: 'running', rounds: [], start: { repos: { api: asItWas, docs: asItWas, shared: null, web: asItWas } } })
+  const { changes, looseRuns } = groupWork({ pieces, project, runs: [running] })
+  assert.deepEqual(changes.map(({ title, isGuess, parts }) => [title, isGuess, ...names({ parts })]), [['Fix the login', true, 'api since', 'web since'], [null, false, 'shared name']])
+  assert.deepEqual(looseRuns, [])
+  // Files that were there before it aren't a reason.
+  const before = groupWork({ pieces: [{ ...pieces[3], fromBefore: ['app.js'] }], project, runs: [running] })
+  assert.deepEqual([before.changes, before.looseRuns.length, before.notOnABranch.length], [[], 1, 1])
+  // And once it's over, only the commits of its rounds count.
+  const over = groupWork({ pieces, project, runs: [{ ...running, status: 'cancelled' }] })
+  assert.deepEqual([over.changes.map(names), over.notOnABranch.map(({ repo }) => repo)], [[['api name'], ['shared name']], ['web']])
+})
+
+test('a running task finds what its lead described', () => {
+  const pieces = ['api', 'docs', 'web'].map((repo) => piece(repo, repo === 'docs' ? 'typo' : 'login', { place: original }))
+  const found = (chats, { names: of = ['api', 'web'], createdAt = 3 } = {}) => {
+    const description = described({ updatedAt: 5, chats, repositories: of.map((name) => ({ name, branch: 'login', what: '', after: [] })) })
+    const running = run({ status: 'running', chat: 'mine', createdAt, rounds: [], start: { repos: { api: asItWas, docs: asItWas, web: asItWas } } })
+    return groupWork({ pieces, project, descriptions: [description], runs: [running] }).changes.map((change) => [change.title, Boolean(change.run), ...names(change)])
+  }
+  const together = [['Rename the seller', true, 'api described', 'docs since', 'web described']]
+  assert.deepEqual(found(['other', 'mine']), together)
+  // Not every agent knows its own chat. Then it takes most of what changed.
+  assert.deepEqual(found([]), together)
+  assert.deepEqual(found([], { names: ['api'] }), [['Rename the seller', false, 'api described'], ['Fix the login', true, 'docs since', 'web since']])
+  // Somebody else described these, or the same chat did before it started on this task.
+  const apart = [['Rename the seller', false, 'api described', 'web described'], ['Fix the login', true, 'docs since']]
+  assert.deepEqual(found(['other']), apart)
+  assert.deepEqual(found(['mine'], { createdAt: 9 }), apart)
 })
 
 test('an approval is only for the commits of the round that got it', () => {
@@ -110,7 +150,14 @@ test('says what keeps a pull request from being merged', () => {
   assert.deepEqual(obstacles(part({}, { canMerge: 'no' })), ['blocked'])
   // What nobody knows is never a green light.
   assert.deepEqual(obstacles(part({}, { canMerge: 'unknown' })), ['unknown'])
+  assert.deepEqual(obstacles(part({}, { checks: { state: 'waiting', failed: [] } })), ['unknown'])
   assert.deepEqual(obstacles(part({ notInPull: null, onlyInPull: null })), ['not-here'])
   // A repository without checks has nothing to wait for.
   assert.deepEqual(obstacles(part({}, { checks: { state: 'none', failed: [] } })), [])
+  // What a task did on main only has to be pushed.
+  const onMain = { task: 'login-1a2b', commits: [{}] }
+  assert.deepEqual(obstacles(part({ ...onMain, notPushed: 1 }, null)), ['only-here'])
+  assert.deepEqual(obstacles(part({ ...onMain, notPushed: null }, null)), ['only-here'])
+  assert.deepEqual(obstacles(part({ ...onMain, notPushed: 0, uncommitted: 1 }, null)), ['uncommitted'])
+  assert.deepEqual(obstacles(part({ ...onMain, notPushed: null, github: 'local' }, null)), ['no-remote'])
 })

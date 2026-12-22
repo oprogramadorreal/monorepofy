@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { groupWork } from '../src/changes.mjs'
-import { approvalOf, findChange, listed, nextOf, notesOf, titleOf, viewOf } from '../src/view.mjs'
+import { approvalOf, findChange, listed, nextOf, notesOf, reasonOf, titleOf, viewOf } from '../src/view.mjs'
 import { pull } from './helpers.mjs'
 import { described, original, piece, project, run, SHOP, TASK, task } from './pieces.mjs'
 
@@ -42,6 +42,9 @@ test('never calls something ready when nobody knows', () => {
   assert.equal(next({ api: { github: 'local' } })[1], 'api has no remote')
   assert.equal(next({ api: open(1, { canMerge: 'unknown' }) })[1], 'GitHub is still looking at api #1')
   assert.equal(next({ api: open(1, { canMerge: 'no' }) })[1], "GitHub won't merge api #1 yet")
+  const justPushed = { api: open(1, { checks: { state: 'waiting', failed: [] } }) }
+  assert.equal(next(justPushed)[1], 'GitHub is still looking at api #1')
+  assert.deepEqual(notesOf(changeOf(justPushed).parts[0], []).map(({ text }) => text), ['No checks yet'])
   assert.equal(next({ api: { ...open(1), notInPull: null, onlyInPull: null } })[1], 'Fetch api')
 })
 
@@ -74,6 +77,21 @@ test('puts the most urgent thing about a repository first', () => {
   const { parts } = changeOf({ api: { ...open(1, { hasConflicts: true, review: 'required' }), uncommitted: 3, fromBefore: ['notes.txt'], notInPull: 2 }, web: { after: ['api'], pushed: { head: 'x' }, notPushed: 1 } })
   assert.deepEqual(notesOf(parts[0], parts).map(({ text }) => text), ['2 files not committed', '1 file from before the task', '2 commits not in the pull request', 'Conflicts with main', 'Checks passed', 'Needs a review'])
   assert.deepEqual(notesOf(parts[1], parts).map(({ text }) => text), ['1 commit not pushed', 'Waits for api'])
+})
+
+test('says why these are one change, and when that is a guess', () => {
+  const because = (...hows) => reasonOf({ by: 'Claude', parts: hows.map((how, index) => ({ how, repo: ['api', 'docs', 'web'][index] })) })
+  assert.equal(because('described', 'described'), 'Claude described them as one change.')
+  assert.equal(because('run', 'run'), "They're from the same task of Adversarial Collab.")
+  assert.equal(because('since', 'since'), 'They changed in this folder since the task started, so this is a guess.')
+  assert.equal(because('described', 'since', 'since'), "Claude described api as one change. docs and web changed in the same folder since the task started, so that's a guess.")
+  assert.equal(because('since'), '')
+})
+
+test('shows the way through the repositories, and which ones can go together', () => {
+  const wayOf = (parts) => viewOf({ ...foundWith([]), changes: [changeOf(parts)] }).changes[0].way
+  assert.equal(wayOf({ shared: {}, api: { after: ['shared'] }, docs: { after: ['api'] }, web: { after: ['api'] } }), 'shared → api → docs, web')
+  assert.equal(wayOf({ web: {}, api: {} }), 'api, web')
 })
 
 test('uses the best name that anybody gave the work', () => {
