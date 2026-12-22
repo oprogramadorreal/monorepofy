@@ -5,22 +5,23 @@ import { listed } from './view.mjs'
 const START = '<!-- monorepofy: related pull requests -->'
 const END = '<!-- /monorepofy -->'
 
-const nameOf = ({ slug, pull }) => `${slug}#${pull.number}`
+const nameOf = ({ pull }) => `${pull.repo}#${pull.number}`
 
 /**
  * @param {object} change
  * @param {object} part The one whose pull request gets the text.
  * @param {Map<string, string>} visibility Who can see each repository: public, private or internal.
- * @returns {{ text: string, others: string[], leftOut: string[] } | null} Null when there's nothing to tell.
+ * @returns {{ text: string, leftOut: string[] } | null} Null when there's nothing to tell.
  */
 export function relatedTo(change, part, visibility) {
   // A guess isn't good enough to write it down where others read it.
-  const known = change.parts.filter(({ how, pull, slug }) => how === 'described' && pull && slug)
-  if (!part.pull || !known.includes(part)) return null
-  const isPublic = (item) => visibility.get(item.slug) === 'public'
+  const known = change.parts.filter(({ how, pull }) => how === 'described' && pull && pull.state !== 'closed')
+  if (!known.includes(part)) return null
+  // It's about where the pull request is. The branch can come from somebody's own copy.
+  const isPublic = ({ pull }) => visibility.get(pull.repo) === 'public'
   // Everybody can read a public one, so it never names what only some people know about. When nobody
   // knows who can read it, it counts as public.
-  const isForSome = ['private', 'internal'].includes(visibility.get(part.slug))
+  const isForSome = ['private', 'internal'].includes(visibility.get(part.pull.repo))
   const shown = isForSome ? known : known.filter((item) => item === part || isPublic(item))
   if (shown.length < 2) return null
   const leftOut = known.filter((item) => !shown.includes(item))
@@ -33,7 +34,7 @@ export function relatedTo(change, part, visibility) {
   // GitHub counts the lines of a list itself, so the ones that can go at the same time share one.
   const items = isOrdered ? steps.map((step, index) => `${index + 1}. ${listed(shown.filter((item) => item.step === step).map(named), Infinity)}`) : shown.map((item) => `- ${named(item)}`)
   const text = [START, `Part of ${leftOut.length ? title : `**${escaped(title)}**`}. ${isOrdered ? 'Merge in this order:' : 'The pull requests belong together:'}`, '', ...items, END].join('\n')
-  return { text, others: shown.filter((item) => item !== part).map(({ slug }) => slug), leftOut: leftOut.map(({ repo }) => repo) }
+  return { text, leftOut: leftOut.map(({ repo }) => repo) }
 }
 
 /** Nobody gets a message because of a title, and nothing in it becomes a link or a picture. */

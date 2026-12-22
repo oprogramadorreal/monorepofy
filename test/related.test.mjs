@@ -6,8 +6,9 @@ import { pull } from './helpers.mjs'
 import { described, piece, project } from './pieces.mjs'
 
 /** A change with a pull request in each of these, one after the other. */
-function changeOf(names, { title = 'Rename the seller', hasOrder = true, by = 'described' } = {}) {
-  const pieces = names.map((repo, index) => piece(repo, 'rename', { isAway: true, pull: pull({ number: index + 1 }) }))
+const pieceOf = (repo, index, more = {}) => piece(repo, 'rename', { isAway: true, pull: pull({ number: index + 1, repo: `example/${repo}`, ...more }) })
+function changeOf(names, { title = 'Rename the seller', hasOrder = true, by = 'described', pulls = {} } = {}) {
+  const pieces = names.map((repo, index) => pieceOf(repo, index, pulls[repo]))
   const repositories = names.map((name, index) => ({ name, branch: 'rename', what: '', after: hasOrder && index ? [names[index - 1]] : [] }))
   return groupWork({ pieces, project, descriptions: by === 'described' ? [described({ title, repositories })] : [] }).changes[0]
 }
@@ -28,7 +29,7 @@ test('tells the readers of one pull request about the others', () => {
   ])
   // GitHub counts the lines itself, so the ones that can go at the same time are on the same one.
   const wide = groupWork({
-    pieces: ['api', 'docs', 'web'].map((repo, index) => piece(repo, 'rename', { isAway: true, pull: pull({ number: index + 1 }) })), project,
+    pieces: ['api', 'docs', 'web'].map((repo, index) => pieceOf(repo, index)), project,
     descriptions: [described({ repositories: ['api', 'docs', 'web'].map((name) => ({ name, branch: 'rename', what: '', after: name === 'api' ? [] : ['api'] })) })]
   }).changes[0]
   assert.deepEqual(lines(relatedTo(wide, wide.parts[2], seenBy({ api: 'private', docs: 'private', web: 'private' }))).slice(3, -1), ['1. example/api#1', '2. example/docs#2 and example/web#3 (this one)'])
@@ -45,6 +46,19 @@ test('a public pull request never names what only some people know about', () =>
   assert.match(forApi.text, /example\/shared#1[^]*example\/api#2 \(this one\)[^]*example\/web#3/)
   // Nobody knows who can read this one, so it could be everybody.
   assert.equal(relatedTo(change, change.parts[0], seenBy({ api: 'private', web: 'private' })), null)
+})
+
+test('names a pull request by where it is, not by where its branch comes from', () => {
+  const change = changeOf(['api', 'web'], { pulls: { api: { repo: 'original/api', from: 'example/api' } } })
+  assert.match(relatedTo(change, change.parts[1], seenBy({ api: 'private', web: 'private' })).text, /1\. original\/api#1\n2\. example\/web#2 \(this one\)/)
+  // What counts is who can read it there.
+  assert.equal(relatedTo(change, change.parts[0], seenBy({ api: 'private', web: 'private' })), null)
+})
+
+test('leaves out what was closed', () => {
+  const change = changeOf(['shared', 'api', 'web'], { pulls: { shared: { state: 'closed' } } })
+  const visibility = seenBy({ shared: 'private', api: 'private', web: 'private' })
+  assert.deepEqual([relatedTo(change, change.parts[0], visibility), lines(relatedTo(change, change.parts[2], visibility)).slice(3, -1)], [null, ['1. example/api#2', '2. example/web#3 (this one)']])
 })
 
 test('only links what an agent described, and only when there are others', () => {
