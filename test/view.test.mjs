@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { groupWork } from '../src/changes.mjs'
-import { approvalOf, findChange, listed, nextOf, notesOf, reasonOf, titleOf, viewOf } from '../src/view.mjs'
+import { approvalOf, findChange, listed, looseText, nextOf, notesOf, purposeOf, reasonOf, titleOf, viewOf } from '../src/view.mjs'
 import { pull } from './helpers.mjs'
 import { described, original, piece, project, run, SHOP, TASK, task, withEarlierFile } from './pieces.mjs'
 
@@ -107,6 +107,13 @@ test("says what's only on GitHub, or on the remote", () => {
   assert.deepEqual(notes({ ...open(1, { files: 12, added: 1200, removed: 3 }), isAway: true, files: [], commits: [] }), ['12 files on GitHub, +1,200 −3', 'Checks passed'])
   assert.deepEqual(notes({ ...open(1), otherPulls: [pull({ number: 4, into: 'release' })] }), ['#4 into release is open too', 'Checks passed'])
   assert.deepEqual(notes({ pushed: { remote: 'origin', head: 'x' }, notPushed: 0, notHere: 2 }), ['2 commits only on origin'])
+})
+
+test('a long list of commits is only cut in the list', () => {
+  const { parts: [part] } = changeOf({ api: { otherCommits: Array(1299).fill('x') } })
+  assert.equal(looseText({ ...part, branch: 'develop' }), '1,300 commits on develop')
+  // The first one says what it's for, and it isn't in the list.
+  assert.deepEqual([purposeOf(part, ''), purposeOf({ ...part, otherCommits: [] }, '')], ['', 'Do it'])
 })
 
 test('says why these are one change, and when that is a guess', () => {

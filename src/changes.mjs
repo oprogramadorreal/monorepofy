@@ -104,7 +104,7 @@ function ownWork(piece, run) {
 }
 
 /** And those files, which are still as loose as they were. */
-const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
+const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], otherCommits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
 
 /**
  * What the lead of a running task said about it. Orca tells which chat wrote a description, but not for
@@ -224,7 +224,7 @@ function standingOf(part, round, run, project) {
   const isCurrent = part.head === commit.id && !part.uncommitted && (!part.pull || part.pull.head === commit.id)
   // The reviewers looked at what comes after one commit. The work can have more: on a branch that was already
   // there when the task started, or when its pull request goes into another branch by now.
-  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: part.commits.some(({ id }) => id === commit.base) }
+  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: part.commits.some(({ id }) => id === commit.base) || part.otherCommits.includes(commit.base) }
 }
 
 // ---- What's next -------------------------------------------------------------------------------

@@ -249,7 +249,9 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   pushed,
   base: null,
   head,
+  /** The newest ones, and the IDs of all others. */
   commits: [],
+  otherCommits: [],
   files: [],
   isEmpty: true,
   changedAt: null,

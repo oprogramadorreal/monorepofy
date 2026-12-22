@@ -2,7 +2,7 @@
 import { emptyTree, filesBetween, hasCommit, looseFiles, patchOf, startOfPull } from './git.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
-import { authorsOf, cardOf, notesOf, partView } from './view.mjs'
+import { authorsOf, cardOf, commitsIn, notesOf, partView } from './view.mjs'
 
 /** The most files on one page. Orca doesn't let an answer have more than ten thousand things in it. */
 const MOST_FILES = 3000
@@ -42,7 +42,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
       notes: notesOf(part, change.parts),
       problem: problem ?? part.problem ?? '',
       commits: part.commits.slice(0, MOST_COMMITS).map(({ id, title, author, date, agents }) => ({ id: id.slice(0, 7), title, author, date, agents })),
-      moreCommits: Math.max(0, part.commits.length - MOST_COMMITS),
+      moreCommits: Math.max(0, commitsIn(part) - MOST_COMMITS),
       related: relatedTo(change, part, session.found.visibility)?.text ?? '',
       groups: groups.map(({ id, title, files }) => {
         const fits = [...files].sort(byFolder).slice(0, room)

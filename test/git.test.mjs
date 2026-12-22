@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -47,6 +48,17 @@ test('a file that went back to how it was stays in sight while a commit still ch
   write(folder, 'app.js', APP)
   const { files } = await seen(folder, base)
   assert.deepEqual([files['app.js'].isUndone, files['app.js'].isCommitted, files['app.js'].isLoose], [true, true, true])
+})
+
+test('knows every commit, even when there are too many to list', async () => {
+  const { folder, base } = newFeature()
+  // The quick way to make many of them.
+  const each = Array.from({ length: 130 }, (_, index) => `commit refs/heads/feature\ncommitter Test <test@example.com> ${1.7e9 + index} +0000\ndata 5\nAgain\n${index ? '' : `from ${base}\n`}`)
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: folder, input: each.join('\n') })
+  const { work } = await seen(folder, base)
+  const all = git(folder, 'rev-list', 'HEAD', `^${base}`).split('\n')
+  assert.deepEqual([work.commits.map(({ id }) => id), work.otherCommits], [all.slice(0, 100), all.slice(100)])
+  assert.equal(work.otherCommits.length, 30)
 })
 
 test('committing a file as it is changes nothing about it', async () => {

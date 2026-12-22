@@ -27,8 +27,9 @@ const onGitHub = (parts) => ({ links: parts.filter(({ pull }) => pull).slice(0, 
 const named = ({ repo, pull }) => (pull ? `${repo} #${pull.number}` : repo)
 const isOpen = (part) => !part.isMerged && !part.isClosed
 const sum = (parts, count) => parts.reduce((total, part) => total + count(part), 0)
+export const commitsIn = ({ commits, otherCommits }) => commits.length + otherCommits.length
 /** The branch can have commits from before that aren't pushed either. */
-const onlyHere = ({ notPushed, commits }) => Math.min(notPushed ?? Infinity, commits.length)
+const onlyHere = (part) => Math.min(part.notPushed ?? Infinity, commitsIn(part))
 
 // ---- A whole change ----------------------------------------------------------------------------
 
@@ -226,9 +227,9 @@ export function notesOf(part, parts) {
 
 /**
  * What it adds. An agent's own words are best, then the pull request's. The first commit usually says
- * more than the ones that came after it.
+ * more than the ones that came after it, when it's still in the list.
  */
-export const purposeOf = ({ what, pull, commits }, title) => [what, pull?.title, commits.at(-1)?.title].find((text) => text && text !== title) ?? ''
+export const purposeOf = ({ what, pull, commits, otherCommits }, title) => [what, pull?.title, !otherCommits.length && commits.at(-1)?.title].find((text) => text && text !== title) ?? ''
 
 export function whereOf({ place, isAway }, names = new Map()) {
   if (isAway) return 'Not on this computer'
@@ -260,7 +261,7 @@ export function partView(part, change, { seen, names, withFiles = false } = {}) 
     branch: part.branch,
     where: change.place ? '' : whereOf(part, names),
     size: sizeOf([part], seen),
-    commits: part.commits.length,
+    commits: commitsIn(part),
     pull: pull && { number: pull.number, url: pull.url, title: pull.title, label, tone },
     notes: notesOf(part, change.parts),
     ...(withFiles && {
@@ -360,7 +361,7 @@ export function findChange({ changes, notOnABranch, project }, { id, parts = [] 
 /** How much isn't on a branch of its own in one repository, and where it is. */
 export function looseText(part, names = new Map()) {
   const where = part.branch ? `on ${part.branch}` : 'without a branch'
-  const what = [part.uncommitted && plural(part.uncommitted, 'file'), part.commits.length && plural(part.commits.length, 'commit')].filter(Boolean)
+  const what = [part.uncommitted && plural(part.uncommitted, 'file'), part.commits.length && plural(commitsIn(part), 'commit')].filter(Boolean)
   const place = part.place?.root ? `, in ${names.get(part.place.root) ?? part.place.name}` : ''
   return `${what.join(' and ')} ${where}${place}${part.isFromBefore ? ', from before the task' : ''}`
 }

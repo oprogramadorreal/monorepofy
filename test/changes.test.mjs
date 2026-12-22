@@ -106,6 +106,17 @@ test('an approval is only for the commits of the round that got it', () => {
   assert.deepEqual(approval({}, [{ number: 1, result: 'blocked', commits: both }, { number: 2, result: 'approved', commits: [both[0]].map((item) => ({ ...item, id: 'h' })) }]), { api: 'current', web: 'outside' })
 })
 
+test("an approval says when there's earlier work that nobody looked at, however long the branch is", () => {
+  const isPartial = (more) => groupWork({ pieces: [piece('api', 'login', { place: original, ...more })], project, runs: [run()] }).changes[0].parts[0].approval.isPartial
+  const [newest] = piece('api').commits
+  assert.equal(isPartial({}), false)
+  // The reviewers compared it with b, and it starts before that one.
+  assert.equal(isPartial({ base: 'a', commits: [newest, { ...newest, id: 'b' }] }), true)
+  assert.equal(isPartial({ base: 'a', otherCommits: ['b'] }), true)
+  // They looked at more than there is, because some of it is in main by now.
+  assert.equal(isPartial({ base: 'c', otherCommits: ['d'] }), false)
+})
+
 test('files from before a task stay loose, and keep nothing from being finished', () => {
   const merged = { pull: pull({ state: 'merged', head: 'h' }), notInPull: 0 }
   const pieces = [piece('api', 'login', { place: original, uncommitted: 1, ...merged, ...withEarlierFile('login-1a2b') })]

@@ -178,10 +178,11 @@ export const hasCommit = async (folder, id) => (await gitOnce(folder, ['cat-file
 
 /** The most commits it lists for one branch. */
 const MOST_COMMITS = 100
+const notIn = (base) => (base ? [`^${base}`] : [])
 
-export async function commitsBetween(folder, base, head) {
+async function commitsBetween(folder, base, head) {
   const format = '%H%x1f%an%x1f%ct%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1d)'
-  const text = await gitOnce(folder, ['log', '-z', `--max-count=${MOST_COMMITS}`, `--format=${format}`, head, ...(base ? [`^${base}`] : []), '--'])
+  const text = await gitOnce(folder, ['log', '-z', `--max-count=${MOST_COMMITS}`, `--format=${format}`, head, ...notIn(base), '--'])
   return (text ?? '').split('\0').filter(Boolean).map((line) => {
     const [id, author, date, title, others] = line.split('\x1f')
     return { id, title, author, date: Number(date) * 1000, agents: agentsIn(others) }
@@ -261,9 +262,10 @@ export async function workOn(look, { base, head, isCheckedOut }) {
   const from = base ?? (await emptyTree(folder))
   if (!from) return null
   const commits = head && head !== base ? await commitsBetween(folder, base, head) : []
+  const others = commits.length < MOST_COMMITS ? null : await gitOnce(folder, ['rev-list', `--skip=${MOST_COMMITS}`, head, ...notIn(base), '--'])
   const inCommits = commits.length ? await filesBetween(folder, { from, to: head }) : []
   if (!inCommits) return null
-  const work = { base: from, head, commits, files: inCommits.map((file) => ({ ...file, isCommitted: true })) }
+  const work = { base: from, head, commits, otherCommits: others?.split('\n').filter(Boolean) ?? [], files: inCommits.map((file) => ({ ...file, isCommitted: true })) }
   if (loose.length) {
     const mark = JSON.stringify([from, head, loose, loose.map(({ path }) => sizeAndTime(join(folder, path)))])
     const known = looseWork.get(folder)
