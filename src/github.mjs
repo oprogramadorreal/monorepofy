@@ -22,20 +22,20 @@ export function gitHubRepo(url) {
 const nodesOf = (list) => (list?.nodes ?? []).filter(Boolean)
 
 const PULL = `fragment pull on PullRequest {
-  number title url state isDraft body mergeable mergeStateStatus reviewDecision
+  number title url state isDraft mergeable mergeStateStatus reviewDecision
   baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner }
   additions deletions changedFiles mergedAt closedAt updatedAt
-  statusCheckRollup { state contexts(first: 60) { totalCount nodes {
+  statusCheckRollup { state contexts(first: 60) { nodes {
     __typename
-    ... on CheckRun { name status conclusion detailsUrl }
-    ... on StatusContext { context state targetUrl }
+    ... on CheckRun { name conclusion }
+    ... on StatusContext { context state }
   } } }
 }`
 
 /**
  * Asks about these branches, and which other pull requests the person has open.
  * @param {{ slug: string, branches: string[] }[]} wanted Repositories on GitHub, and the branches to look for.
- * @returns {Promise<{ repos: Map<string, { name: string, visibility: string, mainBranch: string | null, pulls: object[] }>, missing: string[], problem: string | null }>}
+ * @returns {Promise<{ repos: Map<string, { name: string, visibility: string, pulls: object[] }>, missing: string[], problem: string | null }>}
  */
 export async function askPulls(wanted) {
   const groups = []
@@ -51,7 +51,7 @@ export async function askPulls(wanted) {
       const repo = data[`r${r}`]
       if (!repo) return found.missing.push(slug)
       const pulls = branches.flatMap((_, b) => nodesOf(repo[`b${b}`]))
-      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), mainBranch: repo.defaultBranchRef?.name ?? null, pulls: pulls.map((pull) => readPull(pull, problem)) })
+      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), pulls: pulls.map((pull) => readPull(pull, problem)) })
       // Theirs without a branch here: from another computer, or the branch is gone.
       const others = own.filter((pull) => pull.repository.nameWithOwner === repo.nameWithOwner && !pulls.some(({ number }) => number === pull.number))
       if (others.length) rest.set(slug, others.map(({ number }) => number))
@@ -70,7 +70,7 @@ function questionFor(group, isFirst) {
       variables[`r${r}b${b}`] = branch
       return `b${b}: pullRequests(headRefName: $r${r}b${b}, first: ${PULLS_PER_BRANCH}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ...pull } }`
     })
-    return `r${r}: repository(owner: $o${r}, name: $n${r}) { nameWithOwner visibility defaultBranchRef { name } ${pulls.join(' ')} }`
+    return `r${r}: repository(owner: $o${r}, name: $n${r}) { nameWithOwner visibility ${pulls.join(' ')} }`
   })
   if (isFirst) parts.unshift('viewer { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number repository { nameWithOwner } } } }')
   return write(parts, variables)
@@ -134,13 +134,11 @@ const CHECKS_START_WITHIN_MS = 2 * 60_000
 /** Only what a check says for sure. No checks, or an answer nobody knows, is never the same as passed. */
 function readChecks({ statusCheckRollup: rollup, state: pullState, updatedAt }, problem) {
   // Some sign-ins can see a pull request but not its checks.
-  if (!rollup && problem) return { state: 'unknown', failed: [], total: 0 }
-  if (!rollup) return { state: pullState === 'OPEN' && Date.now() - Date.parse(updatedAt) < CHECKS_START_WITHIN_MS ? 'waiting' : 'none', failed: [], total: 0 }
-  const each = nodesOf(rollup.contexts).map((node) => node.__typename === 'CheckRun'
-    ? { name: node.name, url: node.detailsUrl, hasFailed: FAILED.includes(node.conclusion) }
-    : { name: node.context, url: node.targetUrl, hasFailed: FAILED.includes(node.state) })
+  if (!rollup && problem) return { state: 'unknown', failed: [] }
+  if (!rollup) return { state: pullState === 'OPEN' && Date.now() - Date.parse(updatedAt) < CHECKS_START_WITHIN_MS ? 'waiting' : 'none', failed: [] }
   const state = { SUCCESS: 'passed', FAILURE: 'failed', ERROR: 'failed', PENDING: 'running', EXPECTED: 'running' }[rollup.state] ?? 'unknown'
-  return { state, failed: each.filter(({ hasFailed }) => hasFailed).map(({ name, url }) => ({ name, url })), total: rollup.contexts.totalCount }
+  // There are two kinds, and each one has other words for its name and its result.
+  return { state, failed: nodesOf(rollup.contexts).filter((node) => FAILED.includes(node.conclusion ?? node.state)).map((node) => ({ name: node.name ?? node.context })) }
 }
 
 /** `problem` is what GitHub couldn't answer. Something that's missing can be missing because of that. */
@@ -149,7 +147,6 @@ function readPull(pull, problem) {
     number: pull.number,
     title: pull.title,
     url: pull.url,
-    body: pull.body ?? '',
     state: pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'open') : pull.state.toLowerCase(),
     checks: readChecks(pull, problem),
     review: { APPROVED: 'approved', CHANGES_REQUESTED: 'changes', REVIEW_REQUIRED: 'required' }[pull.reviewDecision] ?? 'none',

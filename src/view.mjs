@@ -191,6 +191,9 @@ export function notesOf(part, parts) {
   if (part.uncommitted) add('warning', `${plural(part.uncommitted, 'file')} not committed`)
   if (part.fromBefore.length) add('neutral', `${plural(part.fromBefore.length, 'file')} from before the task left out`)
   if (pull) {
+    // Without its commits, this is all that anybody can say about them here.
+    if (part.isAway && !part.files.length && pull.files) add('neutral', `${plural(pull.files, 'file')} on GitHub, +${number(pull.added)} −${number(pull.removed)}`)
+    for (const other of part.otherPulls) add('neutral', `#${other.number} into ${other.into} is open too`)
     if (part.notInPull) add('warning', `${plural(part.notInPull, 'commit')} not in the pull request`)
     if (part.notInPull === null && !part.isAway) add('neutral', "This computer hasn't seen what's in the pull request")
     if (part.onlyInPull) add('neutral', `${plural(part.onlyInPull, 'commit')} only in the pull request`)
@@ -207,6 +210,7 @@ export function notesOf(part, parts) {
     if (github === 'elsewhere') add('neutral', 'Not on GitHub')
     if (github === 'known' && part.pushed && part.notPushed) add('warning', `${plural(onlyHere(part), 'commit')} not pushed`)
     if (github === 'known' && !part.pushed) add('neutral', 'Not pushed')
+    if (part.notHere) add('neutral', `${plural(part.notHere, 'commit')} only on ${part.pushed.remote}`)
   }
   if (isOpen(part)) {
     const waiting = waitsFor(part, parts)

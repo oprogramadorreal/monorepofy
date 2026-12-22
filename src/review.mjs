@@ -79,8 +79,10 @@ async function groupsOf(part, view, session) {
   const { folder, base, head, pull } = part
   const group = (id, title, range, files) => (files === null ? null : { id, title, range, files })
   const groups = []
+  const onlyOnGitHub = () => ({ groups, problem: `This computer doesn't have the commits of #${pull.number} yet. Fetch ${part.repo} in Source Control to see them here, or open it on GitHub.` })
   if (view === 'all') {
     if (part.files.length) groups.push(group('all', '', { from: base, to: part.uncommitted ? null : head }, part.files))
+    else if (part.isAway && pull?.files) return onlyOnGitHub()
   } else if (view === 'committed' && part.commits.length) {
     const range = { from: base, to: head }
     groups.push(group('committed', '', range, await filesBetween(folder, range)))
@@ -98,7 +100,7 @@ async function groupsOf(part, view, session) {
   } else if (view === 'pull' && pull) {
     const look = session.lookAt(folder)
     const start = look && (await hasCommit(folder, pull.head)) && (await startOfPull(look, pull.head, pull))
-    if (!start) return { groups, problem: `This computer doesn't have the commits of #${pull.number} yet. Fetch ${part.repo} in Source Control to see them here, or open it on GitHub.` }
+    if (!start) return onlyOnGitHub()
     const range = { from: start, to: pull.head }
     groups.push(group('pull', '', range, await filesBetween(folder, range)))
   }

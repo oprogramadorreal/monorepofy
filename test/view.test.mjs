@@ -102,6 +102,13 @@ test('puts the most urgent thing about a repository first', () => {
   assert.deepEqual(notesOf(parts[1], parts).map(({ text }) => text), ['1 commit not pushed', 'Waits for api'])
 })
 
+test("says what's only on GitHub, or on the remote", () => {
+  const notes = (part) => notesOf(changeOf({ api: part }).parts[0], []).map(({ text }) => text)
+  assert.deepEqual(notes({ ...open(1, { files: 12, added: 1200, removed: 3 }), isAway: true, files: [], commits: [] }), ['12 files on GitHub, +1,200 −3', 'Checks passed'])
+  assert.deepEqual(notes({ ...open(1), otherPulls: [pull({ number: 4, into: 'release' })] }), ['#4 into release is open too', 'Checks passed'])
+  assert.deepEqual(notes({ pushed: { remote: 'origin', head: 'x' }, notPushed: 0, notHere: 2 }), ['2 commits only on origin'])
+})
+
 test('says why these are one change, and when that is a guess', () => {
   const because = (...hows) => reasonOf({ by: 'Claude', parts: hows.map((how, index) => ({ how, repo: ['api', 'docs', 'web'][index] })) })
   assert.equal(because('described', 'described'), 'Claude described them as one change.')

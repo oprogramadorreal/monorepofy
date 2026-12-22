@@ -29,13 +29,13 @@ const described = {
 /** What GitHub says. */
 function pullsOf({ heads, base }) {
   const pull = (name, number, more) => ({
-    number, title: `Order again: ${name}`, url: `https://github.com/shop/${name}/pull/${number}`, body: '', state: 'open', checks: { state: 'passed', failed: [], total: 3 }, review: 'none',
+    number, title: `Order again: ${name}`, url: `https://github.com/shop/${name}/pull/${number}`, state: 'open', checks: { state: 'passed', failed: [] }, review: 'none',
     hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: base[name], branch: 'reorder', head: heads[name], from: `shop/${name}`, added: 1, removed: 0, files: 1, endedAt: null, updatedAt: Date.now(), ...more
   })
   return {
     'shop/shared': [pull('shared', 41, { review: 'approved' })],
-    'shop/api': [pull('api', 187, { checks: { state: 'running', failed: [], total: 3 } })],
-    'shop/web': [pull('web', 266, { state: 'draft', checks: { state: 'failed', failed: [{ name: 'e2e', url: '' }], total: 3 } })],
+    'shop/api': [pull('api', 187, { checks: { state: 'running', failed: [] } })],
+    'shop/web': [pull('web', 266, { state: 'draft', checks: { state: 'failed', failed: [{ name: 'e2e' }] } })],
     'shop/docs': []
   }
 }
@@ -117,7 +117,7 @@ export async function startDemo({ root, port = 0 }) {
     }
   }
   const pulls = pullsOf(work)
-  const ask = async (wanted) => ({ repos: new Map(wanted.map(({ slug }) => [slug, { name: slug, visibility: 'private', mainBranch: 'main', pulls: pulls[slug] ?? [] }])), missing: [], problem: null })
+  const ask = async (wanted) => ({ repos: new Map(wanted.map(({ slug }) => [slug, { name: slug, visibility: 'private', pulls: pulls[slug] ?? [] }])), missing: [], problem: null })
   const project = { name: 'shop', folder: shop, members: names.map((name) => ({ name, folder: join(shop, name), remote: null, base: null, about: null })) }
   workerWith({ multiRepoProjects: async () => [project], openPanel() {} }, { ask })(orca)
 

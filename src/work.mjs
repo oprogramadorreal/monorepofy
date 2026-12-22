@@ -90,7 +90,7 @@ export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set()
   })
   const pieces = (await Promise.all([...open, ...closed])).flat().filter(Boolean)
   const isHere = new Set([look.mainBranch, ...pieces.flatMap(({ branch, pull }) => [branch, pull?.branch])])
-  const away = await Promise.all(awayFrom(isHere, pulls, wanted, older).map(({ name, pull }) => pieceAway(repo, look, name, pull, slug)))
+  const away = await Promise.all(awayFrom(isHere, pulls, wanted, older).map((branch) => pieceAway(repo, look, branch, slug)))
   // Without a place, it's only worth showing for what it changes.
   return { pieces: [...pieces.filter((item) => item.place || !item.isEmpty || item.pull || wanted.has(item.branch)), ...away], older }
 }
@@ -100,19 +100,26 @@ function awayFrom(isHere, pulls, wanted, older) {
   const names = new Set([...pulls.filter(isOpen).map(({ branch }) => branch), ...wanted])
   return [...names]
     .filter((name) => !isHere.has(name) && !older.some(({ branch }) => branch === name))
-    .map((name) => ({ name, pull: bestOf(pulls.filter(({ branch }) => branch === name)) }))
+    .map((name) => bestOf(name, pulls))
 }
 
+/** The other open ones from the same branch. It can go into several others, and each of them needs its own. */
+const alsoOpen = (pull, pulls) => (pull ? pulls.filter((other) => other !== pull && other.branch === pull.branch && isOpen(other)) : [])
+
 /** An open one counts more than one that ended, and a newer one more than an older one. */
-const bestOf = (pulls) => pulls.find(isOpen) ?? [...pulls].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+function bestOf(name, pulls) {
+  const same = pulls.filter(({ branch }) => branch === name)
+  const pull = same.find(isOpen) ?? same.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  return { name, pull, otherPulls: alsoOpen(pull, pulls) }
+}
 
 /** What's left of a branch that was deleted here, or that never was here. Its commits can still be. */
-async function pieceAway(repo, look, name, pull, slug) {
+async function pieceAway(repo, look, { name, pull, otherPulls }, slug) {
   const head = pull && (await hasCommit(look.folder, pull.head)) ? pull.head : null
   const base = head && (await startOfPull(look, head, pull))
   const work = base ? await workOn(look, { base, head, isCheckedOut: false }) : null
   return {
-    ...describePiece({ repo, look, branch: { name, head: pull?.head ?? null }, place: null, slug, isCheckedOut: false, pushed: null, pull }),
+    ...describePiece({ repo, look, branch: { name, head: pull?.head ?? null }, place: null, slug, isCheckedOut: false, pushed: null, pull, otherPulls }),
     ...work,
     isAway: true,
     isIntoHere: !head || Boolean(base),
@@ -159,7 +166,7 @@ async function piece(repo, look, branch, { place, slug, isCheckedOut, pulls }) {
   const pushed = name ? await pushedTo(look, branch) : null
   const pull = name && name !== look.mainBranch ? await pullOf(look, branch, pushed, pulls) : null
   const { base, ...more } = await beginningOf(look, branch, { repo, isLoose, pushed, pull })
-  return withWork({ ...describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull }), ...more }, look, base)
+  return withWork({ ...describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull, otherPulls: alsoOpen(pull, pulls) }), ...more }, look, base)
 }
 
 /** Adds what changed between a commit and this piece of work. */
@@ -211,7 +218,7 @@ async function takeApart(all, look, spans) {
 }
 
 /** Everything about a piece of work except what it changes. */
-const describePiece = ({ repo, look, branch: { name, head }, place, slug, isCheckedOut, isLoose = false, pushed, pull }) => ({
+const describePiece = ({ repo, look, branch: { name, head }, place, slug, isCheckedOut, isLoose = false, pushed, pull, otherPulls }) => ({
   id: [repo.name, name ?? '', place?.id ?? ''].join('\n'),
   repo: repo.name,
   about: repo.about,
@@ -228,6 +235,7 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   isAway: false,
   slug,
   pull,
+  otherPulls,
   busy: isCheckedOut ? look.busy : null,
   into: pull?.into ?? look.mainBranch,
   /** Without that branch, nobody can tell exactly what's new. It can be more or less than what's in here. */

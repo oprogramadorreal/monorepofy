@@ -52,6 +52,20 @@ test("a pull request from somebody's own copy is theirs, and one from a stranger
   assert.deepEqual(session.found.changes[0].parts.map(({ pull }) => pull?.number), [5])
 })
 
+test('a branch can have a pull request into each of several others', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  git(api, 'switch', '-qc', 'fix')
+  const head = commit(api, { 'fix.js': 'x\n' })
+  const [first, second] = ['main', 'release'].map((into, index) => pull({ number: index + 1, branch: 'fix', head, into }))
+  const away = ['main', 'release'].map((into, index) => pull({ number: index + 5, branch: 'other', head: 'f'.repeat(40), into, from: 'example/web' }))
+  const session = openSession(folder, { 'example/api': [first, second, pull({ number: 3, branch: 'fix', head, state: 'closed' })], 'example/web': away })
+  await session.look()
+  await session.askGitHub()
+  const parts = session.found.changes.flatMap((change) => change.parts)
+  assert.deepEqual(parts.map(({ repo, pull: { number }, otherPulls }) => [repo, number, otherPulls.map((other) => other.number)]), [['api', 1, [2]], ['web', 5, [6]]])
+})
+
 test('knows what is not pushed, and what somebody else pushed', async () => {
   const folder = manyRepos('api', 'web')
   const api = join(folder, 'api')

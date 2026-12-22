@@ -88,6 +88,16 @@ test('shows what a pull request has, when this computer has it too', async () =>
   assert.deepEqual(added(await patch('pull', 'api', 'pull', 'app.js')), ['pushed'])
 })
 
+test("says where to look when a pull request isn't on this computer at all", async () => {
+  const folder = manyRepos('api', 'web')
+  const session = openSession(folder, { 'example/api': [pull({ number: 9, branch: 'elsewhere', head: 'f'.repeat(40) })], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  const { parts: [part] } = await outlineOf(session.found.changes[0], { view: 'all', session })
+  assert.deepEqual([part.groups, part.notes[0].text], [[], '1 file on GitHub, +1 −0'])
+  assert.match(part.problem, /doesn't have the commits of #9 yet/)
+})
+
 test('a view that is gone becomes the one with everything', async () => {
   const { outline } = await newReview(({ api }) => void commit(api, { 'login.js': 'x\n' }))
   const { view, views } = await outline('loose')

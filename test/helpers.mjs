@@ -119,15 +119,15 @@ export function newTask(folder, branch, names, id = `task-${folders}`) {
 
 /** A pull request, as `askPulls` answers it. */
 export const pull = (more = {}) => ({
-  number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', body: '', state: 'open',
-  checks: { state: 'passed', failed: [], total: 1 }, review: 'none', hasConflicts: false, canMerge: 'yes',
+  number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', state: 'open',
+  checks: { state: 'passed', failed: [] }, review: 'none', hasConflicts: false, canMerge: 'yes',
   into: 'main', baseHead: null, branch: 'feature', head: null, from: 'example/api', added: 1, removed: 0, files: 1,
   endedAt: null, updatedAt: 1000, ...more
 })
 
 /** Answers for GitHub. `pulls` has a list for each repository, by its name there. */
 export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted) => ({
-  repos: new Map(wanted.filter(({ slug }) => pulls[slug]).map(({ slug }) => [slug, { name: slug, visibility: visibility[slug] ?? visibility, mainBranch: 'main', pulls: pulls[slug] }])),
+  repos: new Map(wanted.filter(({ slug }) => pulls[slug]).map(({ slug }) => [slug, { name: slug, visibility: visibility[slug] ?? visibility, pulls: pulls[slug] }])),
   missing: wanted.filter(({ slug }) => !pulls[slug]).map(({ slug }) => slug),
   problem: null
 })
