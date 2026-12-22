@@ -102,6 +102,7 @@ export async function startDemo({ root, port = 0 }) {
   const orca = {
     log: (text) => console.log(text),
     commands: { register() {} },
+    events: { on() {} },
     panels: { handle: (name, handler) => handlers.set(name, handler), post: (name) => events.emit('post', name) },
     host: {
       async call(name, input) {

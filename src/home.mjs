@@ -4,12 +4,20 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 
 export const homeFolder = () => join(homedir(), '.monorepofy')
 
+/** The last write to each file. The next one waits for it, so the newest text is what stays. */
+const writes = new Map()
+
 /** Writes to a new file and swaps it in, so nobody ever reads half a file. */
-export async function replaceFile(file, text) {
+export function replaceFile(file, text) {
+  const write = (writes.get(file) ?? Promise.resolve()).catch(() => {}).then(() => swapIn(file, text))
+  writes.set(file, write)
+  return write
+}
+
+async function swapIn(file, text) {
   mkdirSync(dirname(file), { recursive: true })
   const next = `${file}.${process.pid}`
   try {
@@ -38,15 +46,30 @@ export function readIfThere(file) {
   }
 }
 
+/** What starts the server. It has to manage without the plugin, which can be somewhere else after an update. */
+const starter = (server) => `// Written by the Monorepofy plugin for Orca each time it runs. It's gone for good once you delete it and the plugin.
+import { existsSync, readFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+let server = new URL(${JSON.stringify(server.href)})
+// When it isn't there anymore, the plugin says where it is now as soon as it runs again.
+for (let tries = 40; tries && !existsSync(server); tries--) {
+  await sleep(250)
+  try {
+    server = new URL(readFileSync(new URL(import.meta.url), 'utf8').match(/"(file:.+)"/)[1])
+  } catch {}
+}
+await import(server)
+`
+
 /**
  * Orca's manifest can't name a file of the plugin, only one that's in the same place on every computer.
  * So this puts a file there that starts the real one, wherever Orca keeps the plugin now.
  */
 export async function installServer(server = new URL('./mcp.mjs', import.meta.url)) {
   const file = join(homeFolder(), 'mcp.mjs')
-  const text = `// Written by the Monorepofy plugin for Orca each time it starts. It's gone for good once you delete it and the plugin.\nimport ${JSON.stringify(server.href)}\n`
+  const text = starter(server)
   // The panel watches this one for what agents write.
   mkdirSync(join(homeFolder(), 'changes'), { recursive: true })
   if (readIfThere(file) !== text) await replaceFile(file, text)
-  return pathToFileURL(file).href
 }

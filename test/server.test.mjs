@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { installServer } from '../src/home.mjs'
 import { startAgent } from '../demo/agent.mjs'
 import { startServer } from './agents.mjs'
-import { git, manyRepos, write } from './helpers.mjs'
+import { git, manyRepos, newFolder, write } from './helpers.mjs'
 
 const META = 'io.modelcontextprotocol/'
 
@@ -58,11 +60,23 @@ test('knows which worktree has the work, when it is next to its repository', asy
   assert.match(await startServer(folder).call('describe_change', { title: 'Call sellers stores', repositories: [{ name: 'api', what: 'Has them' }] }), /- api, on stores: Has them\n/)
 })
 
-test('starts the way Orca starts it, in the folder where the agent works', async (t) => {
-  await installServer()
-  const { child, send } = startAgent(manyRepos('api', 'web'))
-  t.after(() => child.kill())
-  assert.match((await send('initialize', { protocolVersion: '2025-11-25' })).result.instructions, /2 Git repositories/)
-  child.stdin.end()
-  assert.equal(await new Promise((resolve) => child.on('exit', resolve)), 0)
+test('starts the way Orca starts it, also before the plugin runs, and after it moved', async (t) => {
+  const folder = manyRepos('api', 'web')
+  const start = async (plugin) => {
+    const { child, send } = startAgent(folder)
+    t.after(() => child.kill())
+    const [{ result }] = await Promise.all([send('initialize', { protocolVersion: '2025-11-25' }), plugin])
+    assert.match(result.instructions, /2 Git repositories/)
+    child.stdin.end()
+    assert.equal(await new Promise((resolve) => child.on('exit', resolve)), 0)
+  }
+  const inAMoment = async () => {
+    await sleep(700)
+    await installServer()
+  }
+  // A new plugin first runs when the first tab opens, and an agent can be in that one.
+  await start(inAMoment())
+  await start()
+  await installServer(pathToFileURL(join(newFolder(), 'an older version/src/mcp.mjs')))
+  await start(inAMoment())
 })

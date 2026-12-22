@@ -214,8 +214,13 @@ export const workerWith = (cli, others = {}) => (orca) => {
     return null
   })
 
-  // The agents' server has to be there before the first agent asks for it.
-  installServer().catch((error) => orca.log(`Couldn't write the file for the agents' server: ${error.message}`))
+  /**
+   * The agents' server has to be there before an agent asks for it, and that's when a tab opens. Another copy
+   * of the plugin can have run in between, like one that somebody tests, and then the file names that one.
+   */
+  const offerServer = () => installServer().catch((error) => orca.log(`Couldn't write the file for the agents' server: ${error.message}`))
+  orca.events.on('workspace.changed', offerServer)
+  void offerServer()
 }
 
 export default workerWith(realOrca)

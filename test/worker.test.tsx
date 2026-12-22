@@ -142,8 +142,11 @@ test('goes to the workspace of a change before it opens Source Control', async (
   assert.equal(cli.panelsOpened, 1)
 })
 
-test("puts the agents' server where Orca looks for it", async () => {
+test("puts the agents' server where Orca looks for it, and does it again when a tab opens", async () => {
   await open([newFolder()])
-  await until(() => isThere(`${home}/.monorepofy/mcp.mjs`))
-  assert.match(read(home!, '.monorepofy/mcp.mjs'), /^import "file:\/\/.*\/src\/mcp\.mjs"$/m)
+  const isMine = () => isThere(`${home}/.monorepofy/mcp.mjs`) && /"file:\/\/.*\/src\/mcp\.mjs"/.test(read(home!, '.monorepofy/mcp.mjs'))
+  await until(isMine)
+  write(home!, '.monorepofy/mcp.mjs', 'await import("file:///another/copy.mjs")\n')
+  await worker.emit('workspace.changed', { context: null })
+  await until(isMine)
 })
