@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import test from 'node:test'
 import { approvalOf, nextOf } from '../src/view.mjs'
-import { commit, git, linesOf, manyRepos, newFolder, newRepo, openSession, push, saveRun, write } from './helpers.mjs'
+import { commit, git, linesOf, manyRepos, markOf, newFolder, newRepo, openSession, push, saveRun, write } from './helpers.mjs'
 
 const headOf = (repo) => git(repo, 'rev-parse', 'HEAD')
-const mark = (text) => `? ${createHash('sha1').update(text).digest('hex')}`
 
 /** A task of Adversarial Collab that stays on the branch that's there. What it was like at the start is what's there now. */
 function newTaskIn(folder, names, { changes = {}, ...more } = {}) {
@@ -30,7 +28,7 @@ test('what a task does on main is one change, and it is over when all of it is p
   // Somebody's own work, from before.
   commit(api, { 'mine.js': 'x\n' })
   write(web, 'notes.txt', 'x\n')
-  const { approve } = newTaskIn(folder, ['api', 'docs', 'web'], { changes: { web: { 'notes.txt': mark('x\n') } } })
+  const { approve } = newTaskIn(folder, ['api', 'docs', 'web'], { changes: { web: { 'notes.txt': markOf('x\n') } } })
   const session = openSession(folder, { 'example/api': [], 'example/docs': [], 'example/web': [] })
   const started = await session.look()
   assert.deepEqual([linesOf(started), looseIn(started), started.looseRuns.length], [[], ['api mine.js', 'web notes.txt'], 1])
@@ -38,8 +36,8 @@ test('what a task does on main is one change, and it is over when all of it is p
   commit(api, { 'login.js': 'x\n' })
   write(web, 'form.js', 'x\n')
   const running = await session.look()
-  assert.deepEqual([linesOf(running), looseIn(running), running.looseRuns.length], [[['api main run login.js in original', 'web main run form.js,notes.txt in original']], ['api mine.js'], 0])
-  assert.deepEqual([running.changes[0].isGuess, running.changes[0].untouched, running.changes[0].parts[1].fromBefore], [false, ['docs'], ['notes.txt']])
+  assert.deepEqual([linesOf(running), looseIn(running), running.looseRuns.length], [[['api main run login.js in original', 'web main run form.js in original']], ['api mine.js', 'web notes.txt'], 0])
+  assert.deepEqual([running.changes[0].isGuess, running.changes[0].untouched], [false, ['docs']])
   // It can push whenever it wants. That doesn't mean that it's done.
   push(api, 'main')
   assert.equal((await session.look()).changes[0].isFinished, false)

@@ -89,7 +89,9 @@ async function groupsOf(part, view, session) {
     const found = look && (await looseFiles(look))
     if (!found) return { groups, problem: `Git can't compare the files in ${part.repo}.` }
     const from = head ?? (await emptyTree(folder))
-    const { conflicts, staged, unstaged } = found
+    // Other files can be loose in the same folder, from before the task.
+    const isIts = ({ path }) => part.files.some((file) => file.path === path)
+    const [conflicts, staged, unstaged] = [found.conflicts, found.staged, found.unstaged].map((files) => files.filter(isIts))
     if (conflicts.length) groups.push(group('conflicts', 'With conflicts', { from, to: null }, conflicts))
     if (staged.length) groups.push(group('staged', 'Staged', { from, to: 'index' }, staged))
     if (unstaged.length) groups.push(group('unstaged', groups.length ? 'Not staged' : '', { from: 'index', to: null }, unstaged))

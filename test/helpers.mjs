@@ -1,5 +1,6 @@
 // Real Git repositories in a temporary folder, the way that people, agents and Orca leave them.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -142,6 +143,9 @@ export function saveRun({ id = `run-${++folders}`, workspace, ...more }) {
   write(process.env.HOME, `.adversarial-collab/runs/${id}/run.json`, JSON.stringify(run))
   return run
 }
+
+/** What it writes down about a new file that was there before the task. */
+export const markOf = (text) => `? ${createHash('sha1').update(text).digest('hex')}`
 
 export const isThere = existsSync
 

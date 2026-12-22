@@ -232,7 +232,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   into: pull?.into ?? look.mainBranch,
   uncommitted: isCheckedOut ? look.files.length : 0,
   conflicts: isCheckedOut ? look.files.filter(({ isConflict }) => isConflict).length : 0,
-  fromBefore: [],
+  /** The files that were there before a task, by its ID. */
+  earlier: {},
   // Until GitHub answers, nobody knows whether there's a pull request.
   github: slug ? 'unknown' : look.remotes.length ? 'elsewhere' : 'local',
   pushed,

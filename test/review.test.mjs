@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { outlineOf, patchFor } from '../src/review.mjs'
-import { APP, commit, git, manyRepos, newTask, openSession, pull, push, write } from './helpers.mjs'
+import { looseChange } from '../src/view.mjs'
+import { APP, commit, git, manyRepos, markOf, newTask, openSession, pull, push, saveRun, write } from './helpers.mjs'
 
 /** A task with work in two repositories, and one session that looked at it. */
 async function newReview(work, pulls = {}) {
@@ -97,4 +98,20 @@ test('files of the same folder stay together', async () => {
     for (const path of ['src/z.js', 'src/a/deep.js', 'src/a.js', 'z.js']) write(api, path, 'x\n')
   })
   assert.deepEqual((await outline('all')).parts[0].groups[0].files.map(({ path }) => path), ['z.js', 'src/a.js', 'src/z.js', 'src/a/deep.js'])
+})
+
+test('leaves out what was there before the task, and shows that by itself', async () => {
+  const { api, session, outline } = await newReview(({ api: folder }) => {
+    write(folder, 'notes.txt', 'mine\n')
+    saveRun({ workspace: dirname(folder), start: { repos: { api: { head: git(folder, 'rev-parse', 'HEAD'), branch: 'login', changes: { 'notes.txt': markOf('mine\n') } } } } })
+    write(folder, 'login.js', 'x\n')
+  })
+  assert.deepEqual(listOf(await outline('all')), { view: 'all', api: [['all', ['login.js new']]] })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['unstaged', ['login.js new']]] })
+  const theirs = looseChange(session.found.notOnABranch[0], dirname(api))
+  assert.deepEqual(listOf(await outlineOf(theirs, { view: 'loose', session })), { view: 'loose', api: [['unstaged', ['notes.txt new']]] })
+  assert.deepEqual(added(await patchFor(theirs, { view: 'all', part: theirs.parts[0].id, group: 'all', path: 'notes.txt' }, session)), ['mine'])
+  // Once somebody changes it, nobody knows anymore whose it is, so it's part of the work again.
+  write(api, 'notes.txt', 'ours\n')
+  assert.deepEqual((await session.look()).changes[0].parts[0].files.map(({ path }) => path), ['login.js', 'notes.txt'])
 })

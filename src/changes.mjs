@@ -2,7 +2,7 @@
 // somebody wanted done, however many repositories it took. This asks nobody: it only reads what the
 // other files found out.
 import { join } from 'node:path'
-import { approvedRound, changedSince, isRunning } from './collab.mjs'
+import { approvedRound, changedSince, earlierIn, isRunning } from './collab.mjs'
 import { isSame, wayTo } from './paths.mjs'
 
 /**
@@ -48,7 +48,7 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
   for (const run of runs) {
     // The newest round says what the task is about now. Older ones can have had other repositories.
     const commits = run.rounds.at(-1)?.commits ?? []
-    const mine = pieces.filter((piece) => (piece.task === run.id && !isFromBefore(piece)) || commits.some((commit) => isPiece(piece, commit, run, project)))
+    const mine = pieces.filter((piece) => (piece.task === run.id && !isFromBefore(piece, run)) || commits.some((commit) => isPiece(piece, commit, run, project)))
     const isOn = isRunning(run, now)
     // Until the next round, this is all that anybody can tell.
     const since = isOn ? changedSince(run, pieces).filter((piece) => !mine.includes(piece) && hasWork(piece)) : []
@@ -79,16 +79,32 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
     add(group, piece, 'name')
   }
 
-  const rest = pieces.filter((piece) => !taken.has(piece) && !piece.isEmpty)
-  return { changes: groups.map((group) => finish(group, project)).filter(Boolean), notOnABranch: rest, looseRuns: loose }
+  for (const group of groups) group.parts = group.parts.map((part) => ownWork(part, group.run))
+  const rest = pieces.filter((piece) => !taken.has(piece) && !piece.isEmpty).map((piece) => ownWork(piece))
+  const earlier = groups.flatMap(({ parts }) => parts).filter(({ fromBefore }) => fromBefore.length).map(earlierWork)
+  return { changes: groups.map((group) => finish(group, project)).filter(Boolean), notOnABranch: [...rest, ...earlier].sort(byRepo), looseRuns: loose }
 }
+
+const byRepo = (a, b) => (a.repo === b.repo ? 0 : a.repo < b.repo ? -1 : 1)
 
 const newGroup = (id, more = {}) => ({ id, task: null, description: null, run: null, ...more, parts: [] })
 
 /** Whether there's anything to see or to finish. */
 const hasWork = ({ isEmpty, pull, busy }) => !isEmpty || Boolean(pull ?? busy)
-/** Whether all of it was there before the task, so it's still somebody else's. */
-const isFromBefore = ({ commits, uncommitted, fromBefore }) => !commits.length && uncommitted > 0 && uncommitted === fromBefore.length
+/** Whether all of it was there before the task. */
+const isFromBefore = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
+
+/** A piece of work without the files that were there before the task. They're somebody else's. */
+function ownWork(piece, run) {
+  const paths = earlierIn(piece, run)
+  if (!paths.length) return { ...piece, fromBefore: [] }
+  const fromBefore = piece.files.filter(({ path, isCommitted }) => paths.includes(path) && !isCommitted)
+  const files = piece.files.filter((file) => !fromBefore.includes(file))
+  return { ...piece, files, fromBefore, uncommitted: piece.uncommitted - fromBefore.length, isEmpty: !files.length && !piece.commits.length }
+}
+
+/** And those files, which are still as loose as they were. */
+const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isEmpty: false })
 
 /**
  * What the lead of a running task said about it. Orca tells which chat wrote a description, but not for
@@ -201,10 +217,8 @@ export function stepsOf(parts) {
 function approvalOf(part, round, run, project) {
   const commit = round.commits.find((item) => isPiece(part, item, run, project))
   if (!commit) return { state: 'outside', commit: null, isPartial: false }
-  // Files that were there before the task aren't part of it, and the reviewers were told so.
-  const isClean = part.uncommitted === part.fromBefore.length
   // What GitHub would merge counts as much as what's here.
-  const isCurrent = part.head === commit.id && isClean && (!part.pull || part.pull.head === commit.id)
+  const isCurrent = part.head === commit.id && !part.uncommitted && (!part.pull || part.pull.head === commit.id)
   // On a branch that was already there, the reviewers only looked at what came since the task started.
   return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: Boolean(run.staysOnBranch) && commit.base !== part.base }
 }
@@ -215,8 +229,7 @@ function approvalOf(part, round, run, project) {
 export function obstacles(part) {
   const { pull } = part
   const found = []
-  // Files that were there before the task are somebody else's.
-  if (part.uncommitted > part.fromBefore.length) found.push('uncommitted')
+  if (part.uncommitted) found.push('uncommitted')
   // What a task did on main needs no pull request. It only has to get there on the remote too.
   if (!pull && part.task && part.github !== 'local') return part.commits.length && part.notPushed !== 0 ? [...found, 'only-here'] : found
   if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull' }[part.github] ?? 'no-answer']

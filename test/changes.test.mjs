@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { groupWork, mergedTooSoon, nextInOrder, obstacles, stepsOf, waitsFor } from '../src/changes.mjs'
 import { pull } from './helpers.mjs'
-import { described, original, piece, project, run, TASK, task } from './pieces.mjs'
+import { described, original, piece, project, run, TASK, task, withEarlierFile } from './pieces.mjs'
 
 const names = (change) => change.parts.map(({ repo, how }) => `${repo} ${how}`)
 
@@ -62,7 +62,7 @@ test('while a task runs, what changed since it started is a guess', () => {
   assert.deepEqual(changes.map(({ title, isGuess, parts }) => [title, isGuess, ...names({ parts })]), [['Fix the login', true, 'api since', 'web since'], [null, false, 'shared name']])
   assert.deepEqual(looseRuns, [])
   // Files that were there before it aren't a reason.
-  const before = groupWork({ pieces: [{ ...pieces[3], fromBefore: ['app.js'] }], project, runs: [running] })
+  const before = groupWork({ pieces: [{ ...pieces[3], earlier: { [running.id]: ['app.js'] } }], project, runs: [running] })
   assert.deepEqual([before.changes, before.looseRuns.length, before.notOnABranch.length], [[], 1, 1])
   // And once it's over, only the commits of its rounds count.
   const over = groupWork({ pieces, project, runs: [{ ...running, status: 'cancelled' }] })
@@ -96,13 +96,25 @@ test('an approval is only for the commits of the round that got it', () => {
   assert.deepEqual(approval({}), { api: 'current', web: 'outside' })
   assert.deepEqual(approval({ head: 'newer' }), { api: 'changed', web: 'outside' })
   assert.deepEqual(approval({ uncommitted: 1 }), { api: 'changed', web: 'outside' })
-  // The reviewers knew about these, so they're no reason to doubt.
-  assert.deepEqual(approval({ uncommitted: 1, fromBefore: ['notes.txt'] }), { api: 'current', web: 'outside' })
+  // The reviewers knew that somebody else had this one there before, so it's no reason to doubt.
+  assert.deepEqual(approval({ uncommitted: 1, ...withEarlierFile('login-1a2b') }), { api: 'current', web: 'outside' })
+  assert.deepEqual(approval({ uncommitted: 1, ...withEarlierFile('another-3c4d') }), { api: 'changed', web: 'outside' })
   // Somebody pushed from another computer.
   assert.deepEqual(approval({ pull: pull({ head: 'pushed later' }) }), { api: 'changed', web: 'outside' })
   // A blocked round about both, and then an approved one about only one of them.
   const both = [{ repo: 'api', id: 'old', branch: 'login' }, { repo: 'web', id: 'h', branch: 'login' }]
   assert.deepEqual(approval({}, [{ number: 1, result: 'blocked', commits: both }, { number: 2, result: 'approved', commits: [both[0]].map((item) => ({ ...item, id: 'h' })) }]), { api: 'current', web: 'outside' })
+})
+
+test('files from before a task stay loose, and keep nothing from being finished', () => {
+  const merged = { pull: pull({ state: 'merged', head: 'h' }), notInPull: 0 }
+  const pieces = [piece('api', 'login', { place: original, uncommitted: 1, ...merged, ...withEarlierFile('login-1a2b') })]
+  const { changes: [change], notOnABranch } = groupWork({ pieces, project, runs: [run()] })
+  assert.deepEqual([change.isFinished, change.parts[0].uncommitted, change.parts[0].files.map(({ path }) => path)], [true, 0, ['app.js']])
+  assert.deepEqual(notOnABranch.map(({ repo, branch, uncommitted, commits, files }) => [repo, branch, uncommitted, commits.length, files.map(({ path }) => path)]), [['api', 'login', 1, 0, ['notes.txt']]])
+  // Without the task, nobody knows better than that the file belongs to this branch.
+  const alone = groupWork({ pieces, project })
+  assert.deepEqual([alone.changes[0].isFinished, alone.changes[0].parts[0].uncommitted, alone.notOnABranch], [false, 1, []])
 })
 
 test('a run without an approval says so, and one without work is kept for the list', () => {
@@ -139,12 +151,11 @@ test('knows whose turn it is, and what was merged too soon', () => {
 })
 
 test('says what keeps a pull request from being merged', () => {
-  const part = (more, pullMore) => ({ uncommitted: 0, fromBefore: [], github: 'known', notInPull: 0, onlyInPull: 0, pull: pullMore === null ? null : pull(pullMore), ...more })
+  const part = (more, pullMore) => ({ uncommitted: 0, github: 'known', notInPull: 0, onlyInPull: 0, pull: pullMore === null ? null : pull(pullMore), ...more })
   assert.deepEqual(obstacles(part({})), [])
   assert.deepEqual(obstacles(part({}, null)), ['no-pull'])
   assert.deepEqual(obstacles(part({ github: 'unknown' }, null)), ['no-answer'])
   assert.deepEqual(obstacles(part({ github: 'elsewhere', uncommitted: 1 }, null)), ['uncommitted', 'not-on-github'])
-  assert.deepEqual(obstacles(part({ uncommitted: 1, fromBefore: ['notes.txt'] })), [])
   assert.deepEqual(obstacles(part({ uncommitted: 2, notInPull: 1 })), ['uncommitted', 'not-pushed'])
   assert.deepEqual(obstacles(part({}, { state: 'draft', review: 'required', checks: { state: 'running', failed: [] } })), ['checks-running', 'needs-review', 'draft'])
   assert.deepEqual(obstacles(part({}, { canMerge: 'no' })), ['blocked'])

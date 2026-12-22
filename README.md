@@ -59,7 +59,7 @@ When the pull requests are open, an agent can also add a few lines to each one t
 
 ### Together with Adversarial Collab
 
-[Adversarial Collab](https://github.com/oprogramadorreal/adversarial-collab) makes Claude Code and Codex check each other's work, also across repositories. Start a task there as always. Monorepofy then shows you which round of the review they're in and what they changed in each repository. An approval is for exact commits, so when something changes afterwards, it says that too.
+[Adversarial Collab](https://github.com/oprogramadorreal/adversarial-collab) makes Claude Code and Codex check each other's work, also across repositories. Start a task there as always. Monorepofy then shows you what they change in each repository, from the first file on, and which round of the review they're in. What you had already changed before the task isn't part of it. An approval is for exact commits, so when something changes afterwards, it says that too.
 
 ## What it adds to Orca
 
@@ -78,10 +78,10 @@ It never guesses in silence. Each change says why these repositories are in it. 
 
 1. An agent said that they belong together.
 2. They're in the same Orca workspace.
-3. Adversarial Collab reviewed them as one task.
+3. They're from the same task of Adversarial Collab.
 4. Their branches have the same name. That's only a guess, and it says so.
 
-Work on a main branch isn't a change yet. It's in the list under **Not on a branch yet**.
+Work on a main branch isn't a change yet. It's in the list under **Not on a branch yet**. There's one exception: when you let a task of Adversarial Collab stay on your main branch, its work is a change of its own, apart from everything else there.
 
 ## Good to know
 

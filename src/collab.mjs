@@ -81,9 +81,12 @@ export function changedSince(run, pieces) {
     if (start === null) return false
     // One that wasn't there is new.
     if (!start) return !piece.isEmpty
-    return piece.head !== start.head || piece.branch !== (start.branch ?? piece.branch) || piece.uncommitted > piece.fromBefore.length
+    return piece.head !== start.head || piece.branch !== (start.branch ?? piece.branch) || piece.uncommitted > earlierIn(piece, run).length
   })
 }
+
+/** The files in a piece of work that were there before a task, see `filesFromBefore`. */
+export const earlierIn = ({ earlier }, run) => earlier[run?.id] ?? []
 
 /** What a task put on main is worth seeing for as long as a branch would be. */
 const STILL_FRESH_MS = 30 * 24 * 60 * 60_000
@@ -100,14 +103,14 @@ export function spansOf(run, now = Date.now()) {
 }
 
 /**
- * The files in one repository that somebody had already changed before the task started, and that are
- * still the same. They're not part of it.
+ * The files in one checkout that somebody had already changed before a task started, and that are still the
+ * same, by the ID of each task that runs there. They're not part of it.
  */
-export async function filesFromBefore(run, repo, folder, files) {
-  const start = repo ? run.start?.repos?.[repo] : run.start
-  const before = start?.changes ?? {}
-  const same = await Promise.all(files.map(async ({ path, state }) => (path in before && before[path] === `${state} ${await contentMark(join(folder, path))}` ? path : null)))
-  return same.filter(Boolean)
+export async function filesFromBefore(runs, folder, files) {
+  const befores = runs.filter((run) => isInside(folder, run.folder)).map((run) => [run.id, startsOf(run)[wayTo(folder, run.folder)]?.changes ?? {}])
+  const known = files.filter(({ path }) => befores.some(([, before]) => path in before))
+  const marks = await Promise.all(known.map(async ({ path, state }) => [path, `${state} ${await contentMark(join(folder, path))}`]))
+  return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([path, mark]) => before[path] === mark).map(([path]) => path)]))
 }
 
 /** The same mark that the other plugin makes. A very large file gets another kind there, so it never matches. */

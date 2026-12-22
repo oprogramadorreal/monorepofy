@@ -3,7 +3,7 @@ import test from 'node:test'
 import { groupWork } from '../src/changes.mjs'
 import { approvalOf, findChange, listed, nextOf, notesOf, reasonOf, titleOf, viewOf } from '../src/view.mjs'
 import { pull } from './helpers.mjs'
-import { described, original, piece, project, run, SHOP, TASK, task } from './pieces.mjs'
+import { described, original, piece, project, run, SHOP, TASK, task, withEarlierFile } from './pieces.mjs'
 
 /** One change with these parts: what each repository has, and what it waits for. */
 function changeOf(parts, more = {}) {
@@ -74,8 +74,9 @@ test('an approval says what it is still worth', () => {
 })
 
 test('puts the most urgent thing about a repository first', () => {
-  const { parts } = changeOf({ api: { ...open(1, { hasConflicts: true, review: 'required' }), uncommitted: 3, fromBefore: ['notes.txt'], notInPull: 2 }, web: { after: ['api'], pushed: { head: 'x' }, notPushed: 1 } })
-  assert.deepEqual(notesOf(parts[0], parts).map(({ text }) => text), ['2 files not committed', '1 file from before the task', '2 commits not in the pull request', 'Conflicts with main', 'Checks passed', 'Needs a review'])
+  const inRun = { runs: [run({ status: 'running', rounds: [{ number: 1, result: null, commits: ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename' })) }] })] }
+  const { parts } = changeOf({ api: { ...open(1, { hasConflicts: true, review: 'required' }), uncommitted: 3, ...withEarlierFile('login-1a2b'), notInPull: 2 }, web: { after: ['api'], pushed: { head: 'x' }, notPushed: 1 } }, inRun)
+  assert.deepEqual(notesOf(parts[0], parts).map(({ text }) => text), ['2 files not committed', '1 file from before the task left out', '2 commits not in the pull request', 'Conflicts with main', 'Checks passed', 'Needs a review'])
   assert.deepEqual(notesOf(parts[1], parts).map(({ text }) => text), ['1 commit not pushed', 'Waits for api'])
 })
 

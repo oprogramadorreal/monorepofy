@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { approvedRound, filesFromBefore, isRunning, runsIn, spansOf } from '../src/collab.mjs'
 import { newFolder, saveRun, write } from './helpers.mjs'
@@ -53,8 +53,13 @@ test('knows which files were there before the task, as long as nobody touched th
   for (const name of ['same.js', 'edited.js', 'new.js']) write(folder, name, 'now')
   const changes = { 'same.js': `? ${sha1('now')}`, 'edited.js': `? ${sha1('then')}` }
   const files = ['same.js', 'edited.js', 'new.js'].map((path) => ({ path, state: '?' }))
-  assert.deepEqual(await filesFromBefore({ start: { repos: { api: { head: 'x', changes } } } }, 'api', folder, files), ['same.js'])
-  assert.deepEqual(await filesFromBefore({ start: { head: 'x', changes } }, '', folder, files), ['same.js'])
-  assert.deepEqual(await filesFromBefore({ start: { repos: { api: null } } }, 'api', folder, files), [])
-  assert.deepEqual(await filesFromBefore({ start: null }, '', folder, files), [])
+  const parent = dirname(folder)
+  const runs = [
+    { id: 'many', folder: parent, start: { repos: { api: { head: 'x', changes } } } },
+    { id: 'one', folder, start: { head: 'x', changes } },
+    { id: 'unread', folder: parent, start: { repos: { api: null } } },
+    { id: 'old', folder, start: null },
+    { id: 'elsewhere', folder: join(parent, 'web'), start: { head: 'x', changes } }
+  ]
+  assert.deepEqual(await filesFromBefore(runs, folder, files), { many: ['same.js'], one: ['same.js'], unread: [], old: [] })
 })

@@ -27,7 +27,6 @@ const onGitHub = (parts) => ({ links: parts.filter(({ pull }) => pull).slice(0, 
 const named = ({ repo, pull }) => (pull ? `${repo} #${pull.number}` : repo)
 const isOpen = (part) => !part.isMerged && !part.isClosed
 const sum = (parts, count) => parts.reduce((total, part) => total + count(part), 0)
-const loose = (part) => part.uncommitted - part.fromBefore.length
 /** The branch can have commits from before that aren't pushed either. */
 const onlyHere = ({ notPushed, commits }) => Math.min(notPushed ?? Infinity, commits.length)
 
@@ -71,7 +70,7 @@ export function reasonOf({ parts, by }) {
 
 /** What each thing in the way means for the person. The first ones have to be done in every repository. */
 const EARLY = {
-  uncommitted: (parts) => say('warning', `Commit what's left in ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, loose), "file isn't", "files aren't")} in a commit yet.`, inSourceControl),
+  uncommitted: (parts) => say('warning', `Commit what's left in ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, ({ uncommitted }) => uncommitted), "file isn't", "files aren't")} in a commit yet.`, inSourceControl),
   'no-pull': (parts) => say('neutral', parts.length > 1 ? `Open ${parts.length} pull requests` : `Open a pull request for ${parts[0].repo}`, `${parts.length > 1 ? `For ${listed(parts.map(({ repo }) => repo))}. ` : ''}Do it in Source Control, or ask the agent.`, inSourceControl),
   closed: (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'was', 'were')} closed`, 'If the work goes on, it needs a new pull request.', onGitHub(parts)),
   'only-here': (parts) => say('warning', `Push ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, onlyHere), 'commit is', 'commits are')} only on this computer. For a pull request, move ${sum(parts, onlyHere) > 1 ? 'them' : 'it'} to a branch first.`, inSourceControl),
@@ -180,8 +179,8 @@ export function notesOf(part, parts) {
   if (part.problem) add('danger', part.problem)
   if (busy) add('warning', `In the middle of a ${busy}`)
   if (part.isMerged && waitsFor(part, parts).length) add('warning', `Merged before ${listed(waitsFor(part, parts))}`)
-  if (loose(part) > 0) add('warning', `${plural(loose(part), 'file')} not committed`)
-  if (part.fromBefore.length) add('neutral', `${plural(part.fromBefore.length, 'file')} from before the task`)
+  if (part.uncommitted) add('warning', `${plural(part.uncommitted, 'file')} not committed`)
+  if (part.fromBefore.length) add('neutral', `${plural(part.fromBefore.length, 'file')} from before the task left out`)
   if (pull) {
     if (part.notInPull) add('warning', `${plural(part.notInPull, 'commit')} not in the pull request`)
     if (part.notInPull === null && !part.isAway) add('neutral', "This computer hasn't seen what's in the pull request")

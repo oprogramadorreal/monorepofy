@@ -6,7 +6,7 @@ import { filesFromBefore, runsIn, spansOf } from './collab.mjs'
 import { descriptionsFor } from './descriptions.mjs'
 import { askPulls } from './github.mjs'
 import { multiRepoProjects } from './orca.mjs'
-import { isInside, isSame, wayTo } from './paths.mjs'
+import { isInside, isSame } from './paths.mjs'
 import { placeOf, projectAt } from './project.mjs'
 import { readRepository } from './repository.mjs'
 import { branchesToAsk, distances, lookEverywhere, piecesOf, slugsOf } from './work.mjs'
@@ -102,7 +102,8 @@ export class Session {
     const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), spans, now })))
     const pieces = read.flatMap((item) => item.pieces)
     await Promise.all(pieces.map(async (piece) => {
-      Object.assign(piece, await distances(piece), { fromBefore: await this.fromBefore(piece) })
+      Object.assign(piece, await distances(piece))
+      if (piece.uncommitted) piece.earlier = await filesFromBefore(runs, piece.folder, this.lookAt(piece.folder).files)
       if (pulls.repos.has(piece.slug)) piece.github = 'known'
     }))
     this.found = {
@@ -115,13 +116,6 @@ export class Session {
       at: now
     }
     return this.found
-  }
-
-  /** What somebody had already changed there before a task started isn't part of it. */
-  async fromBefore({ folder, isCheckedOut, uncommitted }) {
-    if (!isCheckedOut || !uncommitted) return []
-    const run = this.taskRuns.find((item) => isInside(folder, item.folder))
-    return run ? filesFromBefore(run, wayTo(folder, run.folder), folder, this.lookAt(folder).files) : []
   }
 
   lookAt = (folder) => [...this.seen.values()].flatMap(({ looks }) => looks).find(({ look }) => look.folder === folder)?.look ?? null
