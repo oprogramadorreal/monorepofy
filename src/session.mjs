@@ -99,12 +99,14 @@ export class Session {
     const { project, descriptions, taskRuns: runs, pulls } = this
     const seen = [...this.seen.values()]
     const spans = runs.flatMap((run) => spansOf(run, now))
+    const isAsking = !pulls.at && !pulls.problem && !pulls.missing.length
     const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), spans, now })))
     const pieces = read.flatMap((item) => item.pieces)
     await Promise.all(pieces.map(async (piece) => {
       Object.assign(piece, await distances(piece))
       if (piece.uncommitted) piece.earlier = await filesFromBefore(runs, piece.folder, this.lookAt(piece.folder).files)
       if (pulls.repos.has(piece.slug)) piece.github = 'known'
+      else if (isAsking && piece.github === 'unknown') piece.github = 'asking'
     }))
     this.found = {
       project,

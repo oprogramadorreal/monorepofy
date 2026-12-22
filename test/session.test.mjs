@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
+import { nextOf } from '../src/view.mjs'
 import { commit, git, gitHub, linesOf, manyRepos, newTask, openSession, pull, write } from './helpers.mjs'
 
 test('shows the work of every task, from the original folder and from any of them', async () => {
@@ -38,7 +39,11 @@ test('asks GitHub again sooner while something is moving there', async () => {
   git(join(folder, 'api'), 'switch', '-qc', 'login')
   const head = commit(join(folder, 'api'), { 'login.js': 'x\n' })
   const session = openSession(folder)
-  await session.look()
+  const nextNow = async () => nextOf((await session.look()).changes[0]).title
+  // The first answer takes a moment, and that's something else than no answer.
+  assert.equal(await nextNow(), 'Asking GitHub about api')
+  await session.askGitHub({ now: 1000 })
+  assert.equal(await nextNow(), 'No word from GitHub about api')
   const answer = (state) => (session.others.ask = gitHub({ 'example/api': [pull({ branch: 'login', head, checks: { state, failed: [] } })], 'example/web': [] }))
   const asks = async (...times) => {
     const asked = []

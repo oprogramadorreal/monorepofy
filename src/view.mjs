@@ -88,6 +88,7 @@ const LATER = {
   blocked: (parts) => say('neutral', `GitHub won't merge ${listed(parts.map(named))} yet`, 'Its page there says why.'),
   'not-here': (parts) => say('neutral', `Fetch ${listed(parts.map(({ repo }) => repo))}`, "The pull request has commits that aren't in this folder.", inSourceControl),
   unknown: (parts) => say('neutral', `GitHub is still looking at ${listed(parts.map(named))}`),
+  asking: (parts) => say('neutral', `Asking GitHub about ${listed(parts.map(({ repo }) => repo))}`),
   'no-answer': (parts) => say('neutral', `No word from GitHub about ${listed(parts.map(({ repo }) => repo))}`, "So nobody knows whether there's a pull request."),
   'not-on-github': (parts) => say('neutral', `${listed(parts.map(({ repo }) => repo))} ${are(parts, "isn't", "aren't")} on GitHub`, 'Look for its pull request where it is.'),
   'no-remote': (parts) => say('neutral', `${listed(parts.map(({ repo }) => repo))} ${are(parts, 'has', 'have')} no remote`, 'The work is only on this computer.')

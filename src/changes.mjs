@@ -232,7 +232,7 @@ export function obstacles(part) {
   if (part.uncommitted) found.push('uncommitted')
   // What a task did on main needs no pull request. It only has to get there on the remote too.
   if (!pull && part.task && part.github !== 'local') return part.commits.length && part.notPushed !== 0 ? [...found, 'only-here'] : found
-  if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull' }[part.github] ?? 'no-answer']
+  if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull', asking: 'asking' }[part.github] ?? 'no-answer']
   if (pull.state === 'closed') return [...found, 'closed']
   // What came after the merge needs a new one.
   if (pull.state === 'merged') return part.notInPull ? [...found, 'no-pull'] : found
