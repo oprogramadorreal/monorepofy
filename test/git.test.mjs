@@ -102,12 +102,27 @@ test('reads without leaving a trace, and starts nothing that a repository asks f
   git(folder, 'config', 'diff.other.command', leaveTrace)
   commit(folder, { 'app.js': 'committed\n' })
   write(folder, 'app.js', 'on disk\n')
+  git(folder, 'config', 'core.fsmonitor', leaveTrace)
   const before = everythingIn(folder)
   const { look, files } = await seen(folder, base)
   await looseFiles(look)
   await patchOf(folder, { from: base, to: null }, files['app.js'])
   assert.deepEqual(everythingIn(folder), before)
   assert.throws(() => readFileSync(trace))
+})
+
+test('reads the same, whatever somebody likes to see in their terminal', async () => {
+  const { folder, base } = newFeature()
+  const about = ['Test <test@example.com> 1700000000 +0000'].flatMap((who) => [`author ${who}`, `committer ${who}`])
+  // Git asks another program about a signature. This one only complains, and that's enough.
+  const signature = ['gpgsig -----BEGIN PGP SIGNATURE-----', ' ', ' x', ' -----END PGP SIGNATURE-----']
+  const signed = [`tree ${git(folder, 'rev-parse', 'HEAD^{tree}')}`, `parent ${base}`, ...about, ...signature, '', 'Título\n'].join('\n')
+  const id = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: folder, input: signed, encoding: 'utf8' }).trim()
+  git(folder, 'reset', '-q', '--hard', id)
+  for (const [name, value] of [['log.showSignature', 'true'], ['gpg.program', 'git'], ['i18n.logOutputEncoding', 'ISO-8859-1'], ['color.ui', 'always'], ['status.showUntrackedFiles', 'no'], ['diff.noprefix', 'true']]) git(folder, 'config', name, value)
+  write(folder, 'new.js', 'x\n')
+  const { work, files } = await seen(folder, base)
+  assert.deepEqual([work.commits.map((item) => [item.id, item.title]), Object.keys(files)], [[[id, 'Título']], ['new.js']])
 })
 
 test("doesn't run a program that somebody put in the repository", async () => {

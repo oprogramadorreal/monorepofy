@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { readRepository, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
-/** What Git answers, or null when it can't. */
+/** What Git answers, or null when it can't. A repository can name a program that watches its files, and this never starts it. */
 async function git(cwd, args, input) {
-  const { error, stdout } = await run('git', args, { cwd, input })
+  const { error, stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, input })
   return error ? null : stdout
 }
 
@@ -203,7 +203,8 @@ const notIn = (base) => (base ? [`^${base}`] : [])
 
 async function commitsBetween(folder, base, head) {
   const format = '%H%x1f%an%x1f%ct%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1d)'
-  const text = await gitOnce(folder, ['log', '-z', `--max-count=${MOST_COMMITS}`, `--format=${format}`, head, ...notIn(base), '--'])
+  // Some people want to see signatures or another encoding in their terminal. Here, that would only get in the way.
+  const text = await gitOnce(folder, ['log', '-z', '--no-show-signature', '--encoding=UTF-8', `--max-count=${MOST_COMMITS}`, `--format=${format}`, head, ...notIn(base), '--'])
   return (text ?? '').split('\0').filter(Boolean).map((line) => {
     const [id, author, date, title, others] = line.split('\x1f')
     return { id, title, author, date: Number(date) * 1000, agents: agentsIn(others) }
