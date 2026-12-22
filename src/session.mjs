@@ -20,8 +20,7 @@ const PULLS_ARE_FRESH_WHILE_MOVING_MS = 20_000
 
 export class Session {
   /**
-   * @param {string} opened The folder that's open: the original one, or a task folder. It can become
-   *   another one of the same project at any time.
+   * @param {string} opened The folder that's open: the original one, or a task folder.
    * @param {object} [others] What it asks, so that a test can answer instead.
    */
   constructor(opened, { ask = askPulls, projects = multiRepoProjects, runs = runsIn } = {}) {
@@ -47,19 +46,22 @@ export class Session {
 
   /**
    * Looks at the whole project.
-   * @param {{ isWatched?: boolean, now?: number }} [how] With `isWatched`, somebody calls `touch` for every
-   *   file that changes, so the other repositories don't have to be read again.
+   * @param {{ from?: string, isWatched?: boolean, now?: number }} [how] `from` is the folder that somebody
+   *   has open now, which can be another one of the same project every time. With `isWatched`, somebody calls
+   *   `touch` for every file that changes, so the other repositories don't have to be read again.
+   * @returns {Promise<object>} What's there, seen from that folder.
    */
   look(how = {}) {
     return this.inTurn(() => this.lookNow(how))
   }
 
-  async lookNow({ isWatched = false, now = Date.now() }) {
+  async lookNow({ from = this.opened, isWatched = false, now = Date.now() }) {
     if (now - this.known.at > PROJECTS_ARE_FRESH_MS) {
       const projects = await this.others.projects()
       this.known = { at: now, projects: projects ?? this.known.projects }
     }
-    const project = await projectAt(await realpath(this.opened), this.known.projects)
+    const project = await projectAt(await realpath(from), this.known.projects)
+    this.opened = from
     const isEverything = !isWatched || this.isAllTouched
     const touched = new Set([...this.touched].map((path) => this.ownerOf(path)))
     // What changes from here on is for the next look.

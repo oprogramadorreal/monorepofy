@@ -33,6 +33,8 @@ let stop = () => {}
 export const workerWith = (cli, others = {}) => (orca) => {
   /** One for each project that somebody looked at, the newest first. */
   const sessions = []
+  /** What each of them looked like when somebody last heard about it, by the folder it was seen from. */
+  const marks = new WeakMap()
 
   stop()
   const watcher = watchFolders((paths) => {
@@ -55,8 +57,8 @@ export const workerWith = (cli, others = {}) => (orca) => {
     if (isNew?.length) setTimeout(() => void refresh(session), 1000).unref()
   }
 
-  /** The session for a folder, up to date. */
-  async function sessionFor(folder, { isRefresh = false } = {}) {
+  /** Looks at the project of a folder. Somebody else can look at the same one from another folder. */
+  async function lookFrom(folder, { isRefresh = false } = {}) {
     let session = sessions.find((item) => isSame(item.opened, folder) || item.hasPlace(folder))
     if (!session) {
       session = new Session(folder, { projects: cli.multiRepoProjects, ...others })
@@ -65,18 +67,16 @@ export const workerWith = (cli, others = {}) => (orca) => {
       // Before the first look, so nothing gets lost in between.
       follow(session, await session.findPlaces())
     }
-    session.opened = folder
     if (isRefresh) session.touchAll()
-    await session.look({ isWatched: canWatch })
-    tell(session)
+    const found = await session.look({ from: folder, isWatched: canWatch })
+    tell(session, found)
     follow(session)
-    return session
+    return { session, found }
   }
 
   async function refresh(session) {
     try {
-      await session.look({ isWatched: canWatch })
-      tell(session)
+      tell(session, await session.look({ isWatched: canWatch }))
       follow(session)
     } catch (error) {
       orca.log(`Couldn't look at ${session.opened}: ${error.message}`)
@@ -85,18 +85,20 @@ export const workerWith = (cli, others = {}) => (orca) => {
   }
 
   async function askGitHub(session, isUrgent = false) {
-    if (await session.askGitHub({ isUrgent })) tell(session)
+    if (await session.askGitHub({ isUrgent })) tell(session, session.found)
   }
 
   /**
    * Tells the panel and the page when there's something new to see. Whoever asked and found it knows
-   * already, but the other one doesn't.
+   * already, but the other one doesn't. The same work looks different from another folder, and that's no news:
+   * the two would never stop telling each other.
    */
-  function tell(session) {
-    const mark = markOf(session.found)
-    const isNews = session.told !== undefined && session.told !== mark
-    session.told = mark
-    if (isNews) tellEverybody()
+  function tell(session, found) {
+    const told = marks.get(session) ?? new Map()
+    const before = told.get(found.project.here)
+    const mark = markOf(found)
+    marks.set(session, told.set(found.project.here, mark))
+    if (before !== undefined && before !== mark) tellEverybody()
   }
 
   const tellEverybody = () => orca.panels.post('changed', null)
@@ -128,10 +130,10 @@ export const workerWith = (cli, others = {}) => (orca) => {
     if (!front) return { workspace: null, view: null, againInMs: LOOK_AGAIN_MS }
     const workspace = { id: front.id, name: front.name, isOnThisComputer: isLocal(front) }
     if (!workspace.isOnThisComputer) return { workspace, view: null, againInMs: LOOK_AGAIN_MS }
-    const session = await sessionFor(front.path, { isRefresh })
+    const { session, found } = await lookFrom(front.path, { isRefresh })
     // GitHub takes a second or two. What's here is worth seeing before that.
     void askGitHub(session, isRefresh)
-    return { workspace, view: viewOf(session.found, { open, names: namesOf(all), seen: stateOf }), againInMs: LOOK_AGAIN_MS }
+    return { workspace, view: viewOf(found, { open, names: namesOf(all), seen: stateOf }), againInMs: LOOK_AGAIN_MS }
   })
 
   orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
@@ -170,9 +172,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const { all } = await workspaces()
     const workspace = all.find(({ path }) => isSame(path, tab.workspace))
     if (!workspace) throw new Problem('The workspace of this review is no longer open in Orca.')
-    const known = sessions.find((item) => item.found && item.hasPlace(workspace.path))
-    const session = known && !isNew ? known : await sessionFor(workspace.path)
-    const change = findChange(session.found, tab)
+    const known = !isNew && sessions.find((item) => item.found && item.hasPlace(workspace.path))
+    const { session, found } = known ? { session: known, found: known.found } : await lookFrom(workspace.path)
+    const change = findChange(found, tab)
     if (!change) throw new Problem("There's nothing left to review here. Somebody deleted or committed this work, or it's in another change now.")
     return { change, session, tab, names: namesOf(all) }
   }
@@ -223,4 +225,4 @@ export const deactivate = () => stop()
 const isLocal = ({ hostId, path }) => (hostId ?? 'local') === 'local' && !/^[\\/]{2}wsl/i.test(path)
 
 /** Changes when there's something new to see. The time of the look itself isn't. */
-const markOf = (found) => found && JSON.stringify({ ...found, at: 0, github: { ...found.github, at: 0 }, visibility: [...found.visibility] })
+const markOf = (found) => JSON.stringify({ ...found, at: 0, github: { ...found.github, at: 0 }, visibility: [...found.visibility] })

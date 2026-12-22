@@ -110,6 +110,26 @@ test('the page hears about what the panel found first', async () => {
   assert.ok(worker.posts.filter(isChanged).length > before)
 })
 
+test('the panel in one workspace and a review in another leave each other alone', async () => {
+  const { folder, root } = newWork()
+  await open([root, folder])
+  const [inTask, inFolder] = ['identity:0', 'identity:1'].map((workspaceId) => () => worker.request('look', { workspaceId }))
+  const { view } = await inTask()
+  await worker.request('openReview', { workspaceId: 'identity:0', id: view!.changes[0].id, parts: [] })
+  const text = read(root, 'api/.orca/monorepofy/Review.monorepofy')
+  const inReview = () => worker.request('review.load', { text, view: 'all' })
+  await inFolder()
+  // The answer from GitHub is news for both.
+  await sleep(1500)
+  await Promise.all([inReview(), inFolder()])
+  const before = worker.posts.filter(isChanged).length
+  for (let i = 0; i < 3; i++) {
+    const [, fromFolder, fromTask] = await Promise.all([inReview(), inFolder(), inTask()])
+    assert.deepEqual([fromFolder, fromTask].map(({ view }) => [view?.project.isTask, view?.changes[0].isHere]), [[false, false], [true, true]])
+  }
+  assert.equal(worker.posts.filter(isChanged).length, before)
+})
+
 test('goes to the workspace of a change before it opens Source Control', async () => {
   const { folder, root } = newWork()
   const { cli, host } = await open([folder, root])

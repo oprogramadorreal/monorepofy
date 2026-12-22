@@ -24,7 +24,7 @@ const view = (more: Partial<View> = {}): View => ({
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
-type World = { view?: Partial<View>; details?: Record<string, Detail>; trouble?: string; refuse?: string }
+type World = { view?: Partial<View>; details?: Record<string, Detail>; trouble?: string; refuse?: string; onLook?: () => Promise<void> }
 
 /** `world` is what the worker answers. Tests change it. */
 async function open(world: World = {}) {
@@ -34,7 +34,8 @@ async function open(world: World = {}) {
   }
   const host = mockHost({
     requests: {
-      look: ({ workspaceId, open: wanted }) => {
+      look: async ({ workspaceId, open: wanted }) => {
+        await world.onLook?.()
         if (world.trouble) throw new Error(world.trouble)
         const other = view({ project: { name: 'Other', repos: 2, isTask: false, isMultiRepo: false }, changes: [] })
         if (workspaceId === elsewhere.id) return { workspace: elsewhere, view: other, againInMs: 30_000 }
@@ -125,6 +126,41 @@ test('says what is wrong, and keeps what it knows', async () => {
   world.refuse = ''
   await press('Review all changes')
   assert.ok(!sees('This workspace is no longer open in Orca.'))
+})
+
+test('shows every answer, also while something keeps changing', async () => {
+  const world: World = {}
+  await open(world)
+  let looks = 0
+  const shown: boolean[] = []
+  world.onLook = async () => {
+    // By the time it asks again, what it heard before has to be there.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    if (looks) shown.push(sees(`Change ${looks}`))
+    world.view = { changes: [card(`${++looks}`)] }
+    if (looks < 4) void panel.post('changed', null)
+  }
+  await panel.post('changed', null)
+  assert.deepEqual(shown, [true, true, true])
+  isClean()
+})
+
+test('an answer about the last workspace comes too late', async () => {
+  const world: World = {}
+  await open(world)
+  world.view = { changes: [card('old')] }
+  const seen: boolean[] = []
+  let hasMoved = false
+  world.onLook = async () => {
+    if (hasMoved) return void seen.push(sees('Change old'))
+    hasMoved = true
+    void goTo(elsewhere)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  await panel.post('changed', null)
+  assert.deepEqual(seen, [false])
+  assert.ok(sees('Other') && !sees('Change old'))
+  isClean()
 })
 
 test('another workspace never shows the changes of the last one', async () => {

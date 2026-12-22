@@ -23,11 +23,16 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count.toLoca
 
 /** The workspace in front. Orca doesn't tell a panel the ID of a plain folder, because there's a path in it. */
 let front: string | undefined
+/** How often somebody went to another workspace. */
+let moves = 0
 let looking: Promise<void> | undefined
 let lookAgain = false
 let isUrgent = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let isVisible = () => true
+
+/** What the panel is showing. An answer that comes after this changed is about something else. */
+const subject = () => JSON.stringify([moves, read(open)?.id])
 
 /** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
 function look() {
@@ -40,12 +45,16 @@ async function lookUntilDone() {
   while (lookAgain) {
     lookAgain = false
     const wanted = read(open)
+    const asked = subject()
     const isRefresh = isUrgent
     isUrgent = false
     try {
       // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
       const seen = await plugin.request('look', { ...(front && { workspaceId: front }), ...(wanted && { open: wanted }), ...(isRefresh && { isRefresh }) }, { timeoutMs: 110_000 })
-      if (lookAgain) continue
+      if (asked !== subject()) {
+        lookAgain = true
+        continue
+      }
       againInMs = seen.againInMs
       set(workspace, seen.workspace)
       set(view, seen.view)
@@ -79,6 +88,7 @@ export function setup({ subscriptions, visible }: PanelContext) {
       const isSame = here === place && (!context || front || terminals.some((id) => before.includes(id)))
       if (!isSame) {
         place = here
+        moves++
         set(unfolded, [])
         // Until the answer is here, an old one is better than nothing. But not in a place without any.
         if (!context) {
