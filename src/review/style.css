@@ -177,7 +177,8 @@ summary:hover { color: var(--orca-foreground); }
 .is-waiting .file-note { opacity: 0; animation: appear 0.2s 0.4s forwards; }
 @keyframes appear { to { opacity: 1; } }
 
-.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12px/var(--line) var(--orca-font-mono); tab-size: 4; }
+/* Some fonts draw => as one sign. Here every character has to be the one in the file. */
+.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12px/var(--line) var(--orca-font-mono); font-variant-ligatures: none; tab-size: 4; }
 .diff td { padding: 0; vertical-align: top; }
 .diff .numbers { width: 48px; }
 .diff .half { width: calc(50% - 48px); }

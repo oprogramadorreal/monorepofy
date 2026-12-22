@@ -147,6 +147,9 @@ function Changed({ size }: { size: Size }) {
   )
 }
 
+/** As small as the words around it. On its own, Orca draws a time larger. */
+const Ago = ({ at }: { at: number }) => <Text size="xs" muted><RelativeTime at={at} muted /></Text>
+
 /** How far somebody got with reading it. */
 function readingOf({ files, viewed, changedAgain }: Size) {
   if (changedAgain) return `${plural(changedAgain, 'file')} changed since you viewed ${changedAgain === 1 ? 'it' : 'them'}`
@@ -167,7 +170,7 @@ function ChangeItem({ card }: { card: Card }) {
           {size.files > 0 && <Changed size={size} />}
           {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}
           {place && place.name !== title && !card.isHere && <Text size="xs" muted>in {place.name}</Text>}
-          {changedAt && <RelativeTime at={changedAt} muted />}
+          {changedAt && <Ago at={changedAt} />}
         </Row>
       </Stack>
     </ListItem>
@@ -237,7 +240,7 @@ function Overview({ found }: { found: View }) {
             <List label="Older branches">
               {older.map(({ repo, branch, at }) => (
                 <ListItem key={`${repo} ${branch}`} title={branch} description={repo}>
-                  <RelativeTime at={at} muted />
+                  <Ago at={at} />
                 </ListItem>
               ))}
             </List>
@@ -379,7 +382,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
           {(next.inSourceControl || next.links.length > 0) && (
             <Row gap="sm" wrap>
               {next.inSourceControl && <Button size="sm" variant="outline" onPress={() => openSourceControl(change)}>Open Source Control</Button>}
-              {next.links.map(({ label, url }) => <Link key={url} href={url}>{label}</Link>)}
+              {next.links.map(({ label, url }) => <Link key={url} href={url}>{`Open ${label} ↗`}</Link>)}
             </Row>
           )}
         </Stack>
@@ -391,17 +394,17 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
         </Row>
       )}
       {parts.length > 0 && (
-        <Row gap="sm" wrap>
-          <Button icon="file-text" onPress={() => review(change)}>Review all changes</Button>
-          {place && !isHere && <Button variant="outline" onPress={() => goTo(place.root)}>Open workspace</Button>}
-        </Row>
+        <Stack gap="xs">
+          <Row gap="sm" wrap>
+            <Button icon="file-text" onPress={() => review(change)}>Review all changes</Button>
+            {place && !isHere && <Button variant="outline" onPress={() => goTo(place.root)}>Open workspace</Button>}
+          </Row>
+          {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}
+        </Stack>
       )}
       {parts.length > 0 && (
         <Stack gap="sm">
-          <Row justify="between">
-            <Heading level={3}>{change.hasOrder ? 'Repositories, in merge order' : plural(parts.length, 'repository', 'repositories')}</Heading>
-            {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}
-          </Row>
+          <Heading level={3}>{change.hasOrder ? 'Repositories, in merge order' : plural(parts.length, 'repository', 'repositories')}</Heading>
           {parts.map((part, index) => (
             <Stack key={part.id} gap="sm">
               {index > 0 && <Separator />}

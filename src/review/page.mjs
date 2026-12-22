@@ -115,8 +115,9 @@ function show(next) {
   showTree()
   showReading()
   if (next.shown.at !== followed) {
+    // Somebody can press a file in the panel that this view leaves out.
+    if (!follow(next.shown) && view !== 'all') return setView('all')
     followed = next.shown.at
-    follow(next.shown)
   }
   track()
 }
@@ -162,6 +163,7 @@ function showParts(parts) {
     return section
   })
   for (const [key, file] of files) if (!keep.has(key)) file.drop(key)
+  for (const id of partElements.keys()) if (!parts.some((part) => part.id === id)) partElements.delete(id)
   fill(find('content'), sections.length ? sections : [el('p', { className: 'file-note' }, 'Nothing changed yet.')])
 }
 
@@ -330,7 +332,11 @@ class FileView {
     showReading()
     // Closing a long file must not lose the reader's place.
     if (isViewed && this.element.getBoundingClientRect().top < find('content').getBoundingClientRect().top) goTo(this.element)
-    await ask('review.mark', { ...this.asked, path: this.file.path, isViewed }).catch(() => void load())
+    await ask('review.mark', { ...this.asked, path: this.file.path, isViewed }).catch(() => {
+      // Then the page shows something that isn't true.
+      shownMark = ''
+      void load()
+    })
   }
 
   async openFile() {
@@ -370,16 +376,16 @@ async function inLine(work) {
 function drawDiff(hunks, language) {
   // Half of the page would be empty for a new file.
   const isWide = isSplit && hunks.some(({ lines }) => lines.some(({ kind }) => kind !== lines[0].kind))
-  const rows = hunks.flatMap((hunk, index) => rowsOf(hunk, { language, isWide, isFirst: index === 0 }))
-  const body = el('tbody', {})
   const columns = isWide ? ['numbers', 'half', 'numbers', 'half'] : ['numbers', 'numbers', '']
+  const rows = hunks.flatMap((hunk, index) => rowsOf(hunk, { language, isWide, isFirst: index === 0, colSpan: columns.length }))
+  const body = el('tbody', {})
   const table = el('table', { className: 'diff' }, el('colgroup', {}, columns.map((className) => el('col', { className }))), body)
   const more = (from) => {
     body.append(...rows.slice(from, from + MOST_LINES).map((row) => row()))
     const left = rows.length - from - MOST_LINES
     if (left <= 0) return
     const button = el('button', { type: 'button', className: 'quiet', on: { click: () => { holder.remove(); more(from + MOST_LINES) } } }, `Show ${plural(Math.min(left, MOST_LINES), 'more line')} of ${number(left)}`)
-    const holder = el('tr', { className: 'hunk' }, el('td', { colSpan: 4 }, button))
+    const holder = el('tr', { className: 'hunk' }, el('td', { colSpan: columns.length }, button))
     body.append(holder)
   }
   more(0)
@@ -389,7 +395,7 @@ function drawDiff(hunks, language) {
 const SIGNS = { '+': 'added', '-': 'removed', ' ': '' }
 
 /** The rows of one hunk, as functions: only the ones that somebody looks at get made. */
-function rowsOf({ title, oldStart, newStart, lines }, { language, isWide, isFirst }) {
+function rowsOf({ title, oldStart, newStart, lines }, { language, isWide, isFirst, colSpan }) {
   // A comment over several lines can start in a removed line, and that says nothing about the new ones.
   const inside = { old: null, new: null }
   const colored = new Map()
@@ -408,7 +414,7 @@ function rowsOf({ title, oldStart, newStart, lines }, { language, isWide, isFirs
   const no = (value, item) => el('td', { className: `no ${item ? SIGNS[item.kind] : ''}`, data: { 'data-no': value ?? '' } })
   const rows = []
   const isStart = isFirst && oldStart <= 1 && newStart <= 1
-  if (!isStart) rows.push(() => el('tr', { className: 'hunk' }, el('td', { colSpan: 4 }, title || `Line ${number(newStart)}`)))
+  if (!isStart) rows.push(() => el('tr', { className: 'hunk' }, el('td', { colSpan }, title || `Line ${number(newStart)}`)))
   if (!isWide) {
     rows.push(...lines.map((item) => () => el('tr', {}, no(item.old, item), no(item.new, item), code(item))))
     return rows
@@ -478,11 +484,13 @@ function choose(item) {
   if (isNarrow()) showFiles(false)
 }
 
-/** Goes to what somebody pressed in the panel. */
+/** Goes to what somebody pressed in the panel. Says whether it's here. */
 function follow({ part, path }) {
-  const isIt = ({ asked, file }) => asked.part === part && file.path === path
-  if (path) choose([...files.values()].find(isIt))
-  else if (part) goTo(partElements.get(part))
+  if (!part) return true
+  const file = path && [...files.values()].find((item) => item.asked.part === part && item.file.path === path)
+  if (path) choose(file)
+  else goTo(partElements.get(part))
+  return Boolean(path ? file : partElements.has(part))
 }
 
 /** The file at the top of the page now. */

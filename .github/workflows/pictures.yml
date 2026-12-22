@@ -1,0 +1,48 @@
+# Draws the pictures in the README. Somebody has to start it, see CONTRIBUTING.md.
+name: Pictures
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    env:
+      DISPLAY: ':90'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install the newest Orca, and fonts like the ones it uses
+        run: |
+          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --output /tmp/orca.deb
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet /tmp/orca.deb fonts-inter fonts-jetbrains-mono
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Orca only draws a panel with made-up data while nobody sees its window, and it needs a project.
+      - name: Start Orca with a hidden window
+        run: |
+          Xvfb "$DISPLAY" -screen 0 1600x1200x24 > /dev/null 2>&1 &
+          git init --quiet /tmp/shop
+          orca-ide open
+          orca-ide repo add --path /tmp/shop
+          # Right after it starts, it draws its own window instead, so the first picture is for nobody.
+          sleep 20
+          orca-ide plugin shot . --scenario empty --out /tmp/first.png
+        env:
+          ORCA_BACKGROUND_LAUNCH: '1'
+      - run: |
+          mkdir pictures
+          for theme in light dark; do
+            orca-ide plugin shot . --scenario list --theme "$theme" --width 400 --out "pictures/list-$theme.png"
+            orca-ide plugin shot . --scenario 'ready to merge' --theme "$theme" --width 400 --out "pictures/change-$theme.png"
+          done
+          node demo/pictures.mjs pictures
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pictures
+          path: pictures

@@ -92,7 +92,7 @@ test('says where to do the next step, and goes there', async () => {
   assert.ok(!sees('Open workspace'), 'it is already open')
   await press('← All changes')
   await press('Change two')
-  assert.ok(sees('api #1') && !sees('Open Source Control'))
+  assert.ok(sees('Open api #1 ↗') && !sees('Open Source Control'))
   await press('Open workspace')
   assert.deepEqual(asked('openWorkspace'), [{ root: '/tasks/stores' }])
   isClean()

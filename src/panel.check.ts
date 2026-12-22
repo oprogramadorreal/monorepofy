@@ -14,23 +14,23 @@ const pull = (number: number, repo: string, label = 'Open', tone: Next['tone'] =
 const note = (tone: Note['tone'], text: string): Note => ({ tone, text })
 
 const card = (more: Partial<Card>): Card => ({
-  id: 'one', title: 'Call sellers stores everywhere', branch: 'rename-sellers', authors: ['Claude'], repos: ['shared', 'api', 'web'], hasOrder: true, size: size(18, 412, 98),
-  pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #12 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/rename-sellers', name: 'rename-sellers' }, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
+  id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], hasOrder: true, size: size(18, 412, 98),
+  pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
 })
 const part = (repo: string, more: Partial<Part>): Part => ({
-  id: `${repo}\nrename-sellers\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'rename-sellers', where: '', size: size(4, 30, 2), commits: 2, pull: null, notes: [],
-  files: [file('src/models/store.ts', 24, 0, { status: 'A' }), file('src/models/store.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('README.md', 0, 1)], moreFiles: 0, ...more
+  id: `${repo}\norder-again\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'order-again', where: '', size: size(4, 30, 2), commits: 2, pull: null, notes: [],
+  files: [file('src/order.ts', 24, 0, { status: 'A' }), file('src/order.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('package.json', 1, 1)], moreFiles: 0, ...more
 })
 
 const ready: Detail = {
-  ...card({ size: size(18, 412, 98, { viewed: 6 }), approval: { tone: 'success', title: 'Approved by Codex', text: 'Exactly as it is now.' }, next: next('success', 'Merge shared #12 first', 'api and web wait for it.', { links: [{ label: 'shared #12', url: 'https://github.com/example/shared/pull/12' }] }) }),
-  why: 'People who buy from us say “store”, and so does the rest of the company.',
+  ...card({ size: size(18, 412, 98, { viewed: 6 }), approval: { tone: 'success', title: 'Approved by Codex', text: 'Exactly as it is now.' }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.', { links: [{ label: 'shared #41', url: 'https://github.com/example/shared/pull/41' }] }) }),
+  why: 'Half of our customers buy the same things every month, and today they have to find each one again.',
   reason: 'Claude described them as one change.',
   untouched: ['docs'],
   parts: [
-    part('shared', { step: 1, purpose: 'Adds the StoreId type, and keeps SellerId as another name for it', pull: pull(12, 'shared'), notes: [note('success', 'Checks passed'), note('success', 'Approved on GitHub')] }),
-    part('api', { step: 2, purpose: 'Answers on /stores, and still on /sellers', size: size(9, 280, 71), pull: pull(45, 'api'), notes: [note('success', 'Checks passed'), note('warning', 'Needs a review'), note('neutral', 'Waits for shared')] }),
-    part('web', { step: 3, purpose: 'Says “store” on every page', size: size(5, 102, 25), pull: pull(9, 'web', 'Draft'), notes: [note('accent', 'Checks running'), note('neutral', 'Waits for api')] })
+    part('shared', { step: 1, purpose: 'Says what it takes to order again', pull: pull(41, 'shared'), notes: [note('success', 'Checks passed'), note('success', 'Approved on GitHub')] }),
+    part('api', { step: 2, purpose: 'Puts an old order in the cart', size: size(9, 280, 71), pull: pull(187, 'api'), notes: [note('success', 'Checks passed'), note('warning', 'Needs a review'), note('neutral', 'Waits for shared')] }),
+    part('web', { step: 3, purpose: 'Shows the button next to each past order', size: size(5, 102, 25), pull: pull(266, 'web', 'Draft'), notes: [note('accent', 'Checks running'), note('neutral', 'Waits for api')] })
   ]
 }
 const early: Detail = {
