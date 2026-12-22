@@ -83,7 +83,7 @@ export async function lookAt(folder, chosen = {}) {
     git(folder, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
     readRepository(folder, chosen)
   ])
-  if (status === null) return null
+  if (status === null) return known?.isBare ? { ...known, files: [] } : null
   const now = readStatus(status)
   const repository = known ?? (await askRepository(folder, now, chosen))
   return repository && { ...repository, files: now.files.map((file) => ({ ...file, editedAt: lookAtFile(join(folder, file.path))?.mtimeMs ?? null })) }
@@ -112,7 +112,7 @@ async function askRepository(folder, { branch, head }, chosen) {
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
   const usual = ['main', 'master', 'trunk', 'develop'].find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
-  return { folder, isLinked: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, tipOf, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  return { folder, isLinked: false, isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, tipOf, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
 
 // ---- What a branch is compared with ------------------------------------------------------------

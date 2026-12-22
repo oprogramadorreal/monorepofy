@@ -327,7 +327,8 @@ export function viewOf(found, { open: wanted = null, names = new Map(), seen, no
   const context = { names, seen, now }
   // This workspace first, then what somebody touched last.
   const sorted = [...changes].sort((a, b) => Number(b.isHere) - Number(a.isHere) || (b.changedAt ?? 0) - (a.changedAt ?? 0))
-  const isBusy = new Set([...changes.flatMap(({ parts }) => parts), ...notOnABranch].map(({ repo }) => repo))
+  // Nobody knows whether something changed where there was a problem.
+  const isBusy = new Set([...changes.flatMap(({ parts }) => parts), ...notOnABranch, ...found.problems].map(({ repo }) => repo))
   const open = wanted && findChange(found, wanted)
   return {
     project: { name: project.name, repos: project.repos.length, isTask: project.isTask, isMultiRepo: project.isMultiRepo },
@@ -338,7 +339,7 @@ export function viewOf(found, { open: wanted = null, names = new Map(), seen, no
     quiet: project.repos.map(({ name }) => name).filter((name) => !isBusy.has(name)),
     older: older.map(({ repo, branch, date }) => ({ repo, branch, at: date })).sort((a, b) => b.at - a.at).slice(0, LONGEST_LIST),
     leftOut: project.leftOut,
-    problems: [...new Set(found.problems)],
+    problems: [...new Set(found.problems.map(({ text }) => text))],
     github: { at: github.at, problem: github.problem, missing: github.missing, isUsed: github.isUsed },
     detail: open ? detailOf(open, context) : null,
     at: found.at

@@ -21,7 +21,7 @@ test("tells an agent about its own work first, and about everybody else's in a l
     piece('api', 'login', { place: original, uncommitted: 1, files: [{ path: 'app.js', status: 'M', added: 1, removed: 1, isLoose: true }] }), piece('web', 'faster', { place: null }), piece('docs', 'main', { place: original, uncommitted: 2, commits: [] }),
     piece('web', 'done', { isAway: true, isEmpty: true, notInPull: 0, pull: pull({ state: 'merged', title: 'New footer' }) })
   ]
-  const text = report(foundWith(pieces, { runs: [run({ status: 'running', rounds: [], title: 'Fix the login on phones' })], problems: ["Git can't read shared."], github: { problem: "GitHub didn't answer in time." } }))
+  const text = report(foundWith(pieces, { runs: [run({ status: 'running', rounds: [], title: 'Fix the login on phones' })], problems: [{ repo: 'shared', text: "Git can't read shared." }], github: { problem: "GitHub didn't answer in time." } }))
   assert.equal(text, `# shop
 4 repositories. This is the original folder.
 
@@ -44,9 +44,6 @@ Next: Commit what's left in api. 1 file isn't in a commit yet.
 
 ## Finished
 - New footer (web)
-
-## Without changes
-shared
 
 ## Problems
 - Git can't read shared.

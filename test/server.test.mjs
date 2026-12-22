@@ -51,6 +51,13 @@ test('in the original folder, work has to be on a branch before anybody can desc
   assert.match(await call('changes'), /## Not on a branch yet\n- web: 1 file on main: loose\.js/)
 })
 
+test('knows which worktree has the work, when it is next to its repository', async () => {
+  const folder = manyRepos('api', 'web')
+  git(join(folder, 'api'), 'worktree', 'add', '-qb', 'stores', join(folder, 'api-stores'), 'main')
+  write(join(folder, 'api-stores'), 'stores.js', 'x\n')
+  assert.match(await startServer(folder).call('describe_change', { title: 'Call sellers stores', repositories: [{ name: 'api', what: 'Has them' }] }), /- api, on stores: Has them\n/)
+})
+
 test('starts the way Orca starts it, in the folder where the agent works', async (t) => {
   await installServer()
   const { child, send } = startAgent(manyRepos('api', 'web'))

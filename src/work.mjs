@@ -74,13 +74,13 @@ export async function piecesOf({ repo, looks }, { pulls = [], wanted = new Set()
   if (!looks.length) return { pieces: [], older: [] }
   const slug = slugsOf({ looks })[0] ?? null
   const older = []
-  const open = looks.map(async ({ look, place }) => {
+  const open = looks.filter(({ look }) => !look.isBare).map(async ({ look, place }) => {
     const branch = look.branches.find(({ name }) => name === look.branch) ?? { name: look.branch, head: look.head, date: null, upstream: null }
     const all = await piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls })
     return takeApart(all, look, spans.filter((span) => isSame(span.folder, look.folder)))
   })
   const { look } = looks[0]
-  const closed = look.branches.filter(({ name }) => name !== look.branch && name !== look.mainBranch).map(async (branch) => {
+  const closed = look.branches.filter(({ name }) => (look.isBare || name !== look.branch) && name !== look.mainBranch).map(async (branch) => {
     const isFresh = !branch.date || now - branch.date < STILL_FRESH_MS
     if (!isFresh && !wanted.has(branch.name) && !pulls.some((pull) => pull.branch === branch.name && isOpen(pull))) {
       older.push({ repo: repo.name, branch: branch.name, date: branch.date })

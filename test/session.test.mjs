@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { nextOf } from '../src/view.mjs'
-import { commit, git, gitHub, linesOf, manyRepos, newTask, openSession, pull, write } from './helpers.mjs'
+import { nextOf, viewOf } from '../src/view.mjs'
+import { commit, git, gitHub, linesOf, manyRepos, newFolder, newRepo, newTask, openSession, pull, write } from './helpers.mjs'
 
 test('shows the work of every task, from the original folder and from any of them', async () => {
   const folder = manyRepos('api', 'web')
@@ -32,6 +33,30 @@ test('in a folder that Orca knows nothing about, the same branch name holds a ch
   assert.deepEqual(linesOf(found), [['api login name login.js in original', 'web login name login.js in original']])
   assert.deepEqual(found.notOnABranch.map(({ repo, branch }) => [repo, branch]), [['docs', 'main']])
   assert.equal(found.changes[0].isGuess, true)
+})
+
+test("a repository that Git can't read isn't one without changes", async () => {
+  const folder = manyRepos('api', 'web')
+  rmSync(join(folder, 'web/.git/HEAD'))
+  const { quiet, problems } = viewOf(await openSession(folder).look())
+  assert.deepEqual([quiet, problems], [['api'], ["Git can't read web. Run git status in it to see why."]])
+})
+
+test('a repository can have all of its files in worktrees', async () => {
+  const folder = manyRepos('web')
+  const api = join(folder, 'api')
+  git(folder, 'clone', '-q', '--bare', newRepo(join(newFolder(), 'api')), join(api, '.bare'))
+  write(api, '.git', 'gitdir: ./.bare\n')
+  git(api, 'config', 'user.name', 'Test')
+  git(api, 'config', 'user.email', 'test@example.com')
+  for (const name of ['login', 'export']) git(api, 'worktree', 'add', '-qb', name, join(api, name), 'main')
+  commit(join(api, 'login'), { 'login.js': 'x\n' })
+  write(join(api, 'export'), 'export.js', 'x\n')
+  const session = openSession(folder)
+  const found = await session.look()
+  assert.deepEqual([linesOf(found).sort(), viewOf(found).problems], [[['api export name export.js in worktree'], ['api login name login.js in worktree']], []])
+  git(api, 'worktree', 'remove', join(api, 'login'))
+  assert.deepEqual(linesOf(await session.look()).sort(), [['api export name export.js in worktree'], ['api login name login.js']])
 })
 
 test('asks GitHub again sooner while something is moving there', async () => {

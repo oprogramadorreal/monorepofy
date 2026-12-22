@@ -185,12 +185,16 @@ async function lookAgain(session, { withGitHub = true } = {}) {
   return session.found
 }
 
-/** What's checked out where the agent works, by the name of the repository. */
+/**
+ * What's checked out where the agent works, by the name of the repository. People also put worktrees next to
+ * the repository, and then the work is in the one that's on a branch of its own.
+ */
 function checkoutsIn(session, here) {
   const checkouts = new Map()
   for (const { repo, looks } of session.seen.values()) {
-    const look = looks.map((item) => item.look).find(({ folder }) => isInside(folder, here))
-    if (look) checkouts.set(repo.name, { branch: look.branch, isLoose: look.branch === look.mainBranch || LONG_LIVED.includes(look.branch) })
+    const all = looks.map(({ look }) => look).filter(({ folder, isBare }) => !isBare && isInside(folder, here))
+      .map(({ branch, mainBranch }) => ({ branch, isLoose: !branch || branch === mainBranch || LONG_LIVED.includes(branch) }))
+    if (all.length) checkouts.set(repo.name, all.find(({ isLoose }) => !isLoose) ?? all[0])
   }
   return checkouts
 }

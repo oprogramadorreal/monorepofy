@@ -20,7 +20,7 @@ export function report({ project, changes, notOnABranch, looseRuns, github, prob
   const here = open.filter((change) => isIn(change, project))
   const others = open.filter((change) => !here.includes(change)).sort((a, b) => (b.changedAt ?? 0) - (a.changedAt ?? 0))
   const finished = changes.filter(({ isFinished }) => isFinished)
-  const busy = new Set([...open.flatMap(({ parts }) => parts), ...notOnABranch].map(({ repo }) => repo))
+  const busy = new Set([...open.flatMap(({ parts }) => parts), ...notOnABranch, ...problems].map(({ repo }) => repo))
   const said = new Set(here.flatMap(({ untouched }) => untouched))
   const quiet = project.repos.map(({ name }) => name).filter((name) => !busy.has(name) && !said.has(name))
   return [
@@ -31,7 +31,7 @@ export function report({ project, changes, notOnABranch, looseRuns, github, prob
     block('Just started', looseRuns.map(({ title, lead }) => `- ${title}${lead ? `, by ${lead}` : ''}`)),
     block('Finished', finished.slice(0, MOST_CHANGES).map((change) => `- ${cardOf(change).title} (${listed(change.parts.map(({ repo }) => repo))})`)),
     block('Without changes', quiet.length ? [quiet.join(', ')] : []),
-    block('Problems', [...new Set([...problems, github.problem && `${github.problem} What's here about pull requests can be old or missing.`].filter(Boolean))].map((problem) => `- ${problem}`))
+    block('Problems', [...new Set([...problems.map(({ text }) => text), github.problem && `${github.problem} What's here about pull requests can be old or missing.`].filter(Boolean))].map((problem) => `- ${problem}`))
   ].filter(Boolean).join('\n').trimEnd()
 }
 

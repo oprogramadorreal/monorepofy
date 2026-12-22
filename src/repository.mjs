@@ -50,7 +50,9 @@ export async function readRepository(folder, chosen = {}) {
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
     upstream: upstreamOf(config, name)
   })))
-  const look = { folder, isLinked, busy, branch, head, branches, worktrees, remotes, remote, tipOf }
+  // Then there are no files in it, only in its worktrees.
+  const isBare = !isLinked && config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
+  const look = { folder, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, tipOf }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isLinked ? await branchNames(shared, packed) : names)) }
 }
 

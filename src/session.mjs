@@ -114,7 +114,7 @@ export class Session {
       project,
       ...groupWork({ pieces, descriptions, runs, project, now }),
       older: read.flatMap((item) => item.older),
-      problems: [...seen, ...pieces].map(({ problem }) => problem).filter(Boolean),
+      problems: [...seen.map(({ repo, problem }) => ({ repo: repo.name, text: problem })), ...pieces.map(({ repo, problem }) => ({ repo, text: problem }))].filter(({ text }) => text),
       github: { at: pulls.at, missing: pulls.missing, problem: pulls.problem, isUsed: seen.some((item) => slugsOf(item).length) },
       visibility: new Map([...pulls.repos].map(([slug, { visibility }]) => [slug, visibility])),
       at: now
