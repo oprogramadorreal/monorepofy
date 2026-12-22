@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { looseFiles, patchOf } from '../src/git.mjs'
+import { run } from '../src/run.mjs'
+import { APP, commit, git, newFeature, newFolder, seen, write } from './helpers.mjs'
+
+test('puts together what is committed, staged, changed and new', async () => {
+  const { folder, base } = newFeature()
+  commit(folder, { 'app.js': APP.replace('two', 'TWO') }, 'Shout two\n\nCo-Authored-By: Claude <noreply@anthropic.com>')
+  write(folder, 'staged.js', 'a\nb\n')
+  git(folder, 'add', 'staged.js')
+  write(folder, 'app.js', APP.replace('two', 'TWO').replace('nine', 'NINE'))
+  write(folder, 'new dir/new.js', 'x\ny\nz')
+  rmSync(join(folder, 'docs/guide.md'))
+  const { work, files, look } = await seen(folder, base)
+  assert.deepEqual(work.files.map(({ path, status, added, removed }) => [path, status, added, removed]), [
+    ['app.js', 'M', 2, 2],
+    ['docs/guide.md', 'D', 0, 1],
+    ['new dir/new.js', 'A', 3, 0],
+    ['staged.js', 'A', 2, 0]
+  ])
+  assert.deepEqual([files['app.js'].isCommitted, files['app.js'].isLoose], [true, true])
+  assert.deepEqual([files['new dir/new.js'].isCommitted, files['new dir/new.js'].isUntracked], [false, true])
+  assert.deepEqual(work.commits.map(({ title, agents }) => [title, agents]), [['Shout two', ['Claude']]])
+  const { staged, unstaged } = await looseFiles(look)
+  assert.deepEqual(staged.map(({ path }) => path), ['staged.js'])
+  assert.deepEqual(unstaged.map(({ path }) => path), ['app.js', 'docs/guide.md', 'new dir/new.js'])
+})
+
+test('a file that went back to how it was stays in sight while the index still changes it', async () => {
+  const { folder, base } = newFeature()
+  write(folder, 'app.js', 'staged\n')
+  git(folder, 'add', 'app.js')
+  write(folder, 'app.js', APP)
+  const { look, files } = await seen(folder, base)
+  assert.equal(git(folder, 'diff', base, '--', 'app.js'), '')
+  assert.equal(files['app.js'].isUndone, true)
+  const { staged, unstaged } = await looseFiles(look)
+  assert.deepEqual([staged.length, unstaged.length], [1, 1])
+})
+
+test('a file that went back to how it was stays in sight while a commit still changes it', async () => {
+  const { folder, base } = newFeature()
+  commit(folder, { 'app.js': 'committed\n' })
+  write(folder, 'app.js', APP)
+  const { files } = await seen(folder, base)
+  assert.deepEqual([files['app.js'].isUndone, files['app.js'].isCommitted, files['app.js'].isLoose], [true, true, true])
+})
+
+test('committing a file as it is changes nothing about it', async () => {
+  const { folder, base } = newFeature()
+  write(folder, 'app.js', 'mine\n')
+  write(folder, 'new.js', 'new\n')
+  const before = await seen(folder, base)
+  commit(folder)
+  const after = await seen(folder, base)
+  for (const path of ['app.js', 'new.js']) assert.equal(before.files[path].after, after.files[path].after)
+  write(folder, 'app.js', 'mine again\n')
+  assert.notEqual((await seen(folder, base)).files['app.js'].after, after.files['app.js'].after)
+})
+
+/** The size and time of everything in a folder. */
+const everythingIn = (folder) => readdirSync(folder, { recursive: true }).map((name) => {
+  const { size, mtimeMs } = statSync(join(folder, name))
+  return `${name} ${size} ${mtimeMs}`
+})
+
+test('reads without leaving a trace, and starts nothing that a repository asks for', async () => {
+  const { folder, base } = newFeature()
+  const trace = join(newFolder(), 'trace')
+  const leaveTrace = `node -e "require('fs').writeFileSync('${trace.replaceAll('\\', '/')}', 'x')"`
+  write(folder, '.gitattributes', '*.js diff=other\n')
+  git(folder, 'config', 'diff.external', leaveTrace)
+  git(folder, 'config', 'diff.other.textconv', leaveTrace)
+  git(folder, 'config', 'diff.other.command', leaveTrace)
+  commit(folder, { 'app.js': 'committed\n' })
+  write(folder, 'app.js', 'on disk\n')
+  const before = everythingIn(folder)
+  const { look, files } = await seen(folder, base)
+  await looseFiles(look)
+  await patchOf(folder, { from: base, to: null }, files['app.js'])
+  assert.deepEqual(everythingIn(folder), before)
+  assert.throws(() => readFileSync(trace))
+})
+
+test("doesn't run a program that somebody put in the repository", async () => {
+  const folder = newFolder('api')
+  write(folder, process.platform === 'win32' ? 'git.exe' : 'git', 'not a program')
+  const { error, stdout } = await run('git', ['--version'], { cwd: folder })
+  assert.equal(error, null)
+  assert.match(stdout, /^git version/)
+})
+
+test('says that a program is missing instead of failing', async () => {
+  const { error } = await run('a-program-that-is-not-there', [], { cwd: newFolder() })
+  assert.equal(error.code, 'ENOENT')
+})

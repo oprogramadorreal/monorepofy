@@ -1,0 +1,162 @@
+// What agents say about a change: what it's for, what each repository adds to it, and which one has to
+// go first. It's in ~/.monorepofy/changes and not in the project, because it has to outlive a task
+// folder: its pull requests are often still open when somebody deletes it.
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { homeFolder, readIfThere, replaceFile } from './home.mjs'
+import { isSame } from './paths.mjs'
+import { Problem } from './problem.mjs'
+
+const changesFolder = () => join(homeFolder(), 'changes')
+
+const LONGEST = { title: 120, why: 2000, what: 300 }
+const MOST_REPOSITORIES = 60
+
+/** Every description for a project, whoever wrote it. A file that nobody can read is as good as none. */
+export function descriptionsFor(folder) {
+  let names = []
+  try {
+    names = readdirSync(changesFolder())
+  } catch {
+    return []
+  }
+  return names
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => read(join(changesFolder(), name)))
+    .filter((item) => item && isSame(item.project, folder))
+}
+
+function read(file) {
+  try {
+    const { id, project, task, title, why, by, createdAt, updatedAt, repositories } = JSON.parse(readIfThere(file))
+    if (typeof id !== 'string' || typeof project !== 'string' || typeof title !== 'string' || !Array.isArray(repositories)) return null
+    return {
+      id,
+      project,
+      task: task ?? null,
+      title,
+      why: why ?? '',
+      by: by ?? null,
+      createdAt: Number(createdAt) || 0,
+      updatedAt: Number(updatedAt) || 0,
+      repositories: repositories
+        .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
+        .map(({ name, branch, what, after }) => ({ name, branch, what: what ?? '', after: Array.isArray(after) ? after.filter((other) => typeof other === 'string') : [] }))
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Adds to the description of a change, or starts one. What the agent leaves out stays as it was, so two
+ * of them can each describe their own part.
+ *
+ * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
+ * @param {{ folder: string, task: string | null, by: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
+ *   `checkouts` is what's checked out where the agent works, by the name of the repository.
+ */
+export async function describe(said, { folder, task, by, checkouts, now = Date.now() }) {
+  const parts = (said.repositories ?? []).map((part) => checkPart(part, checkouts, task))
+  const title = oneLine(said.title, 'title')
+  const why = long(said.why, 'why')
+  return withLock(async () => {
+    const known = descriptionsFor(folder)
+    const isMine = (item) => (task ? item.task === task : !item.task && item.repositories.some(({ name, branch }) => parts.some((part) => part.name === name && part.branch === branch)))
+    const old = known.sort((a, b) => b.updatedAt - a.updatedAt).find(isMine)
+    if (!old && !title) throw new Problem('Give the change a title: a few words that say what it does for the people who use it.')
+    if (!old && !parts.length) throw new Problem('Name the repositories that this change touches.')
+    const repositories = new Map((old?.repositories ?? []).map((part) => [part.name, part]))
+    for (const { name, branch, what, after } of parts) {
+      const before = repositories.get(name)
+      repositories.set(name, { name, branch, what: what ?? before?.what ?? '', after: after ?? before?.after ?? [] })
+    }
+    checkOrder([...repositories.values()])
+    const next = {
+      version: 1,
+      id: old?.id ?? newId(title),
+      project: folder,
+      task,
+      title: title ?? old.title,
+      why: why ?? old?.why ?? '',
+      by: by ?? old?.by ?? null,
+      createdAt: old?.createdAt ?? now,
+      updatedAt: now,
+      repositories: [...repositories.values()]
+    }
+    await replaceFile(join(changesFolder(), `${next.id}.json`), `${JSON.stringify(next, null, 2)}\n`)
+    return next
+  })
+}
+
+function checkPart({ name, what, after }, checkouts, task) {
+  const clean = String(name ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  const checkout = checkouts.get(clean)
+  if (!checkout) throw new Problem(`There's no repository "${clean}" here. There are: ${list([...checkouts.keys()])}`)
+  if (!checkout.branch || (checkout.isLoose && !task)) {
+    const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
+    throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again.`)
+  }
+  if (after !== undefined && !Array.isArray(after)) throw new Problem(`In ${clean}: "after" is a list of repository names.`)
+  return { name: clean, branch: checkout.branch, what: oneLine(what, 'what'), after: after?.map((other) => String(other).trim()) }
+}
+
+function checkOrder(repositories) {
+  if (repositories.length > MOST_REPOSITORIES) throw new Problem(`A change can have at most ${MOST_REPOSITORIES} repositories.`)
+  const byName = new Map(repositories.map((part) => [part.name, part]))
+  for (const { name, after } of repositories) {
+    const stranger = after.find((other) => !byName.has(other))
+    if (stranger) throw new Problem(`${name} waits for "${stranger}", which isn't part of this change. Describe it too, or leave it out of "after".`)
+  }
+  const follow = (name, above) => {
+    if (above.includes(name)) throw new Problem(`These wait for each other, so none of them can go first: ${[...above.slice(above.indexOf(name)), name].join(' → ')}`)
+    for (const other of byName.get(name).after) follow(other, [...above, name])
+  }
+  for (const { name } of repositories) follow(name, [])
+}
+
+/** Undefined when it wasn't said, which isn't the same as said to be empty. */
+function long(text, field) {
+  if (text === undefined || text === null) return undefined
+  if (typeof text !== 'string') throw new Problem(`"${field}" has to be text.`)
+  if (text.length > LONGEST[field]) throw new Problem(`"${field}" is too long: ${text.length} characters, and ${LONGEST[field]} fit.`)
+  return text.trim()
+}
+
+const oneLine = (text, field) => long(text, field)?.replace(/\s+/g, ' ')
+
+const list = (names) => (names.length > 40 ? `${names.slice(0, 40).join(', ')} and ${names.length - 40} more` : names.join(', '))
+
+/** A name that people recognise: the first words of the title and four random characters. */
+function newId(title) {
+  const words = title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[a-z0-9]+/g) ?? []
+  return `${words.join('-').slice(0, 40).replace(/-+$/, '') || 'change'}-${randomBytes(2).toString('hex')}`
+}
+
+/** After this long, whoever has the lock died with it. Writing takes a moment. */
+const LOCK_IS_DEAD_MS = 10_000
+
+/** Two agents can describe the same change at the same time. */
+async function withLock(work) {
+  const lock = join(changesFolder(), '.lock')
+  mkdirSync(changesFolder(), { recursive: true })
+  for (let triesLeft = 200; ; triesLeft--) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx' })
+      break
+    } catch (error) {
+      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error
+      const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())
+      if (age > LOCK_IS_DEAD_MS) rmSync(lock, { force: true })
+      else if (!triesLeft) throw new Problem('Another agent is describing a change right now. Try again in a moment.')
+      else await sleep(25)
+    }
+  }
+  try {
+    return await work()
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}

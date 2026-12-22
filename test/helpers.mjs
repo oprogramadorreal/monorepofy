@@ -1,0 +1,164 @@
+// Real Git repositories in a temporary folder, the way that people, agents and Orca leave them.
+import { execFileSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after } from 'node:test'
+import { lookAt, workOn } from '../src/git.mjs'
+import { Session } from '../src/session.mjs'
+
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'monorepofy-test-')))
+// The tests get a home folder of their own, and nobody answers unless a test says who.
+process.env.HOME = process.env.USERPROFILE = join(root, 'home')
+process.env.GH_PATH = join(root, 'no-gh')
+process.env.ORCA_CLI_COMMAND = join(root, 'no-orca')
+mkdirSync(process.env.HOME)
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+
+let folders = 0
+export function newFolder(name = 'folder') {
+  const folder = join(root, String(++folders), name)
+  mkdirSync(folder, { recursive: true })
+  return folder
+}
+
+export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trimEnd()
+
+export function write(folder, file, text) {
+  const path = join(folder, file)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+  return path
+}
+
+/** Commits everything that's there, and answers with the commit. */
+export function commit(folder, files = {}, message = 'Change something') {
+  for (const [file, text] of Object.entries(files)) write(folder, file, text)
+  git(folder, 'add', '-A')
+  git(folder, 'commit', '-qm', message)
+  return git(folder, 'rev-parse', 'HEAD')
+}
+
+const CONFIG = `[user]
+	name = Test
+	email = test@example.com
+[commit]
+	gpgsign = false
+[core]
+	autocrlf = false
+[gc]
+	auto = 0
+[maintenance]
+	auto = false
+`
+
+export const APP = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n'
+
+let template
+/** Built once and then copied, because Git is slow to start on Windows. */
+function templateRepo() {
+  if (template) return template
+  const folder = newFolder('template')
+  git(folder, 'init', '-qb', 'main')
+  const config = join(folder, '.git', 'config')
+  writeFileSync(config, `${readFileSync(config, 'utf8')}${CONFIG}`)
+  commit(folder, { 'app.js': APP, 'docs/guide.md': '# Guide\n' }, 'Start')
+  return (template = folder)
+}
+
+/** A repository with one commit on main. Its remote has the same one, at an address that nobody visits. */
+export function newRepo(folder, { url = `https://github.com/example/${folder.split(/[\\/]/).at(-1)}.git` } = {}) {
+  cpSync(templateRepo(), folder, { recursive: true })
+  if (!url) return folder
+  const config = join(folder, '.git', 'config')
+  writeFileSync(config, `${readFileSync(config, 'utf8')}[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`)
+  push(folder, 'main')
+  write(folder, '.git/refs/remotes/origin/HEAD', 'ref: refs/remotes/origin/main\n')
+  return folder
+}
+
+/** Leaves what a push leaves behind: this computer knows that the remote has the branch. */
+export function push(folder, branch, as = branch) {
+  git(folder, 'update-ref', `refs/remotes/origin/${as}`, `refs/heads/${branch}`)
+}
+
+/** A repository with a branch to work on, and the commit where it starts. */
+export function newFeature() {
+  const folder = newRepo(join(newFolder(), 'api'))
+  git(folder, 'switch', '-qc', 'feature')
+  return { folder, base: git(folder, 'rev-parse', 'main') }
+}
+
+/** What's different now, by path. */
+export async function seen(folder, base, more = {}) {
+  const look = await lookAt(folder)
+  const work = await workOn(look, { base, head: look.head, isCheckedOut: true, ...more })
+  return { look, work, files: Object.fromEntries(work.files.map((file) => [file.path, file])) }
+}
+
+/** A folder that isn't a repository, with these repositories in it. */
+export function manyRepos(...names) {
+  const folder = newFolder('shop')
+  for (const name of names) newRepo(join(folder, name))
+  return folder
+}
+
+/** What Orca does for a new workspace in a multi-repo project: a worktree of each one, on the same branch. */
+export function newTask(folder, branch, names, id = `task-${folders}`) {
+  const task = newFolder(branch.replaceAll('/', '-'))
+  for (const name of names) git(join(folder, name), 'worktree', 'add', '-qb', branch, join(task, name), 'main')
+  const members = names.map((name) => ({ memberId: name, displayName: name, kind: 'git', sourcePath: join(folder, name), checkoutPath: join(task, name), relativePath: name, branch }))
+  writeFileSync(join(task, '.orca-task-folder.json'), JSON.stringify({ id, projectId: 'shop', taskRootPath: task, branchName: branch, members, extraRoots: [] }))
+  return task
+}
+
+/** A pull request, as `askPulls` answers it. */
+export const pull = (more = {}) => ({
+  number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', body: '', state: 'open',
+  checks: { state: 'passed', failed: [], total: 1 }, review: 'none', hasConflicts: false, canMerge: 'yes',
+  into: 'main', baseHead: null, branch: 'feature', head: null, from: 'example/api', added: 1, removed: 0, files: 1,
+  endedAt: null, updatedAt: 1000, ...more
+})
+
+/** Answers for GitHub. `pulls` has a list for each repository, by its name there. */
+export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted) => ({
+  repos: new Map(wanted.filter(({ slug }) => pulls[slug]).map(({ slug }) => [slug, { name: slug, visibility: visibility[slug] ?? visibility, mainBranch: 'main', pulls: pulls[slug] }])),
+  missing: wanted.filter(({ slug }) => !pulls[slug]).map(({ slug }) => slug),
+  problem: null
+})
+
+/** A session that asks nobody: GitHub says this, and Orca has no multi-repo projects. */
+export const openSession = (folder, pulls = {}, more = {}) => new Session(folder, { ask: gitHub(pulls), projects: async () => [], ...more })
+
+/** Every change as one line for each of its parts. */
+export const linesOf = ({ changes }) => changes.map(({ parts }) => parts.map(({ repo, branch, how, files, place }) => `${repo} ${branch} ${how} ${files.map(({ path }) => path)}${place ? ` in ${place.kind}` : ''}`))
+
+/** Saves what Adversarial Collab would know about a task. */
+export function saveRun({ id = `run-${++folders}`, workspace, ...more }) {
+  const run = { version: 1, id, title: 'Fix the answer', createdAt: Date.now(), workspace, goal: 'pr', status: 'running', lead: { agent: 'claude' }, reviewers: [{ letter: 'A', name: 'Reviewer A', agent: 'codex' }], maxRounds: 3, rounds: [], ...more }
+  write(process.env.HOME, `.adversarial-collab/runs/${id}/run.json`, JSON.stringify(run))
+  return run
+}
+
+export const isThere = existsSync
+
+/**
+ * From now on, Node stands in for GitHub's command line, and always says this: an answer, or a text for
+ * its error output. Gives a function that lists what it was asked.
+ */
+export async function fakeGitHub(says, { then = says, fails = false } = {}) {
+  const folder = newFolder('gh')
+  const script = write(folder, 'gh.cjs', `const { argv, exit } = process
+const { appendFileSync, readFileSync, writeSync } = require('fs')
+if (argv.includes('graphql')) {
+  const log = ${JSON.stringify(join(folder, 'asked'))}
+  appendFileSync(log, JSON.stringify(readFileSync(0, 'utf8')) + '\\n')
+  const isFirst = readFileSync(log, 'utf8').trim().split('\\n').length === 1
+  const says = isFirst ? ${JSON.stringify(says)} : ${JSON.stringify(then)}
+  if (typeof says === 'string') writeSync(2, says)
+  else writeSync(1, JSON.stringify(says))
+  exit(${fails ? 1 : 0})
+}`)
+  Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(script.replaceAll('\\', '/'))}` })
+  return () => readFileSync(join(folder, 'asked'), 'utf8').trim().split('\n').map((line) => JSON.parse(JSON.parse(line)))
+}

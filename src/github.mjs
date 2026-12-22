@@ -1,0 +1,161 @@
+// Pull requests, as GitHub's command line sees them. It only asks. Nothing here changes anything on GitHub.
+import { tmpdir } from 'node:os'
+import { run } from './run.mjs'
+
+/** How many repositories go in one question. GitHub gives up on a question that takes it too long. */
+const REPOS_AT_ONCE = 20
+/** A branch name can have been used before, so there can be older pull requests too. */
+const PULLS_PER_BRANCH = 3
+
+/**
+ * The repository on GitHub that a remote's address names, or null when it's somewhere else. People with
+ * two accounts give GitHub another name in their SSH settings, such as github-work.
+ */
+export function gitHubRepo(url) {
+  const [, host, path] = url.match(/^(?:[a-z+]+:\/\/)?(?:[^@/]*@)?([^:/]+)(?::\d+)?[:/](.+)$/i) ?? []
+  if (!host || !/^(ssh\.|www\.)?github\.com$|^github\.com-|^[^.]*github[^.]*$/i.test(host)) return null
+  const [, owner, name] = path.match(/^\/?([^/]+)\/([^/]+?)(?:\.git)?\/?$/) ?? []
+  return owner ? `${owner}/${name}` : null
+}
+
+const PULL = `fragment pull on PullRequest {
+  number title url state isDraft body mergeable mergeStateStatus reviewDecision
+  baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner }
+  additions deletions changedFiles mergedAt closedAt updatedAt
+  statusCheckRollup { state contexts(first: 60) { totalCount nodes {
+    __typename
+    ... on CheckRun { name status conclusion detailsUrl }
+    ... on StatusContext { context state targetUrl }
+  } } }
+}`
+
+/**
+ * Asks about these branches, and which other pull requests the person has open.
+ * @param {{ slug: string, branches: string[] }[]} wanted Repositories on GitHub, and the branches to look for.
+ * @returns {Promise<{ repos: Map<string, { name: string, visibility: string, mainBranch: string | null, pulls: object[] }>, missing: string[], problem: string | null }>}
+ */
+export async function askPulls(wanted) {
+  const groups = []
+  for (let i = 0; i < wanted.length; i += REPOS_AT_ONCE) groups.push(wanted.slice(i, i + REPOS_AT_ONCE))
+  const answers = await Promise.all(groups.map((group, index) => ask(questionFor(group, index === 0))))
+  const found = { repos: new Map(), missing: [], problem: answers.find(({ problem }) => problem)?.problem ?? null }
+  const own = answers[0]?.data?.viewer?.pullRequests.nodes ?? []
+  const rest = new Map()
+  groups.forEach((group, index) => {
+    const { data } = answers[index]
+    if (!data) return
+    group.forEach(({ slug, branches }, r) => {
+      const repo = data[`r${r}`]
+      if (!repo) return found.missing.push(slug)
+      const pulls = branches.flatMap((_, b) => repo[`b${b}`].nodes)
+      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), mainBranch: repo.defaultBranchRef?.name ?? null, pulls: pulls.map(readPull) })
+      // Theirs without a branch here: from another computer, or the branch is gone.
+      const others = own.filter((pull) => pull.repository.nameWithOwner === repo.nameWithOwner && !pulls.some(({ number }) => number === pull.number))
+      if (others.length) rest.set(slug, others.map(({ number }) => number))
+    })
+  })
+  if (rest.size) await addByNumber(found, rest)
+  return found
+}
+
+function questionFor(group, isFirst) {
+  const variables = {}
+  const parts = group.map(({ slug, branches }, r) => {
+    const [owner, name] = slug.split('/')
+    Object.assign(variables, { [`o${r}`]: owner, [`n${r}`]: name })
+    const pulls = branches.map((branch, b) => {
+      variables[`r${r}b${b}`] = branch
+      return `b${b}: pullRequests(headRefName: $r${r}b${b}, first: ${PULLS_PER_BRANCH}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ...pull } }`
+    })
+    return `r${r}: repository(owner: $o${r}, name: $n${r}) { nameWithOwner visibility defaultBranchRef { name } ${pulls.join(' ')} }`
+  })
+  if (isFirst) parts.unshift('viewer { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number repository { nameWithOwner } } } }')
+  return write(parts, variables)
+}
+
+/** Names from a repository only ever travel as values, never inside the question. */
+function write(parts, variables) {
+  const body = parts.join('\n')
+  const names = Object.keys(variables).map((name) => `$${name}: ${typeof variables[name] === 'number' ? 'Int' : 'String'}!`)
+  return { query: `query(${names.join(', ')}) {\n${body}\n}${body.includes('...pull') ? `\n${PULL}` : ''}`, variables }
+}
+
+async function addByNumber(found, rest) {
+  const variables = {}
+  const slugs = [...rest.keys()]
+  const parts = slugs.map((slug, r) => {
+    const [owner, name] = slug.split('/')
+    Object.assign(variables, { [`o${r}`]: owner, [`n${r}`]: name })
+    const pulls = rest.get(slug).map((number, p) => {
+      variables[`r${r}p${p}`] = number
+      return `p${p}: pullRequest(number: $r${r}p${p}) { ...pull }`
+    })
+    return `r${r}: repository(owner: $o${r}, name: $n${r}) { ${pulls.join(' ')} }`
+  })
+  const { data, problem } = await ask(write(parts, variables))
+  found.problem ??= problem
+  slugs.forEach((slug, r) => found.repos.get(slug).pulls.push(...Object.values(data?.[`r${r}`] ?? {}).filter(Boolean).map(readPull)))
+}
+
+const NOT_SIGNED_IN = /gh auth login|authentication|HTTP 401|Bad credentials/i
+
+/** One question. GitHub can answer a part of it, and then gh says that it failed. */
+async function ask(question) {
+  const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', ['api', 'graphql', '--input', '-'], { cwd: tmpdir(), input: JSON.stringify(question), timeoutMs: 25_000 })
+  const answer = parse(stdout)
+  if (answer?.data) {
+    const other = answer.errors?.find(({ type }) => type !== 'NOT_FOUND')
+    return { data: answer.data, problem: other ? `GitHub couldn't answer everything: ${firstLine(other.message)}` : null }
+  }
+  if (error?.code === 'ENOENT') return { data: null, problem: "GitHub's command line isn't installed. Get gh from cli.github.com, then run gh auth login." }
+  if (NOT_SIGNED_IN.test(stderr)) return { data: null, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal." }
+  if (error?.killed) return { data: null, problem: "GitHub didn't answer in time." }
+  return { data: null, problem: `Couldn't reach GitHub. ${firstLine(answer?.errors?.[0]?.message || stderr || error?.message || '')}`.trim() }
+}
+
+const firstLine = (text) => text.trim().split('\n')[0].slice(0, 300)
+
+function parse(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']
+
+/** Only what a check says for sure. No checks, or an answer nobody knows, is never the same as passed. */
+function readChecks(rollup) {
+  if (!rollup) return { state: 'none', failed: [], total: 0 }
+  const each = rollup.contexts.nodes.map((node) => node.__typename === 'CheckRun'
+    ? { name: node.name, url: node.detailsUrl, hasFailed: FAILED.includes(node.conclusion) }
+    : { name: node.context, url: node.targetUrl, hasFailed: FAILED.includes(node.state) })
+  const state = { SUCCESS: 'passed', FAILURE: 'failed', ERROR: 'failed', PENDING: 'running', EXPECTED: 'running' }[rollup.state] ?? 'unknown'
+  return { state, failed: each.filter(({ hasFailed }) => hasFailed).map(({ name, url }) => ({ name, url })), total: rollup.contexts.totalCount }
+}
+
+function readPull(pull) {
+  return {
+    number: pull.number,
+    title: pull.title,
+    url: pull.url,
+    body: pull.body ?? '',
+    state: pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'open') : pull.state.toLowerCase(),
+    checks: readChecks(pull.statusCheckRollup),
+    review: { APPROVED: 'approved', CHANGES_REQUESTED: 'changes', REVIEW_REQUIRED: 'required' }[pull.reviewDecision] ?? 'none',
+    hasConflicts: pull.mergeable === 'CONFLICTING' || pull.mergeStateStatus === 'DIRTY',
+    // GitHub's own word on it: what its merge button would do now.
+    canMerge: { CLEAN: 'yes', HAS_HOOKS: 'yes', UNSTABLE: 'yes', BLOCKED: 'no', DIRTY: 'no', BEHIND: 'behind' }[pull.mergeStateStatus] ?? 'unknown',
+    into: pull.baseRefName,
+    baseHead: pull.baseRefOid,
+    branch: pull.headRefName,
+    head: pull.headRefOid,
+    from: pull.headRepository?.nameWithOwner ?? null,
+    added: pull.additions,
+    removed: pull.deletions,
+    files: pull.changedFiles,
+    endedAt: Date.parse(pull.mergedAt ?? pull.closedAt ?? '') || null,
+    updatedAt: Date.parse(pull.updatedAt)
+  }
+}

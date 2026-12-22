@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import test from 'node:test'
+import { commit, git, linesOf, manyRepos, newTask, openSession, write } from './helpers.mjs'
+
+test('shows the work of every task, from the original folder and from any of them', async () => {
+  const folder = manyRepos('api', 'web')
+  const [one, two] = [newTask(folder, 'login', ['api', 'web']), newTask(folder, 'export', ['api', 'web'])]
+  commit(join(one, 'api'), { 'login.js': 'x\n' }, 'Add the login')
+  write(join(one, 'web'), 'form.js', 'x\n')
+  write(join(two, 'web'), 'export.js', 'x\n')
+  const expected = [['api login task login.js in task', 'web login task form.js in task'], ['web export task export.js in task']]
+  const original = await openSession(folder).look()
+  assert.deepEqual(linesOf(original).sort(), expected)
+  assert.deepEqual(original.changes.map(({ isHere }) => isHere), [false, false])
+  const fromTask = await openSession(one).look()
+  assert.deepEqual(linesOf(fromTask).sort(), expected)
+  assert.deepEqual(fromTask.changes.map(({ id, isHere }) => [id, isHere]).filter(([, isHere]) => isHere).length, 1)
+  assert.deepEqual(fromTask.changes.find(({ isHere }) => isHere).untouched, [])
+  assert.deepEqual(fromTask.changes.find(({ isHere }) => !isHere).untouched, ['api'])
+})
+
+test('in a folder that Orca knows nothing about, the same branch name holds a change together', async () => {
+  const folder = manyRepos('api', 'web', 'docs')
+  for (const name of ['api', 'web']) {
+    git(join(folder, name), 'switch', '-qc', 'login')
+    write(join(folder, name), 'login.js', 'x\n')
+  }
+  write(join(folder, 'docs'), 'loose.md', 'x\n')
+  const found = await openSession(folder).look()
+  assert.deepEqual(linesOf(found), [['api login name login.js in original', 'web login name login.js in original']])
+  assert.deepEqual(found.notOnABranch.map(({ repo, branch }) => [repo, branch]), [['docs', 'main']])
+  assert.equal(found.changes[0].isGuess, true)
+})
+
+test('only reads again what changed, and always notices a branch', async () => {
+  const folder = manyRepos('api', 'web')
+  const [api, web] = ['api', 'web'].map((name) => join(folder, name))
+  const session = openSession(folder)
+  await session.look()
+  write(api, 'loose.js', 'x\n')
+  write(web, 'loose.js', 'x\n')
+  assert.equal(session.touch(join(api, 'loose.js')), true)
+  assert.equal(session.touch(join(folder, 'notes.txt')), false)
+  assert.deepEqual((await session.look({ isWatched: true })).notOnABranch.map(({ repo }) => repo), ['api'])
+  // Nobody said anything about this one.
+  git(web, 'switch', '-qc', 'login')
+  const found = await session.look({ isWatched: true })
+  assert.deepEqual([found.notOnABranch.map(({ repo }) => repo), linesOf(found)], [['api'], [['web login name loose.js in original']]])
+  const task = newTask(folder, 'export', ['api'])
+  write(join(task, 'api'), 'export.js', 'x\n')
+  assert.equal((await session.look({ isWatched: true })).changes.length, 2)
+})
