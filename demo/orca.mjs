@@ -57,7 +57,7 @@ async function lookUntil(isRight, what) {
   }
   throw new Error(`Nobody sees ${what}`)
 }
-const lookIn = (name) => lookUntil(({ project }) => project.isTask === (name === 'task'), `the ${name}`)
+const lookIn = (name) => lookUntil(({ project }) => project.repos === NAMES.length && project.isTask === (name === 'task'), `the ${name}`)
 
 mkdirSync(PICTURES, { recursive: true })
 const window = await connectTo(ORCA_PORT)
@@ -113,12 +113,12 @@ test('a folder with several repositories becomes one project', async () => {
   assert.deepEqual([project.name, project.members.map(({ name }) => name)], ['Shop', NAMES])
 })
 
-test('the plugin starts, and a new task is one empty change', () => {
+test('the plugin starts, and a new task is one empty change', async () => {
   const { approvalFingerprint } = ask('plugin', 'dev', 'load', plugin).error.data
   orca('plugin', 'dev', 'load', plugin, '--approve', approvalFingerprint)
   task = newTask()
-  const { project, changes } = request('look').view
-  assert.deepEqual([project.isTask, project.isMultiRepo, project.repos], [true, true, 4])
+  const { project, changes } = await lookIn('task')
+  assert.equal(project.isMultiRepo, true)
   assert.deepEqual(changes.map(({ title, isHere, next }) => [title, isHere, next.title]), [['order-again', true, 'Nothing changed yet']])
 })
 
@@ -139,7 +139,7 @@ test('an agent works in the task folder and describes its change', async () => {
   assert.deepEqual(changes.map(({ title, way }) => [title, way]), [[TITLE, 'shared → api → web']])
 })
 
-test('the panel shows it, and opens the review', async () => {
+test('the panel shows it, and opens the review', async (t) => {
   const panel = ['--panel', 'changes', '--width', '400']
   openPanel()
   await sees(TITLE)
@@ -148,13 +148,17 @@ test('the panel shows it, and opens the review', async () => {
   shot('list.png', ...panel)
   await press(TITLE)
   await sees('Repositories, in merge order')
-  shot('change.png', ...panel)
   await press('Review all changes')
-  await sees('Review.monorepofy')
-  // The review is a page of its own, and nobody can see from here when it's ready.
-  await sleep(3000)
+  // The review is a page of its own.
+  const review = await connectTo(ORCA_PORT, ({ url }) => url.includes('/src/review/'))
+  t.after(() => review.close())
+  await review.waitFor(() => document.body?.textContent.includes('export const button = 1'))
+  const textsOf = (selector) => review.run((wanted) => [...document.querySelectorAll(wanted)].map(({ textContent }) => textContent), selector)
+  assert.deepEqual([await textsOf('.repo h2'), await textsOf('.file .path')], [['shared', 'api', 'web'], Array(3).fill('src/again.js')])
+  await review.run(() => document.querySelector('.file input').click())
+  await sees('1 of 3 viewed')
   shot('window.png', '--window')
-  shot('review.png', '--editor', reviewIn(task), '--width', '1100', '--height', '700')
+  assert.deepEqual(review.errors, [])
 })
 
 test('from the original folder, it is one of the other changes, and two presses away', async () => {

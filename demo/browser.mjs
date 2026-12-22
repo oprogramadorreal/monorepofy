@@ -53,10 +53,13 @@ async function connect(profile, ended) {
   }
 }
 
-/** The first page of a program that listens on this port: a browser, or one with a browser inside. */
-export async function connectTo(port) {
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-  const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
+/**
+ * A page of a program that listens on this port: a browser, or one with a browser inside. It's the first
+ * one, unless somebody says which.
+ */
+export async function connectTo(port, isIt = ({ type }) => type === 'page') {
+  const { webSocketDebuggerUrl } = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(isIt), 'the page')
+  const socket = new WebSocket(webSocketDebuggerUrl)
   await new Promise((resolve, reject) => Object.assign(socket, { onopen: resolve, onerror: reject }))
 
   let last = 0
