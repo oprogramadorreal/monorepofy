@@ -8,45 +8,75 @@ permissions:
 
 jobs:
   try:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: orca-windows-setup.exe
+          - os: macos-latest
+            file: orca-macos-arm64.dmg
+          - os: ubuntu-latest
+            file: orca-ide_*_amd64.deb
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     env:
       DISPLAY: ':90'
       ORCA_PORT: '9333'
-      # Orca tells its agents where its command line is.
-      ORCA_CLI_COMMAND: orca-ide
-      # Not in this repository: Orca starts the plugin again whenever a file changes there.
-      PICTURES: /tmp/pictures
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # Orca tells its agents where its command line is, so the last line does that too.
       - name: Install the newest Orca
         run: |
-          gh release download --repo stablyai/orca --pattern 'orca-ide_*_amd64.deb' --output /tmp/orca.deb
-          sudo apt-get update --quiet
-          sudo apt-get install --yes --quiet /tmp/orca.deb
+          gh release download --repo stablyai/orca --pattern '${{ matrix.file }}' --dir "$RUNNER_TEMP/orca"
+          cd "$RUNNER_TEMP/orca"
+          case "$RUNNER_OS" in
+            Windows)
+              powershell -Command "Start-Process -Wait -FilePath ./orca-windows-setup.exe -ArgumentList /S"
+              app="$(cygpath -m "$LOCALAPPDATA")/Programs/orca/Orca.exe"
+              cli="$(cygpath -m "$LOCALAPPDATA")/Programs/orca/resources/bin/orca.exe" ;;
+            macOS)
+              hdiutil attach -quiet -nobrowse -mountpoint volume orca-macos-arm64.dmg
+              cp -R volume/Orca.app /Applications/
+              app=/Applications/Orca.app/Contents/MacOS/Orca
+              cli=/Applications/Orca.app/Contents/Resources/bin/orca ;;
+            Linux)
+              sudo apt-get update --quiet
+              sudo apt-get install --yes --quiet ./*.deb
+              Xvfb "$DISPLAY" -screen 0 1600x1200x24 > /dev/null 2>&1 &
+              app=/opt/Orca/orca-ide
+              cli=orca-ide ;;
+          esac
+          echo "ORCA=$app" >> "$GITHUB_ENV"
+          echo "ORCA_CLI_COMMAND=$cli" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      # Orca only presses things in a panel while nobody sees its window.
-      - name: Start Orca with a hidden window that listens
+      # Its window stays hidden, but it listens to whoever knows the port.
+      - name: Start it
         run: |
           git config --global user.name Ana
           git config --global user.email ana@example.com
-          Xvfb "$DISPLAY" -screen 0 1600x1200x24 > /dev/null 2>&1 &
-          /opt/Orca/orca-ide --remote-debugging-port="$ORCA_PORT" > /tmp/orca.log 2>&1 &
-          timeout 60 bash -c 'until orca-ide status --json | grep -q "\"running\": *true"; do sleep 1; done'
+          "$ORCA" --remote-debugging-port="$ORCA_PORT" > "$RUNNER_TEMP/orca.log" 2>&1 &
+          for i in $(seq 1 60); do
+            "$ORCA_CLI_COMMAND" repo list --json | grep -q '"ok": *true' && break
+            sleep 2
+          done
           sleep 10
         env:
           ORCA_BACKGROUND_LAUNCH: '1'
-      - run: |
-          mkdir "$PICTURES"
-          node --test demo/orca.mjs
+      # The pictures aren't in this repository, because Orca starts the plugin again whenever a file changes here.
+      - run: PICTURES="$RUNNER_TEMP/pictures" node --test demo/orca.mjs
       - if: failure()
-        run: tail -50 /tmp/orca.log
+        run: tail -50 "$RUNNER_TEMP/orca.log"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: orca
-          path: ${{ env.PICTURES }}
+          name: ${{ matrix.os }}
+          path: ${{ runner.temp }}/pictures

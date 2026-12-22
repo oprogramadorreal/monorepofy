@@ -2,7 +2,7 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -11,11 +11,11 @@ import { multiRepoProjects } from '../src/orca.mjs'
 import { startAgent } from './agent.mjs'
 import { connectTo } from './browser.mjs'
 
-const { CI, ORCA_PORT, PICTURES } = process.env
+const { CI, ORCA_CLI_COMMAND, ORCA_PORT, PICTURES } = process.env
 if (!CI) throw new Error("This changes the Orca on this computer, so it only runs on one of GitHub's.")
 
 const plugin = resolve(import.meta.dirname, '..')
-const root = mkdtempSync(join(tmpdir(), 'shop-'))
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'shop-')))
 const shop = join(root, 'shop')
 const NAMES = ['api', 'docs', 'shared', 'web']
 const TITLE = 'Order the same things again'
@@ -33,16 +33,16 @@ function commit(folder, path, text, message) {
 
 /** What Orca's command line answers. */
 function ask(...args) {
-  const { stdout, stderr } = spawnSync('orca-ide', [...args, '--json'], { cwd: tmpdir(), encoding: 'utf8', maxBuffer: 64e6, timeout: 120_000 })
+  const { stdout, stderr } = spawnSync(ORCA_CLI_COMMAND, [...args, '--json'], { cwd: tmpdir(), encoding: 'utf8', maxBuffer: 64e6, timeout: 120_000 })
   try {
     return JSON.parse(stdout)
   } catch {
-    throw new Error(`orca-ide ${args.join(' ')}: ${stdout}${stderr}`)
+    throw new Error(`orca ${args.join(' ')}: ${stdout}${stderr}`)
   }
 }
 function orca(...args) {
   const { ok, result, error } = ask(...args)
-  if (!ok) throw new Error(`orca-ide ${args.join(' ')}: ${error.message}`)
+  if (!ok) throw new Error(`orca ${args.join(' ')}: ${error.message}`)
   return result
 }
 /** Asks the plugin's worker, as the panel does. */
@@ -58,6 +58,7 @@ async function lookIn(name) {
   throw new Error(`Orca doesn't show the ${name}`)
 }
 
+mkdirSync(PICTURES, { recursive: true })
 const window = await connectTo(ORCA_PORT)
 after(() => window.close())
 const openPanel = () => orca('plugin', 'open', 'local.monorepofy', '--panel', 'changes')
