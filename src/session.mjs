@@ -1,12 +1,13 @@
 // Everything that's known about one project, kept between looks so that only what changed is read again.
 import { realpath } from 'node:fs/promises'
+import { sep } from 'node:path'
 import { groupWork } from './changes.mjs'
 import { filesFromBefore, runsIn } from './collab.mjs'
 import { descriptionsFor } from './descriptions.mjs'
 import { askPulls } from './github.mjs'
 import { multiRepoProjects } from './orca.mjs'
-import { isInside, wayTo } from './paths.mjs'
-import { projectAt } from './project.mjs'
+import { isInside, isSame, wayTo } from './paths.mjs'
+import { placeOf, projectAt } from './project.mjs'
 import { readRepository } from './repository.mjs'
 import { branchesToAsk, distances, lookEverywhere, piecesOf, slugsOf } from './work.mjs'
 
@@ -17,7 +18,8 @@ const PULLS_ARE_FRESH_MS = 60_000
 
 export class Session {
   /**
-   * @param {string} opened The folder that's open: the original one, or a task folder.
+   * @param {string} opened The folder that's open: the original one, or a task folder. It can become
+   *   another one of the same project at any time.
    * @param {object} [others] What it asks, so that a test can answer instead.
    */
   constructor(opened, { ask = askPulls, projects = multiRepoProjects, runs = runsIn } = {}) {
@@ -26,28 +28,44 @@ export class Session {
     this.known = { at: 0, projects: [] }
     /** What each repository looked like, by the folder of the original. */
     this.seen = new Map()
-    /** The ones that something happened to since then. */
-    this.dirty = new Set()
+    /** What changed on disk since then. */
+    this.touched = new Set()
+    this.isAllTouched = false
     this.pulls = { at: null, askedAt: 0, question: '', repos: new Map(), missing: [], problem: null }
     this.found = null
+    this.lastTurn = Promise.resolve()
+  }
+
+  /** One look at a time. The others wait, so nobody sees half of one. */
+  inTurn(work) {
+    const mine = this.lastTurn.then(work)
+    this.lastTurn = mine.catch(() => {})
+    return mine
   }
 
   /**
    * Looks at the whole project.
-   * @param {{ isWatched?: boolean, now?: number }} [how] With \`isWatched\`, somebody calls \`touch\` for every
+   * @param {{ isWatched?: boolean, now?: number }} [how] With `isWatched`, somebody calls `touch` for every
    *   file that changes, so the other repositories don't have to be read again.
    */
-  async look({ isWatched = false, now = Date.now() } = {}) {
+  look(how = {}) {
+    return this.inTurn(() => this.lookNow(how))
+  }
+
+  async lookNow({ isWatched = false, now = Date.now() }) {
     if (now - this.known.at > PROJECTS_ARE_FRESH_MS) {
       const projects = await this.others.projects()
       this.known = { at: now, projects: projects ?? this.known.projects }
     }
     const project = await projectAt(await realpath(this.opened), this.known.projects)
-    const dirty = new Set(this.dirty)
-    this.dirty.clear()
+    const isEverything = !isWatched || this.isAllTouched
+    const touched = new Set([...this.touched].map((path) => this.ownerOf(path)))
+    // What changes from here on is for the next look.
+    this.touched.clear()
+    this.isAllTouched = false
     const seen = await Promise.all(project.repos.map(async (repo) => {
       const before = this.seen.get(repo.folder)
-      const isSame = isWatched && before && !dirty.has(repo.folder) && (await hasSameBranches(before))
+      const isSame = !isEverything && before && !touched.has(repo.folder) && (await hasSameBranches(before))
       return isSame ? { ...before, repo } : lookEverywhere(repo)
     }))
     this.seen = new Map(seen.map((item) => [item.repo.folder, item]))
@@ -57,11 +75,22 @@ export class Session {
     return this.sum(now)
   }
 
+  /** The same as `places`, before the first look. */
+  async findPlaces() {
+    const { folder, here, repos } = await projectAt(await realpath(this.opened), this.known.projects)
+    const worktrees = await Promise.all(repos.map(async (repo) => (await readRepository(repo.folder, repo))?.worktrees ?? []))
+    const places = await Promise.all(worktrees.flat().map((worktree) => placeOf(worktree.folder)))
+    return [...new Set([folder, here, ...places.map(({ root }) => root)])]
+  }
+
   /** Every folder where somebody can work on this project. */
   places() {
     const roots = [...this.seen.values()].flatMap(({ looks }) => looks.map(({ place }) => place.root)).filter(Boolean)
     return [...new Set([this.project.folder, this.project.here, ...roots])]
   }
+
+  /** Whether somebody can work on this project in a folder. */
+  hasPlace = (folder) => Boolean(this.project) && this.places().some((place) => isSame(place, folder))
 
   /** Puts together what's known, without looking at the repositories again. */
   async sum(now = Date.now()) {
@@ -69,7 +98,10 @@ export class Session {
     const seen = [...this.seen.values()]
     const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.pullsOf(item), wanted: this.namedIn(item.repo.name), now })))
     const pieces = read.flatMap((item) => item.pieces)
-    await Promise.all(pieces.map(async (piece) => Object.assign(piece, await distances(piece), { fromBefore: await this.fromBefore(piece) })))
+    await Promise.all(pieces.map(async (piece) => {
+      Object.assign(piece, await distances(piece), { fromBefore: await this.fromBefore(piece) })
+      if (pulls.repos.has(piece.slug)) piece.github = 'known'
+    }))
     this.found = {
       project,
       ...groupWork({ pieces, descriptions, runs, project }),
@@ -103,19 +135,29 @@ export class Session {
 
   /** Something changed at this path. Answers whether that's in one of the repositories. */
   touch(path) {
-    let owner = null
-    let deepest = 0
-    for (const { repo, looks } of this.seen.values()) {
-      for (const { look } of looks) {
-        if (look.folder.length > deepest && isInside(path, look.folder)) [owner, deepest] = [repo, look.folder.length]
-      }
-    }
-    if (owner) this.dirty.add(owner.folder)
-    return Boolean(owner)
+    this.touched.add(path)
+    return !this.seen.size || this.ownerOf(path) !== null
   }
 
+  /** The repositories that have a branch checked out in one of these folders. */
+  reposIn = (folders) => [...this.seen.values()].flatMap(({ looks }) => looks).map(({ look }) => look.folder).filter((path) => folders.some((folder) => isInside(path, folder)))
+
   touchAll() {
-    for (const folder of this.seen.keys()) this.dirty.add(folder)
+    this.isAllTouched = true
+  }
+
+  /** The original folder of the repository that a path belongs to. There can be thousands of paths, so this only compares text. */
+  ownerOf(path) {
+    const text = comparable(path)
+    let owner = null
+    let longest = 0
+    for (const { repo, looks } of this.seen.values()) {
+      for (const { look } of looks) {
+        const folder = comparable(look.folder)
+        if (folder.length > longest && text.startsWith(folder) && (text.length === folder.length || text[folder.length] === sep)) [owner, longest] = [repo.folder, folder.length]
+      }
+    }
+    return owner
   }
 
   // ---- GitHub ----------------------------------------------------------------------------------
@@ -153,7 +195,7 @@ export class Session {
       missing: problem && !repos.size ? this.pulls.missing : missing,
       problem
     }
-    await this.sum(now)
+    await this.inTurn(() => this.sum(now))
     return true
   }
 
@@ -164,6 +206,9 @@ export class Session {
     return known.flatMap(({ pulls }) => pulls).filter(({ from }) => from && names.has(from.toLowerCase()))
   }
 }
+
+/** Windows doesn't care about capitals. */
+const comparable = (path) => (process.platform === 'win32' ? path.toLowerCase() : path)
 
 /** Whether every branch and worktree is still where it was. This reads files and starts nothing. */
 async function hasSameBranches({ repo, looks }) {

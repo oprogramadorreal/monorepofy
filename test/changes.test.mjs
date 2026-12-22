@@ -15,7 +15,7 @@ function piece(repo, branch, more = {}) {
   const place = more.place ?? null
   return {
     id: [repo, branch ?? '', place?.id ?? ''].join('\n'), repo, about: null, branch, place, folder: join(place?.root ?? SHOP, repo), isCheckedOut: Boolean(place), isLoose: !branch || branch === 'main',
-    isAway: false, slug: `example/${repo}`, pull: null, busy: null, into: 'main', uncommitted: 0, conflicts: 0, fromBefore: [], hasRemote: true, pushed: null, base: 'b', head: 'h',
+    isAway: false, slug: `example/${repo}`, pull: null, busy: null, into: 'main', uncommitted: 0, conflicts: 0, fromBefore: [], github: 'known', pushed: null, base: 'b', head: 'h',
     commits: [{ id: 'h', title: 'Do it', agents: [] }], files: [{ path: 'app.js' }], isEmpty: false, changedAt: 1, problem: null, notPushed: null, notHere: 0, notInPull: null, onlyInPull: null, ...more
   }
 }
@@ -120,9 +120,12 @@ test('knows whose turn it is, and what was merged too soon', () => {
 })
 
 test('says what keeps a pull request from being merged', () => {
-  const part = (more, pullMore) => ({ uncommitted: 0, notInPull: 0, onlyInPull: 0, pull: pullMore === null ? null : pull(pullMore), ...more })
+  const part = (more, pullMore) => ({ uncommitted: 0, fromBefore: [], github: 'known', notInPull: 0, onlyInPull: 0, pull: pullMore === null ? null : pull(pullMore), ...more })
   assert.deepEqual(obstacles(part({})), [])
   assert.deepEqual(obstacles(part({}, null)), ['no-pull'])
+  assert.deepEqual(obstacles(part({ github: 'unknown' }, null)), ['no-answer'])
+  assert.deepEqual(obstacles(part({ github: 'elsewhere', uncommitted: 1 }, null)), ['uncommitted', 'not-on-github'])
+  assert.deepEqual(obstacles(part({ uncommitted: 1, fromBefore: ['notes.txt'] })), [])
   assert.deepEqual(obstacles(part({ uncommitted: 2, notInPull: 1 })), ['uncommitted', 'not-pushed'])
   assert.deepEqual(obstacles(part({}, { state: 'draft', review: 'required', checks: { state: 'running', failed: [] } })), ['checks-running', 'needs-review', 'draft'])
   assert.deepEqual(obstacles(part({}, { canMerge: 'no' })), ['blocked'])

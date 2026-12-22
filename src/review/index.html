@@ -1,1 +1,30 @@
-<!doctype html><title>Review</title>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Review</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header id="top" hidden>
+      <div class="bar">
+        <button id="toggle-files" class="quiet" type="button" aria-controls="files" aria-expanded="true">Files</button>
+        <h1 id="title"></h1>
+        <span id="reading" class="reading"></span>
+        <div id="views" class="switch" role="group" aria-label="What to show"></div>
+        <div id="layouts" class="switch" role="group" aria-label="How to show it"></div>
+      </div>
+      <p id="next"></p>
+      <ol id="order" aria-label="Repositories"></ol>
+    </header>
+    <main id="main" hidden>
+      <nav id="files" aria-label="Files">
+        <input id="filter" type="search" placeholder="Filter files" aria-label="Filter files" autocomplete="off" spellcheck="false" />
+        <div id="tree"></div>
+      </nav>
+      <div id="content" tabindex="-1"></div>
+    </main>
+    <div id="message" role="status">Looking at every repository…</div>
+    <script type="module" src="page.mjs"></script>
+  </body>
+</html>

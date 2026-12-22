@@ -186,9 +186,12 @@ function approvalOf(part, round, run, project) {
 export function obstacles(part) {
   const { pull } = part
   const found = []
-  if (!pull) return ['no-pull']
-  if (pull.state === 'closed') return ['closed']
-  if (part.uncommitted) found.push('uncommitted')
+  // Files that were there before the task are somebody else's.
+  if (part.uncommitted > part.fromBefore.length) found.push('uncommitted')
+  if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull' }[part.github] ?? 'no-answer']
+  if (pull.state === 'closed') return [...found, 'closed']
+  // What came after the merge needs a new one.
+  if (pull.state === 'merged') return part.notInPull ? [...found, 'no-pull'] : found
   if (part.notInPull) found.push('not-pushed')
   if (part.onlyInPull || part.notInPull === null) found.push('not-here')
   if (pull.hasConflicts) found.push('conflicts')

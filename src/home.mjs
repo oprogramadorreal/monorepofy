@@ -45,6 +45,8 @@ export function readIfThere(file) {
 export async function installServer(server = new URL('./mcp.mjs', import.meta.url)) {
   const file = join(homeFolder(), 'mcp.mjs')
   const text = `// Written by the Monorepofy plugin for Orca each time it starts. It's gone for good once you delete it and the plugin.\nimport ${JSON.stringify(server.href)}\n`
+  // The panel watches this one for what agents write.
+  mkdirSync(join(homeFolder(), 'changes'), { recursive: true })
   if (readIfThere(file) !== text) await replaceFile(file, text)
   return pathToFileURL(file).href
 }

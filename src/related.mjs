@@ -1,0 +1,33 @@
+// The text that tells the readers of one pull request about the others in the same change. This only
+// writes the text. An agent or a person puts it there.
+
+const START = '<!-- monorepofy: related pull requests -->'
+const END = '<!-- /monorepofy -->'
+
+const nameOf = ({ slug, pull }) => `${slug}#${pull.number}`
+
+/**
+ * @param {object} change
+ * @param {object} part The one whose pull request gets the text.
+ * @param {Map<string, string>} visibility Who can see each repository: public, private or internal.
+ * @returns {{ text: string, others: string[], leftOut: string[] } | null} Null when there's nothing to tell.
+ */
+export function relatedTo(change, part, visibility) {
+  // A guess isn't good enough to write it down where others read it.
+  const known = change.parts.filter(({ how, pull, slug }) => how === 'described' && pull && slug)
+  if (!part.pull || !known.includes(part)) return null
+  const isPublic = (item) => visibility.get(item.slug) === 'public'
+  // Everybody can read a public one, so it never names what only some people know about.
+  const shown = isPublic(part) ? known.filter(isPublic) : known
+  if (shown.length < 2) return null
+  const leftOut = known.filter((item) => !shown.includes(item))
+  const isOrdered = change.hasOrder && shown.some(({ step }) => step !== shown[0].step)
+  // The title was written for people who know every part of it.
+  const title = leftOut.length ? 'a change in several repositories' : change.title
+  const items = shown.map((item) => `${isOrdered ? `${item.step - Math.min(...shown.map(({ step }) => step)) + 1}.` : '-'} ${nameOf(item)}${item === part ? ' (this one)' : ''}`)
+  const text = [START, `Part of ${leftOut.length ? title : `**${escaped(title)}**`}. ${isOrdered ? 'Merge in this order:' : 'The pull requests belong together:'}`, '', ...items, END].join('\n')
+  return { text, others: shown.filter((item) => item !== part).map(({ slug }) => slug), leftOut: leftOut.map(({ repo }) => repo) }
+}
+
+/** Nobody gets a message because of a title, and nothing in it becomes a link or a picture. */
+const escaped = (text) => text.replace(/[\\`*_[\]<>#@!]/g, (sign) => (sign === '@' ? '@\u200b' : `\\${sign}`))

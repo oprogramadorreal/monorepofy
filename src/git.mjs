@@ -198,6 +198,8 @@ export function readChanges(text) {
       const [, , before, after, status] = parts[i].split(' ')
       const from = /^[RC]/.test(status) ? parts[++i] : null
       const path = parts[++i]
+      // With conflicts, Git says so first and then what's different. `git status` already said it.
+      if (status === 'U') continue
       const file = { path, from, status: status[0], added: 0, removed: 0, isBinary: false, before: NO_BLOB.test(before) ? null : before, after: NO_BLOB.test(after) ? null : after }
       files.push(file)
       byPath.set(path, file)
@@ -263,7 +265,7 @@ async function withLoose(folder, from, inCommits, loose) {
   const isThere = new Set(files.map(({ path }) => path))
   for (const file of inCommits) if (!isThere.has(file.path) && !files.some(({ from: old }) => old === file.path)) files.push({ ...file, added: 0, removed: 0, isUndone: true })
   for (const file of files) isThere.add(file.path)
-  for (const { path } of loose) if (!isThere.has(path)) files.push({ ...newFile(path), status: 'M', isUntracked: false, isUndone: true })
+  for (const { path } of loose) if (!isThere.has(path)) files.push({ ...knownFile(path), isUndone: true })
   const committed = new Set(inCommits.map(({ path }) => path))
   const looseByPath = new Map(loose.map((file) => [file.path, file]))
   for (const file of files) {
@@ -278,24 +280,34 @@ async function withLoose(folder, from, inCommits, loose) {
 
 export const byPath = (a, b) => (a.path < b.path ? -1 : 1)
 const newFile = (path) => ({ path, from: null, status: 'A', added: 0, removed: 0, isBinary: false, before: null, after: null, isUntracked: true })
+/** One that Git has something to say about, but no difference to show. */
+const knownFile = (path) => ({ ...newFile(path), status: 'M', isUntracked: false })
 
 /**
- * What isn't committed, once for what's ready for the next commit and once for what isn't. The same file
- * can be in both, with different changes.
+ * What isn't committed: what's ready for the next commit, what isn't, and what has conflicts. The same
+ * file can be in the first two, with different changes.
  */
 export async function looseFiles(look) {
   const { folder, head, files } = look
   const from = head ?? (await emptyTree(folder))
-  const [staged, unstaged] = await Promise.all([
-    files.some(({ isStaged }) => isStaged) ? filesBetween(folder, { from, to: 'index' }) : [],
-    files.some(({ isUnstaged, isConflict }) => isUnstaged || isConflict) ? filesBetween(folder, { from: 'index', to: null }) : []
+  const compare = (kind, range) => (files.some((file) => file[kind]) ? filesBetween(folder, range) : [])
+  const [staged, unstaged, all] = await Promise.all([
+    compare('isStaged', { from, to: 'index' }),
+    compare('isUnstaged', { from: 'index', to: null }),
+    compare('isConflict', { from, to: null })
   ])
-  if (!staged || !unstaged) return null
-  const news = files.filter(({ isNew }) => isNew).map(({ path }) => newFile(path))
+  if (!staged || !unstaged || !all) return null
+  const pathsOf = (kind) => files.filter((file) => file[kind]).map(({ path }) => path)
+  const news = pathsOf('isNew').map(newFile)
   await countLines(folder, news)
-  const others = [...unstaged, ...news].sort(byPath)
-  await markLoose(folder, others.filter((file) => !file.after && file.status !== 'D'))
-  return { staged: staged.map((file) => ({ ...file, isLoose: true })), unstaged: others.map((file) => ({ ...file, isLoose: true })) }
+  const withConflicts = new Set(pathsOf('isConflict'))
+  // Against the index, Git compares these with both sides at once, and nobody can read that.
+  const conflicts = [...withConflicts].map((path) => ({ ...(all.find((file) => file.path === path) ?? knownFile(path)), isConflict: true }))
+  const found = { conflicts, staged, unstaged: [...unstaged.filter(({ path }) => !withConflicts.has(path)), ...news].sort(byPath) }
+  const everything = Object.values(found).flat()
+  await markLoose(folder, everything.filter((file) => !file.after && file.status !== 'D'))
+  for (const file of everything) file.isLoose = true
+  return found
 }
 
 /** Past these it stops reading files, and only says that they're there. */
@@ -350,8 +362,9 @@ function linesIn(content) {
   return lines
 }
 
-/** The most text of one file that the review page gets. */
-const MOST_PATCH = 600_000
+/** Orca carries at most a megabyte from the worker to a page, and the text gets longer on the way. */
+const MOST_PATCH_BYTES = 900_000
+const isTooMuch = (text) => text.length > MOST_PATCH_BYTES || Buffer.byteLength(JSON.stringify(text)) > MOST_PATCH_BYTES
 
 /**
  * What changed in one file, as a patch.
@@ -364,18 +377,19 @@ export async function patchOf(folder, range, file, context = 3) {
   const ask = isFixed(range) ? gitOnce : git
   const text = await ask(folder, [...DIFF, `--unified=${context}`, ...between(range), '--', ...paths])
   if (text === null) return { text: '', isMissing: true }
-  return text.length > MOST_PATCH ? { text: '', isTooLarge: true } : { text }
+  return isTooMuch(text) ? { text: '', isTooLarge: true } : { text }
 }
 
 /** Git only compares files that it knows, so a new one is written out by hand. */
 async function patchOfNewFile(folder, { path }) {
   const content = await readSmall(join(folder, path))
-  if (content === null || content.length > MOST_PATCH) return { text: '', isTooLarge: true }
+  if (content === null) return { text: '', isTooLarge: true }
   if (isBinary(content)) return { text: '', isBinary: true }
   const lines = content.toString('utf8').split('\n')
   const endsWithNewLine = lines.at(-1) === ''
   if (endsWithNewLine) lines.pop()
   if (!lines.length) return { text: '' }
   const end = endsWithNewLine ? '' : '\\ No newline at end of file\n'
-  return { text: `@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}\n`).join('')}${end}` }
+  const text = `@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}\n`).join('')}${end}`
+  return isTooMuch(text) ? { text: '', isTooLarge: true } : { text }
 }

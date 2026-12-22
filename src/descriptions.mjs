@@ -9,7 +9,7 @@ import { homeFolder, readIfThere, replaceFile } from './home.mjs'
 import { isSame } from './paths.mjs'
 import { Problem } from './problem.mjs'
 
-const changesFolder = () => join(homeFolder(), 'changes')
+export const changesFolder = () => join(homeFolder(), 'changes')
 
 const LONGEST = { title: 120, why: 2000, what: 300 }
 const MOST_REPOSITORIES = 60

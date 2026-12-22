@@ -174,7 +174,9 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   about: repo.about,
   branch: name,
   place,
+  /** Where it's checked out, and the folder of the original. */
   folder: look.folder,
+  source: repo.folder,
   isCheckedOut,
   isLoose,
   isAway: false,
@@ -185,7 +187,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   uncommitted: isCheckedOut ? look.files.length : 0,
   conflicts: isCheckedOut ? look.files.filter(({ isConflict }) => isConflict).length : 0,
   fromBefore: [],
-  hasRemote: look.remotes.length > 0,
+  // Until GitHub answers, nobody knows whether there's a pull request.
+  github: slug ? 'unknown' : look.remotes.length ? 'elsewhere' : 'local',
   pushed,
   base: null,
   head,

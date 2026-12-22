@@ -1,7 +1,7 @@
 // What the Adversarial Collab plugin knows about the work in a project. It keeps one file for each
 // task, outside every project. This only reads them, and expects nothing: that plugin can change.
 import { createHash } from 'node:crypto'
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isInside } from './paths.mjs'
@@ -22,7 +22,8 @@ export async function runsIn(folders, from = runsFolder()) {
 
 async function readRun(file) {
   try {
-    const run = JSON.parse(await readFile(file, 'utf8'))
+    const [said, { mtimeMs }] = await Promise.all([readFile(file, 'utf8'), stat(file)])
+    const run = JSON.parse(said)
     const folder = text(run.workspace)
     if (!folder || run.goal === 'plan') return null
     const rounds = (run.rounds ?? []).map((round) => ({ number: round.number, result: text(round.result), commits: commitsOf(run, round) }))
@@ -32,6 +33,7 @@ async function readRun(file) {
       folder,
       status: text(run.status),
       createdAt: Number(run.createdAt) || 0,
+      updatedAt: mtimeMs,
       lead: NAMES[run.lead?.agent] ?? null,
       reviewers: (run.reviewers ?? []).map(({ agent, name }) => NAMES[agent] ?? text(name) ?? 'A reviewer'),
       maxRounds: Number(run.maxRounds) || null,
