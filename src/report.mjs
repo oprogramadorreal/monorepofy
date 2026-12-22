@@ -60,7 +60,9 @@ function partText({ repo, step, purpose, branch, size, commits, pull, notes }, p
   ].filter(Boolean).join('\n')
 }
 
-const shortList = (paths) => `${paths.slice(0, MOST_FILES).join(', ')}${paths.length > MOST_FILES ? ` and ${paths.length - MOST_FILES} more` : ''}`
+/** A name can have a line break in it, and then the rest would look like something that we say. Git uses quotes too. */
+const named = (path) => (/\p{Cc}/u.test(path) ? JSON.stringify(path) : path)
+const shortList = (paths) => `${paths.slice(0, MOST_FILES).map(named).join(', ')}${paths.length > MOST_FILES ? ` and ${paths.length - MOST_FILES} more` : ''}`
 const filesText = ({ files }) => (files.length ? `: ${shortList(files.map(({ path }) => path))}` : '')
 
 function shortText(change) {
