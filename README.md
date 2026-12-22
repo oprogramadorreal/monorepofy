@@ -39,7 +39,7 @@ You can read all of it in one tab, with the files from every repository:
 You need Orca 1.4.316 or newer, Git, and [Node.js](https://nodejs.org) 22 or newer. To see pull requests from GitHub, also the [GitHub CLI](https://cli.github.com), signed in. Your project has to be on the same computer, not on a server or in WSL.
 
 1. In Orca, open **Settings → Plugins** and choose **Add plugin → From a Git URL…**
-2. Paste `https://github.com/oprogramadorreal/monorepofy`, then press **Continue** and **Install**.
+2. Paste `https://github.com/oprogramadorreal/monorepofy/tree/main`, then press **Continue** and **Install**.
 3. Look at what the plugin can access and press **Enable plugin**.
 
 Your project can be any folder with several Git repositories in it. It works best as one of Orca's [multi-repo projects](https://orca.dev/docs/model/multi-repo-projects): then Orca gives every task a folder of its own, with the same branch in each repository.
@@ -93,11 +93,13 @@ Work on a main branch isn't a change yet. It's in the list under **Not on a bran
 
 ## Update
 
-Install it again the same way, or run this in a terminal. On Linux, the command is `orca-ide`.
+Run this in a terminal. On Linux, the command is `orca-ide`.
 
 ```
 orca plugin update oprogramadorreal.monorepofy
 ```
+
+If it says that the plugin is pinned to a commit, install it again as above. The `/tree/main` in the address is what makes it follow new versions.
 
 ## Remove
 
