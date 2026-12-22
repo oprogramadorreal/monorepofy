@@ -48,6 +48,9 @@ test('never calls something ready when nobody knows', () => {
   assert.equal(next(justPushed)[1], 'GitHub is still looking at api #1')
   assert.deepEqual(notesOf(changeOf(justPushed).parts[0], []).map(({ text }) => text), ['No checks yet'])
   assert.equal(next({ api: { ...open(1), notInPull: null, onlyInPull: null } })[1], 'Fetch api')
+  const elsewhere = { ...open(1), into: 'release', isIntoHere: false }
+  assert.deepEqual(next({ api: elsewhere }), ['neutral', 'Fetch api', "Its pull request goes into release, which isn't on this computer yet."])
+  assert.deepEqual(next({ api: elsewhere, web: elsewhere }), ['neutral', 'Fetch api and web', "Their pull requests go into release, which isn't on this computer yet."])
 })
 
 test('warns when something was merged before what it needs', () => {

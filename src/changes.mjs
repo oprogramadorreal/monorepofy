@@ -222,8 +222,9 @@ function standingOf(part, round, run, project) {
   if (!commit) return { state: 'outside', commit: null, isPartial: false }
   // What GitHub would merge counts as much as what's here.
   const isCurrent = part.head === commit.id && !part.uncommitted && (!part.pull || part.pull.head === commit.id)
-  // On a branch that was already there, the reviewers only looked at what came since the task started.
-  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: Boolean(run.staysOnBranch) && commit.base !== part.base }
+  // The reviewers looked at what comes after one commit. The work can have more: on a branch that was already
+  // there when the task started, or when its pull request goes into another branch by now.
+  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: part.commits.some(({ id }) => id === commit.base) }
 }
 
 // ---- What's next -------------------------------------------------------------------------------
@@ -241,6 +242,7 @@ export function obstacles(part) {
   if (pull.state === 'merged') return part.notInPull ? [...found, 'no-pull'] : found
   if (part.notInPull) found.push('not-pushed')
   if (part.onlyInPull || part.notInPull === null) found.push('not-here')
+  else if (!part.isIntoHere) found.push('into-not-here')
   if (pull.hasConflicts) found.push('conflicts')
   if (pull.checks.state === 'failed') found.push('checks-failed')
   if (pull.checks.state === 'running') found.push('checks-running')

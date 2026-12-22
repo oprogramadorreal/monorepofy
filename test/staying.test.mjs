@@ -102,5 +102,5 @@ test('on a branch with earlier work, an approval is only for what came since the
   saveRun({ workspace: folder, goal: 'current-branch', status: 'approved', start: { repos: { api: { head, branch: 'login', changes: {} } } }, rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id, branch: 'login', base: head }] }] })
   const { changes: [change] } = await openSession(folder).look()
   assert.deepEqual(change.parts.map(({ files }) => files.map(({ path }) => path)), [['after.js', 'before.js']])
-  assert.deepEqual([approvalOf(change).tone, approvalOf(change).text], ['neutral', "What was on the branch before the task isn't part of it, in api."])
+  assert.deepEqual([approvalOf(change).tone, approvalOf(change).text], ['neutral', "api has earlier commits that aren't part of it."])
 })

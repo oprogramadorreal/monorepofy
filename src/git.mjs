@@ -3,7 +3,7 @@
 import { existsSync, lstatSync } from 'node:fs'
 import { lstat, readdir, readFile, readlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { LONG_LIVED, readRepository, withoutRemote } from './repository.mjs'
+import { readRepository, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
 /** What Git answers, or null when it can't. */
@@ -118,10 +118,18 @@ async function askRepository(folder, { branch, head }, chosen) {
 // ---- What a branch is compared with ------------------------------------------------------------
 
 /** The newest commit of a branch as the remote has it, or as it's here when there's no remote. */
-export async function tipOf(look, name) {
-  if (!name) return null
+async function tipOf(look, name) {
   const onRemote = look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${name}`))
   return onRemote || look.branches.find((branch) => branch.name === name)?.head || (await look.tipOf(`refs/heads/${name}`))
+}
+
+/** The same in the original, for somebody's own copy of a repository. People call that remote upstream. */
+export const tipInOriginal = async (look, name) => (look.remotes.some((remote) => remote.name === 'upstream') ? look.tipOf(`refs/remotes/upstream/${name}`) : null)
+
+/** The newest commits of these branches, as far as this computer has them. A copy can be far behind its original. */
+export async function tipsOf(look, names) {
+  const tips = await Promise.all(names.filter(Boolean).flatMap((name) => [tipOf(look, name), tipInOriginal(look, name)]))
+  return [...new Set(tips.filter(Boolean))]
 }
 
 /**
@@ -141,18 +149,21 @@ export async function pushedTo(look, { name, upstream }) {
 export const mergeBase = async (folder, a, b) => (a === b ? a : (await gitOnce(folder, ['merge-base', a, b]))?.trim() || null)
 
 /**
- * The commit where a branch started. In a repository with a develop branch, that can be the one it came
- * from, so the closest of them wins.
- * @param {string | null} into The branch that its pull request goes into, when there is one.
+ * The commit where some work left one of these others. In a repository with a develop branch, that can be
+ * the one it came from, so the closest of them wins. Null when they have nothing in common.
  */
-export async function startOf(look, branch, into) {
-  const { folder, mainBranch } = look
-  if (!branch.head) return null
-  const names = into ? [into] : [...new Set([mainBranch, ...LONG_LIVED])].filter((name) => name && name !== branch.name)
-  const tips = (await Promise.all(names.map((name) => tipOf(look, name)))).filter(Boolean)
-  const bases = [...new Set((await Promise.all(tips.map((tip) => mergeBase(folder, tip, branch.head)))).filter(Boolean))]
+export async function startOf(folder, head, tips) {
+  const bases = [...new Set((await Promise.all(tips.filter(Boolean).map((tip) => mergeBase(folder, tip, head)))).filter(Boolean))]
   if (bases.length < 2) return bases[0] ?? null
   return (await gitOnce(folder, ['merge-base', '--independent', ...bases]))?.split('\n')[0] || bases[0]
+}
+
+/** Where a pull request started. Null when this computer doesn't have the branch that it goes into. */
+export async function startOfPull(look, head, { state, into, baseHead }) {
+  const fromHere = async () => startOf(look.folder, head, await tipsOf(look, [into]))
+  const fromGitHub = () => startOf(look.folder, head, [baseHead])
+  // Once it's merged, that branch has its commits too, and only GitHub still knows where it started.
+  return state === 'merged' ? ((await fromGitHub()) ?? fromHere()) : ((await fromHere()) ?? fromGitHub())
 }
 
 /** How many commits each of two commits has that the other one doesn't. Null when one isn't on this computer. */

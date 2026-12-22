@@ -1,5 +1,5 @@
 // What the review page shows: the files of one change, for each way to look at it, and their patches.
-import { emptyTree, filesBetween, hasCommit, looseFiles, mergeBase, patchOf } from './git.mjs'
+import { emptyTree, filesBetween, hasCommit, looseFiles, patchOf, startOfPull } from './git.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
 import { authorsOf, cardOf, notesOf, partView } from './view.mjs'
@@ -96,7 +96,8 @@ async function groupsOf(part, view, session) {
     if (staged.length) groups.push(group('staged', 'Staged', { from, to: 'index' }, staged))
     if (unstaged.length) groups.push(group('unstaged', groups.length ? 'Not staged' : '', { from: 'index', to: null }, unstaged))
   } else if (view === 'pull' && pull) {
-    const start = (await hasCommit(folder, pull.head)) && (await mergeBase(folder, pull.baseHead, pull.head))
+    const look = session.lookAt(folder)
+    const start = look && (await hasCommit(folder, pull.head)) && (await startOfPull(look, pull.head, pull))
     if (!start) return { groups, problem: `This computer doesn't have the commits of #${pull.number} yet. Fetch ${part.repo} in Source Control to see them here, or open it on GitHub.` }
     const range = { from: start, to: pull.head }
     groups.push(group('pull', '', range, await filesBetween(folder, range)))

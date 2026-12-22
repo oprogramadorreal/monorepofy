@@ -77,7 +77,8 @@ test('shows what a pull request has, when this computer has it too', async () =>
     commit(web, { 'form.js': 'x\n' })
     return { pushed }
   }, ({ heads: { pushed }, base }) => ({
-    'example/api': [pull({ branch: 'login', head: pushed, baseHead: base })],
+    // Main has more on GitHub by now, and nobody fetched that.
+    'example/api': [pull({ branch: 'login', head: pushed, baseHead: 'f'.repeat(40) })],
     // Somebody else pushed this from another computer.
     'example/web': [pull({ number: 2, branch: 'login', head: 'c'.repeat(40), baseHead: base, from: 'example/web' })]
   }))

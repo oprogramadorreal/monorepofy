@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { filesBetween, lookAt, patchOf, reposIn, startOf, workOn } from '../src/git.mjs'
+import { filesBetween, lookAt, patchOf, reposIn, startOf, startOfPull, tipsOf, workOn } from '../src/git.mjs'
 import { APP, commit, git, newFeature, newFolder, newRepo, push, seen, write } from './helpers.mjs'
 
 test('follows a renamed file', async () => {
@@ -67,9 +67,9 @@ test('a branch starts at the closest of the branches that work goes into', async
   git(folder, 'switch', '-qc', 'feature')
   const head = commit(folder, { 'feature.js': 'x\n' })
   const look = await lookAt(folder)
-  assert.equal(await startOf(look, { name: 'feature', head }), develop)
+  assert.equal(await startOf(folder, head, await tipsOf(look, ['main', 'develop', 'staging'])), develop)
   // Its pull request goes into main, so that's what a reviewer gets to see.
-  assert.equal(await startOf(look, { name: 'feature', head }, 'main'), git(folder, 'rev-parse', 'main'))
+  assert.equal(await startOfPull(look, head, { state: 'open', into: 'main', baseHead: develop }), git(folder, 'rev-parse', 'main'))
 })
 
 test('a repository without commits has only new files', async () => {

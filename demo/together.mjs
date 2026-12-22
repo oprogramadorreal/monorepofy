@@ -88,5 +88,5 @@ test('a task that stays on a branch with other work', async () => {
   commit(at('web'), { 'search.js': 'one\n' })
   orca.answer = approve
   assert.match(await check('api', 'web'), /^APPROVED/)
-  assert.equal((await see()).approval, "Approved by Codex. What was on the branch before the task isn't part of it, in api.")
+  assert.equal((await see()).approval, "Approved by Codex. api has earlier commits that aren't part of it.")
 })

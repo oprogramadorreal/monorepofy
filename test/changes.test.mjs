@@ -151,7 +151,7 @@ test('knows whose turn it is, and what was merged too soon', () => {
 })
 
 test('says what keeps a pull request from being merged', () => {
-  const part = (more, pullMore) => ({ uncommitted: 0, github: 'known', notInPull: 0, onlyInPull: 0, pull: pullMore === null ? null : pull(pullMore), ...more })
+  const part = (more, pullMore) => ({ uncommitted: 0, github: 'known', notInPull: 0, onlyInPull: 0, isIntoHere: true, pull: pullMore === null ? null : pull(pullMore), ...more })
   assert.deepEqual(obstacles(part({})), [])
   assert.deepEqual(obstacles(part({}, null)), ['no-pull'])
   assert.deepEqual(obstacles(part({ github: 'unknown' }, null)), ['no-answer'])
@@ -163,6 +163,7 @@ test('says what keeps a pull request from being merged', () => {
   assert.deepEqual(obstacles(part({}, { canMerge: 'unknown' })), ['unknown'])
   assert.deepEqual(obstacles(part({}, { checks: { state: 'waiting', failed: [] } })), ['unknown'])
   assert.deepEqual(obstacles(part({ notInPull: null, onlyInPull: null })), ['not-here'])
+  assert.deepEqual(obstacles(part({ isIntoHere: false })), ['into-not-here'])
   // A repository without checks has nothing to wait for.
   assert.deepEqual(obstacles(part({}, { checks: { state: 'none', failed: [] } })), [])
   // What a task did on main only has to be pushed.

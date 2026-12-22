@@ -1,6 +1,6 @@
 // Turns what Git says about a repository into pieces of work: one for each branch that changes
 // something, with where it's checked out.
-import { apart, hasCommit, lookAt, mergeBase, pushedTo, startOf, tipOf, workOn } from './git.mjs'
+import { apart, hasCommit, lookAt, mergeBase, pushedTo, startOf, startOfPull, tipInOriginal, tipsOf, workOn } from './git.mjs'
 import { gitHubRepo } from './github.mjs'
 import { isSame } from './paths.mjs'
 import { placeOf } from './project.mjs'
@@ -109,12 +109,13 @@ const bestOf = (pulls) => pulls.find(isOpen) ?? [...pulls].sort((a, b) => b.upda
 /** What's left of a branch that was deleted here, or that never was here. Its commits can still be. */
 async function pieceAway(repo, look, name, pull, slug) {
   const head = pull && (await hasCommit(look.folder, pull.head)) ? pull.head : null
-  const base = head && (await mergeBase(look.folder, pull.baseHead, head))
+  const base = head && (await startOfPull(look, head, pull))
   const work = base ? await workOn(look, { base, head, isCheckedOut: false }) : null
   return {
     ...describePiece({ repo, look, branch: { name, head: pull?.head ?? null }, place: null, slug, isCheckedOut: false, pushed: null, pull }),
     ...work,
     isAway: true,
+    isIntoHere: !head || Boolean(base),
     isEmpty: !work?.files.length,
     changedAt: work?.commits[0]?.date ?? pull?.updatedAt ?? null
   }
@@ -140,13 +141,12 @@ async function isSameWork(look, pull, head) {
   if (!way || (way.onlyA && way.onlyB)) return false
   if (way.onlyA) {
     // Somebody pushed more from another computer. Or it's a new branch where nobody did anything yet.
-    const start = await mergeBase(folder, pull.baseHead, pull.head)
+    const start = await startOfPull(look, pull.head, pull)
     return Boolean(start) && head !== start && (await mergeBase(folder, start, head)) === start
   }
   // It has everything from the pull request because it went on from there. Or because it started from the
   // main branch, after the merge.
-  const main = await tipOf(look, look.mainBranch)
-  const start = main && (await mergeBase(folder, main, head))
+  const start = await startOf(folder, head, await tipsOf(look, [look.mainBranch]))
   return !start || start === pull.head || (await mergeBase(folder, start, pull.head)) !== pull.head
 }
 
@@ -158,8 +158,8 @@ async function piece(repo, look, branch, { place, slug, isCheckedOut, pulls }) {
   const isLoose = isShared(look, name)
   const pushed = name ? await pushedTo(look, branch) : null
   const pull = name && name !== look.mainBranch ? await pullOf(look, branch, pushed, pulls) : null
-  const base = await baseOf(look, branch, { isLoose, pushed, pull })
-  return withWork(describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull }), look, base)
+  const { base, ...more } = await beginningOf(look, branch, { repo, isLoose, pushed, pull })
+  return withWork({ ...describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull }), ...more }, look, base)
 }
 
 /** Adds what changed between a commit and this piece of work. */
@@ -230,6 +230,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   pull,
   busy: isCheckedOut ? look.busy : null,
   into: pull?.into ?? look.mainBranch,
+  /** Without that branch, nobody can tell exactly what's new. It can be more or less than what's in here. */
+  isIntoHere: true,
   uncommitted: isCheckedOut ? look.files.length : 0,
   conflicts: isCheckedOut ? look.files.filter(({ isConflict }) => isConflict).length : 0,
   /** The files that were there before a task, by its ID. */
@@ -246,17 +248,17 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   problem: null
 })
 
-/** Where this work started. */
-async function baseOf(look, branch, { isLoose, pushed, pull }) {
-  const { folder, head } = { folder: look.folder, head: branch.head }
-  if (!head) return null
-  if (pull?.state === 'merged') {
-    // Its commits are in the main branch by now, so only the pull request knows where it started.
-    const merged = await mergeBase(folder, pull.baseHead, head)
-    if (merged) return merged
-  }
-  if (isLoose && branch.name) return pushed ? mergeBase(folder, pushed.head, head) : head
-  return startOf(look, branch, pull?.into)
+/** Where this work started, or null when there was nothing before it. And what to know about that. */
+async function beginningOf(look, { name, head }, { repo, isLoose, pushed, pull }) {
+  const { folder } = look
+  if (!head) return { base: null }
+  if (isLoose && name) return { base: pushed ? await startOf(folder, head, [pushed.head, await tipInOriginal(look, name)]) : head }
+  const base = pull && (await startOfPull(look, head, pull))
+  if (base) return { base }
+  // Until this computer has the branch that a pull request goes into, one of the usual ones is the best guess.
+  const tips = await tipsOf(look, [look.mainBranch, ...LONG_LIVED].filter((other) => other !== name))
+  if (tips.length) return { base: await startOf(folder, head, tips), isIntoHere: !pull }
+  return { base: head, isIntoHere: false, problem: `Nobody here knows the main branch of ${repo.name}, so the commits on its other branches are left out.` }
 }
 
 /** How far a branch is from where it was pushed to, and from its pull request. */

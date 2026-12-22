@@ -88,6 +88,10 @@ const LATER = {
   behind: (parts) => say('neutral', `Update ${listed(parts.map(named))}`, `${are(parts, 'It needs', 'They need')} the newest commits from ${listed([...new Set(parts.map(({ into }) => into))])} first.`),
   blocked: (parts) => say('neutral', `GitHub won't merge ${listed(parts.map(named))} yet`, are(parts, 'Its page there says why.', 'Their pages there say why.')),
   'not-here': (parts) => say('neutral', `Fetch ${listed(parts.map(({ repo }) => repo))}`, are(parts, "The pull request has commits that aren't in this folder.", "Their pull requests have commits that aren't in these folders."), inSourceControl),
+  'into-not-here': (parts) => {
+    const names = [...new Set(parts.map(({ into }) => into))]
+    return say('neutral', `Fetch ${listed(parts.map(({ repo }) => repo))}`, `${are(parts, 'Its pull request goes', 'Their pull requests go')} into ${listed(names)}, which ${are(names, "isn't", "aren't")} on this computer yet.`, inSourceControl)
+  },
   unknown: (parts) => say('neutral', `GitHub is still looking at ${listed(parts.map(named))}`),
   asking: (parts) => say('neutral', `Asking GitHub about ${listed(parts.map(({ repo }) => repo))}`),
   'no-answer': (parts) => say('neutral', `No word from GitHub about ${listed(parts.map(({ repo }) => repo))}`, "So nobody knows whether there's a pull request."),
@@ -161,8 +165,10 @@ export function approvalOf({ isApproved, isUndecided, run, parts }) {
   const names = (state) => parts.filter(({ approval }) => approval?.state === state).map(({ repo }) => repo)
   const [changed, outside] = [names('changed'), names('outside')]
   const partial = parts.filter(({ approval }) => approval?.isPartial).map(({ repo }) => repo)
+  const unsure = parts.filter(({ approval, isIntoHere }) => approval?.state === 'current' && !isIntoHere).map(({ repo }) => repo)
   const more = [
-    partial.length && `What was on the branch before the task isn't part of it, in ${listed(partial)}.`,
+    partial.length && `${listed(partial)} ${are(partial, 'has', 'have')} earlier commits that aren't part of it.`,
+    unsure.length && `${listed(unsure)} can have more by now.`,
     outside.length && `${listed(outside)} ${are(outside, "isn't", "aren't")} part of it.`
   ].filter(Boolean).join(' ')
   if (changed.length) return say('warning', 'Changed after the approval', `${who} approved an older version of ${listed(changed)}. ${more}`.trim())
@@ -188,6 +194,7 @@ export function notesOf(part, parts) {
     if (part.notInPull) add('warning', `${plural(part.notInPull, 'commit')} not in the pull request`)
     if (part.notInPull === null && !part.isAway) add('neutral', "This computer hasn't seen what's in the pull request")
     if (part.onlyInPull) add('neutral', `${plural(part.onlyInPull, 'commit')} only in the pull request`)
+    if (!part.isIntoHere && part.commits.length) add('neutral', `Compared with another branch, because ${pull.into} isn't here yet`)
     if (isOpen(part)) {
       if (pull.hasConflicts) add('danger', `Conflicts with ${pull.into}`)
       add(...{ passed: ['success', 'Checks passed'], failed: ['danger', `Checks failed${pull.checks.failed.length ? `: ${listed(pull.checks.failed.map(({ name }) => name), 3)}` : ''}`], running: ['accent', 'Checks running'], waiting: ['neutral', 'No checks yet'], none: ['neutral', 'No checks'] }[pull.checks.state] ?? ['neutral', 'Checks unknown'])
