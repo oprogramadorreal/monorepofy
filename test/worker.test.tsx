@@ -1,0 +1,129 @@
+// Run with `orca plugin test .`: these need the worker host that Orca ships.
+import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
+import { canWatch } from '../src/watch.mjs'
+import { deactivate, workerWith } from '../src/worker.mjs'
+import { commit, gitHub, home, isThere, manyRepos, newFolder, newTask, pull, read, write } from './helpers.mjs'
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+let worker: TestWorker
+afterEach(() => worker?.deactivate())
+
+/** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
+async function open(paths: string[], { pulls = {}, hostId = 'local' } = {}) {
+  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, multiRepoProjects: async () => [] }
+  const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces, truncated: false },
+      'workspace.readContext': { workspaceId: 'identity:0', branch: 'main', displayName: 'Workspace 0', terminals: [] },
+      'workspace.open': { opened: true },
+      'editor.open': { opened: true },
+      'commands.run': { ran: true }
+    }
+  })
+  worker = await mountWorker({ default: workerWith(cli, { ask: gitHub(pulls), runs: async () => [] }), deactivate }, { host })
+  return { cli, host }
+}
+
+async function until(isTrue: () => boolean) {
+  for (let i = 0; i < 200 && !isTrue(); i++) await sleep(25)
+  assert.ok(isTrue(), 'it never happened')
+}
+
+/** A task with one committed file in one repository, and one that isn't in the other. */
+function newWork() {
+  const folder = manyRepos('api', 'web')
+  const root = newTask(folder, 'login', ['api', 'web'])
+  const head = commit(`${root}/api`, { 'login.js': 'x\n' }, 'Add the login')
+  write(`${root}/web`, 'form.js', 'y\n')
+  return { folder, root, head }
+}
+const isChanged = ({ event }: { event: string }) => event === 'changed'
+
+test('opens a review of a change, and shows, marks and opens its files', async () => {
+  const { folder, root } = newWork()
+  const { host } = await open([root, folder])
+  const { workspace, view } = await worker.request('look', {})
+  assert.deepEqual([workspace?.name, view?.changes.map(({ title, repos }) => [title, repos])], ['Workspace 0', [['Workspace 0', ['api', 'web']]]])
+  const [card] = view!.changes
+  await worker.request('openReview', { id: card.id, parts: [], path: 'form.js' })
+  assert.deepEqual(host.callsOf('editor.open')[0], { workspaceId: 'identity:0', path: '.orca/monorepofy/Review.monorepofy' })
+
+  const text = read(root, '.orca/monorepofy/Review.monorepofy')
+  const outline: any = await worker.request('review.load', { text, view: 'all' })
+  assert.deepEqual(outline.parts.map((part: any) => [part.repo, part.groups[0].files.map(({ path, seen }: any) => [path, seen])]), [['api', [['login.js', 'new']]], ['web', [['form.js', 'new']]]])
+  assert.equal(outline.shown.path, 'form.js')
+  const file = { text, view: 'all', part: outline.parts[1].id, group: 'all', path: 'form.js' }
+  assert.match((await worker.request('review.patch', { ...file, isWhole: false }) as any).text, /^\+y$/m)
+  await worker.request('review.mark', { ...file, isViewed: true })
+  assert.equal((await worker.request('review.load', { text, view: 'all' }) as any).parts[1].groups[0].files[0].seen, 'viewed')
+  assert.equal((await worker.request('look', {})).view?.changes[0].size.viewed, 1)
+  await worker.request('review.open', file)
+  assert.deepEqual(host.callsOf('editor.open').at(-1), { workspaceId: 'identity:0', path: 'web/form.js' })
+  await assert.rejects(worker.request('review.patch', { ...file, path: '../../secret', isWhole: false }), /isn't part of the change/)
+  assert.deepEqual(worker.refusals, [])
+})
+
+test("a review file from somebody else can't show a folder that isn't a workspace", async () => {
+  const { root } = newWork()
+  const secret = newWork()
+  await open([root])
+  const load = (text: string) => worker.request('review.load', { text, view: 'all' })
+  await assert.rejects(load(JSON.stringify({ workspace: secret.root, id: 'task:x', parts: [] })), /no longer open in Orca/)
+  await assert.rejects(load('hello'), /doesn't say what to review/)
+  await assert.rejects(load(JSON.stringify({ workspace: root, id: 'task:nothing', parts: [] })), /nothing left to review/)
+})
+
+test('looks nowhere outside of this computer', async () => {
+  const { host } = await open([newFolder()], { hostId: 'ssh:server' })
+  assert.deepEqual(await worker.request('look', {}), { workspace: { id: 'identity:0', name: 'Workspace 0', isOnThisComputer: false }, view: null, againInMs: canWatch ? 30_000 : 5_000 })
+  await assert.rejects(worker.request('openReview', { id: 'x', parts: [] }), /only works with projects on this computer/)
+  assert.deepEqual(host.callsOf('editor.open'), [])
+})
+
+test('says when an agent changed something, and when GitHub answered', async () => {
+  const { folder, root, head } = newWork()
+  const pulls = { 'example/api': [pull({ branch: 'login', head })], 'example/web': [] }
+  await open([root, folder], { pulls })
+  const { view } = await worker.request('look', {})
+  assert.equal(view?.changes[0].pulls.all, 0)
+  await until(() => worker.posts.some(isChanged))
+  assert.equal((await worker.request('look', {})).view?.changes[0].pulls.all, 1)
+  if (!canWatch) return
+  await sleep(1500)
+  const before = worker.posts.filter(isChanged).length
+  write(`${root}/api`, 'more.js', 'x\n')
+  await until(() => worker.posts.filter(isChanged).length > before)
+  assert.equal((await worker.request('look', {})).view?.changes[0].size.files, 3)
+})
+
+test('the page hears about what the panel found first', async () => {
+  const { root } = newWork()
+  await open([root])
+  await worker.request('look', {})
+  await sleep(100)
+  const before = worker.posts.filter(isChanged).length
+  write(`${root}/api`, 'more.js', 'x\n')
+  // Pressing the button is quicker than the computer telling about a new file.
+  assert.equal((await worker.request('look', { isRefresh: true })).view?.changes[0].size.files, 3)
+  assert.ok(worker.posts.filter(isChanged).length > before)
+})
+
+test('goes to the workspace of a change before it opens Source Control', async () => {
+  const { folder, root } = newWork()
+  const { cli, host } = await open([folder, root])
+  await worker.request('openSourceControl', { root })
+  assert.deepEqual(host.calls.filter(({ method }) => /open|run/.test(method)).map(({ method, params }) => [method, params]), [['workspace.open', { workspaceId: 'identity:1' }], ['commands.run', { action: 'sidebar.sourceControl.toggle' }]])
+  await worker.request('openSourceControl', {})
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  await assert.rejects(worker.request('openWorkspace', { root: newFolder() }), /doesn't have this folder as a workspace/)
+  await worker.command('open')
+  assert.equal(cli.panelsOpened, 1)
+})
+
+test("puts the agents' server where Orca looks for it", async () => {
+  await open([newFolder()])
+  await until(() => isThere(`${home}/.monorepofy/mcp.mjs`))
+  assert.match(read(home!, '.monorepofy/mcp.mjs'), /^import "file:\/\/.*\/src\/mcp\.mjs"$/m)
+})

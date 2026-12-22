@@ -20,6 +20,7 @@ export function watchFolders(onChange) {
   let isLost = false
   let timer
   let since = 0
+  let isOver = false
 
   const tell = () => {
     const found = isLost ? null : [...paths]
@@ -46,6 +47,8 @@ export function watchFolders(onChange) {
      * @returns {string[]} The ones that it didn't watch before.
      */
     set(folders) {
+      // Somebody can still be busy when it's closed.
+      if (isOver) return []
       for (const folder of watchers.keys()) if (!folders.includes(folder)) stop(folder)
       const added = folders.filter((folder) => !watchers.has(folder))
       for (const folder of added) {
@@ -67,6 +70,7 @@ export function watchFolders(onChange) {
       return added
     },
     close() {
+      isOver = true
       clearTimeout(timer)
       for (const folder of [...watchers.keys()]) stop(folder)
     }

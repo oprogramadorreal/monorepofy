@@ -1,0 +1,196 @@
+// The tools that agents get, over MCP. An agent can see the work in every repository, and say what its
+// own change is about. Nothing here writes to a repository or to GitHub.
+import { readFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+import { describe } from './descriptions.mjs'
+import { reposIn } from './git.mjs'
+import { Problem } from './problem.mjs'
+import { readTask } from './project.mjs'
+import { afterDescribing, relatedTexts, report } from './report.mjs'
+import { LONG_LIVED } from './repository.mjs'
+import { Session } from './session.mjs'
+import { isInside } from './paths.mjs'
+
+/** Since 2026 every request says which version it speaks. Before that, both sides agreed on one at the start. */
+const VERSIONS = ['2026-07-28']
+const VERSIONS_WITH_START = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
+const META = 'io.modelcontextprotocol/'
+
+const serverInfo = { name: 'monorepofy', title: 'Monorepofy', version: JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')).version }
+
+/** How long an agent can keep the list of tools. It only depends on the folder. */
+const LIST_IS_FRESH_MS = 5 * 60_000
+
+/**
+ * @param {{ input: NodeJS.ReadableStream, output: NodeJS.WritableStream, folder: string, others?: object }} how
+ *   `others` is what the session asks, for the tests.
+ */
+export function serve({ input, output, folder, others }) {
+  const place = placeAt(folder)
+  /** The agent on the other side, when it said its name at the start. */
+  let agent = null
+  let session
+
+  const send = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+  const fail = (id, code, message, data) => send({ id, error: { code, message, ...(data && { data }) } })
+
+  const answers = {
+    async initialize({ protocolVersion, clientInfo }) {
+      agent = clientInfo?.name ?? null
+      const version = VERSIONS_WITH_START.includes(protocolVersion) ? protocolVersion : VERSIONS_WITH_START[0]
+      return { protocolVersion: version, capabilities: { tools: {} }, serverInfo, ...(await instructions()) }
+    },
+    'server/discover': async () => ({ supportedVersions: VERSIONS, capabilities: { tools: {} }, ...(await instructions()), ttlMs: LIST_IS_FRESH_MS, cacheScope: 'private' }),
+    ping: async () => ({}),
+    'tools/list': async (_, isNew) => ({ tools: (await place).repos.length > 1 ? TOOLS.map(({ run: _, ...tool }) => tool) : [], ...(isNew && { ttlMs: LIST_IS_FRESH_MS, cacheScope: 'private' }) }),
+    async 'tools/call'({ name, arguments: said = {}, _meta }) {
+      const tool = TOOLS.find((item) => item.name === name)
+      if (!tool) throw Object.assign(new Error(`There's no tool called ${name}.`), { code: -32602 })
+      session ??= new Session(folder, others)
+      try {
+        return { content: [{ type: 'text', text: await tool.run(said ?? {}, { session, by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent) }) }] }
+      } catch (error) {
+        if (!(error instanceof Problem)) process.stderr.write(`${error.stack}\n`)
+        return { content: [{ type: 'text', text: error.message }], isError: true }
+      }
+    }
+  }
+
+  async function instructions() {
+    const here = await place
+    return here.repos.length > 1 ? { instructions: howTo(here) } : {}
+  }
+
+  createInterface({ input }).on('line', async (line) => {
+    if (!line.trim()) return
+    let message
+    try {
+      message = JSON.parse(line)
+    } catch {
+      return fail(null, -32700, "This isn't JSON.")
+    }
+    const { id, method, params } = message ?? {}
+    // Without an ID, nobody waits for an answer.
+    if (id === undefined || id === null) return
+    const version = params?._meta?.[`${META}protocolVersion`]
+    if (version !== undefined && !VERSIONS.includes(version)) return fail(id, -32022, 'Unsupported protocol version', { supported: VERSIONS, requested: version })
+    if (!Object.hasOwn(answers, method)) return fail(id, -32601, `There's no method called ${method}.`)
+    try {
+      const isNew = version !== undefined || method === 'server/discover'
+      const result = await answers[method](params ?? {}, isNew)
+      send({ id, result: isNew ? { resultType: 'complete', ...result, _meta: { [`${META}serverInfo`]: serverInfo } } : result })
+    } catch (error) {
+      fail(id, error.code === -32602 ? error.code : -32603, error.message)
+    }
+  })
+}
+
+/** The repositories where the agent works. This has to be quick, because the agent waits for it to start. */
+async function placeAt(folder) {
+  const [repos, task] = await Promise.all([reposIn(folder), readTask(folder)])
+  return { repos, task }
+}
+
+/** Agents call themselves claude-code or codex-mcp-client. People don't. */
+function nameOf(client) {
+  if (!client) return null
+  const known = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini', copilot: 'Copilot' }
+  return known[Object.keys(known).find((name) => client.toLowerCase().includes(name))] ?? client.slice(0, 40)
+}
+
+const MOST_NAMES = 40
+
+/** Every agent in the folder reads this before anything else, so it's short. */
+function howTo({ repos, task }) {
+  const names = repos.length > MOST_NAMES ? `${repos.slice(0, MOST_NAMES).join(', ')} and ${repos.length - MOST_NAMES} more` : repos.join(', ')
+  const branch = task
+    ? `Every repository here is already on ${task.branch ? `the branch ${task.branch}, which` : 'a branch that'} Orca made for this task. Stay on it.`
+    : 'Before you edit, create a branch in each repository that you change, with the same name in all of them.'
+  return `This folder holds ${repos.length} Git repositories that belong together: ${names}. Each one keeps its own branches, commits and pull requests. The person you work with follows them as one change, in Orca's Monorepofy panel.
+
+When a task needs changes in more than one repository:
+1. ${branch}
+2. As soon as you know which repositories it takes, call describe_change: what the change is for, what each repository adds to it, and which ones have to be merged first. Call it again when that's different.
+3. Once their pull requests are open, call related_pull_requests and add each text to the description of its pull request.
+
+The changes tool shows what's going on in all of them, also in work that isn't yours. None of this asks you to commit, push or open a pull request: do that when the person wants it. If you only review or answer a question, don't describe anything.`
+}
+
+// ---- The tools ---------------------------------------------------------------------------------
+
+const text = (description) => ({ type: 'string', description })
+
+const TOOLS = [
+  {
+    name: 'changes',
+    title: 'See the work in every repository',
+    description: "Shows the changes that are going on in this project: what each repository adds, its branch, commits, files that aren't committed, pull request, checks and approvals, in the order they have to be merged, and what comes next. Look here before you start, so that you don't get in the way of other work, and before you say that you're done. It only reads.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    async run(_, { session }) {
+      return report(await lookAgain(session))
+    }
+  },
+  {
+    name: 'describe_change',
+    title: 'Say what a change is about',
+    description: "Tells the person what your change across repositories is for and how its parts fit together. It uses the branch that each repository is on now, so create the branches first. Call it once you know which repositories the change takes, and again when something is different: what you leave out stays as it was. It doesn't change any repository.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: text('A few words that say what the change does for the people who use it. For example: Let customers order the same things again.'),
+        why: text('Why somebody wants it, in one or two sentences.'),
+        repositories: {
+          type: 'array',
+          description: 'The repositories that the change touches.',
+          items: {
+            type: 'object',
+            properties: {
+              name: text('The folder of the repository.'),
+              what: text('What this repository adds to the change, in one sentence.'),
+              after: { type: 'array', items: { type: 'string' }, description: "The repositories that have to be merged before this one, because it doesn't work without them. Leave it out when the order doesn't matter." }
+            },
+            required: ['name', 'what'],
+            additionalProperties: false
+          }
+        }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run(said, { session, by }) {
+      const { project } = await lookAgain(session, { withGitHub: false })
+      const task = await readTask(project.here)
+      const { id } = await describe(said, { folder: project.folder, task: task && `task:${task.id}`, by, checkouts: checkoutsIn(session, project.here) })
+      return afterDescribing(await lookAgain(session), `described:${id}`)
+    }
+  },
+  {
+    name: 'related_pull_requests',
+    title: 'Link the pull requests of a change',
+    description: "Writes a short text for each pull request of the change that you described, which tells its readers about the others and the order to merge them in. Add each text to the description of its pull request with your own tools. This doesn't write anything to GitHub.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    async run(_, { session }) {
+      return relatedTexts(await lookAgain(session))
+    }
+  }
+]
+
+/** Agents don't ask often, so each time everything is read again. */
+async function lookAgain(session, { withGitHub = true } = {}) {
+  session.touchAll()
+  await session.look()
+  if (withGitHub) await session.askGitHub({ isUrgent: true })
+  return session.found
+}
+
+/** What's checked out where the agent works, by the name of the repository. */
+function checkoutsIn(session, here) {
+  const checkouts = new Map()
+  for (const { repo, looks } of session.seen.values()) {
+    const look = looks.map((item) => item.look).find(({ folder }) => isInside(folder, here))
+    if (look) checkouts.set(repo.name, { branch: look.branch, isLoose: look.branch === look.mainBranch || LONG_LIVED.includes(look.branch) })
+  }
+  return checkouts
+}

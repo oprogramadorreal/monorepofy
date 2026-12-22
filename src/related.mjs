@@ -17,14 +17,18 @@ export function relatedTo(change, part, visibility) {
   const known = change.parts.filter(({ how, pull, slug }) => how === 'described' && pull && slug)
   if (!part.pull || !known.includes(part)) return null
   const isPublic = (item) => visibility.get(item.slug) === 'public'
-  // Everybody can read a public one, so it never names what only some people know about.
-  const shown = isPublic(part) ? known.filter(isPublic) : known
+  // Everybody can read a public one, so it never names what only some people know about. When nobody
+  // knows who can read it, it counts as public.
+  const isForSome = ['private', 'internal'].includes(visibility.get(part.slug))
+  const shown = isForSome ? known : known.filter((item) => item === part || isPublic(item))
   if (shown.length < 2) return null
   const leftOut = known.filter((item) => !shown.includes(item))
   const isOrdered = change.hasOrder && shown.some(({ step }) => step !== shown[0].step)
   // The title was written for people who know every part of it.
   const title = leftOut.length ? 'a change in several repositories' : change.title
-  const items = shown.map((item) => `${isOrdered ? `${item.step - Math.min(...shown.map(({ step }) => step)) + 1}.` : '-'} ${nameOf(item)}${item === part ? ' (this one)' : ''}`)
+  // Counted without the ones that aren't there. A gap would tell on them.
+  const steps = [...new Set(shown.map(({ step }) => step))].sort((a, b) => a - b)
+  const items = shown.map((item) => `${isOrdered ? `${steps.indexOf(item.step) + 1}.` : '-'} ${nameOf(item)}${item === part ? ' (this one)' : ''}`)
   const text = [START, `Part of ${leftOut.length ? title : `**${escaped(title)}**`}. ${isOrdered ? 'Merge in this order:' : 'The pull requests belong together:'}`, '', ...items, END].join('\n')
   return { text, others: shown.filter((item) => item !== part).map(({ slug }) => slug), leftOut: leftOut.map(({ repo }) => repo) }
 }

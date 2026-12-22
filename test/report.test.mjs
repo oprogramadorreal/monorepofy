@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { groupWork } from '../src/changes.mjs'
+import { afterDescribing, relatedTexts, report } from '../src/report.mjs'
+import { pull } from './helpers.mjs'
+import { described, original, piece, project, run, TASK, task } from './pieces.mjs'
+
+const foundWith = (pieces, { here = project.here, github = {}, problems = [], ...more } = {}) => {
+  const place = { ...project, here, isTask: here !== project.folder }
+  return { project: place, ...groupWork({ pieces, project: place, ...more }), older: [], problems, github: { at: 1, problem: null, missing: [], isUsed: true, ...github }, visibility: new Map(), at: 1 }
+}
+const inTask = (more = {}) => foundWith(['api', 'web'].map((repo) => piece(repo, 'login', { place: task(), isEmpty: true, commits: [], files: [], ...more[repo] })), { here: TASK, ...more })
+const work = { isEmpty: false, commits: [{ id: 'h', title: 'Do it', agents: ['Claude'] }], files: [{ path: 'app.js', status: 'M', added: 1, removed: 1 }] }
+
+test("a task where nobody did anything yet is the agent's own", () => {
+  assert.match(report(inTask()), /^# shop\n4 repositories\. This folder is the workspace of one task\.\n\n## In this workspace\n### login\nNext: Nothing changed yet\.\nNothing changed in api and web\.\n/)
+})
+
+test("tells an agent about its own work first, and about everybody else's in a line", () => {
+  const pieces = [
+    piece('api', 'login', { place: original, uncommitted: 1, files: [{ path: 'app.js', status: 'M', added: 1, removed: 1, isLoose: true }] }), piece('web', 'faster', { place: null }), piece('docs', 'main', { place: original, uncommitted: 2, commits: [] }),
+    piece('web', 'done', { isAway: true, isEmpty: true, notInPull: 0, pull: pull({ state: 'merged', title: 'New footer' }) })
+  ]
+  const text = report(foundWith(pieces, { runs: [run({ status: 'running', rounds: [], title: 'Fix the login on phones' })], problems: ["Git can't read shared."], github: { problem: "GitHub didn't answer in time." } }))
+  assert.equal(text, `# shop
+4 repositories. This is the original folder.
+
+## Checked out here
+### login
+Next: Commit what's left in api. 1 file isn't in a commit yet.
+- api, on login: Do it
+   1 file (+1 −1), 1 commit.
+   1 file not committed. Not pushed.
+   Not committed: app.js
+
+## Other work
+- faster (web). Open a pull request for web. Do it in Source Control, or ask the agent.
+
+## Not on a branch yet
+- docs: 2 files on main: app.js
+
+## Just started
+- Fix the login on phones, by Claude
+
+## Finished
+- New footer (web)
+
+## Without changes
+shared
+
+## Problems
+- Git can't read shared.
+- GitHub didn't answer in time. What's here about pull requests can be old or missing.`)
+})
+
+test('says why there is nothing to link', () => {
+  const refuses = (found, expected) => assert.throws(() => relatedTexts(found), expected)
+  refuses(inTask({ api: work }), /Call describe_change first/)
+  const descriptions = [described({ task: 'task:login', repositories: [{ name: 'api', branch: 'login', what: 'x', after: [] }, { name: 'web', branch: 'login', what: 'x', after: [] }] })]
+  refuses(inTask({ api: work, web: work, descriptions }), /at least two open pull requests of the same change\. Without one: api and web\./)
+  refuses(inTask({ api: work, descriptions, github: { problem: "GitHub didn't answer in time." } }), /GitHub didn't answer in time\. Without GitHub, nobody knows/)
+})
+
+test('a description of work that is nowhere to be seen is still saved', () => {
+  assert.match(afterDescribing(inTask(), 'described:other'), /^Saved\. It shows up once something changes/)
+})

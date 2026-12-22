@@ -59,7 +59,8 @@ function read(file) {
  *   `checkouts` is what's checked out where the agent works, by the name of the repository.
  */
 export async function describe(said, { folder, task, by, checkouts, now = Date.now() }) {
-  const parts = (said.repositories ?? []).map((part) => checkPart(part, checkouts, task))
+  if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
+  const parts = (said.repositories ?? []).map((part) => checkPart(part ?? {}, checkouts, task))
   const title = oneLine(said.title, 'title')
   const why = long(said.why, 'why')
   return withLock(async () => {

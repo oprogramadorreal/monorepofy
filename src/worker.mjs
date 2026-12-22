@@ -20,7 +20,8 @@ const MOST_SESSIONS = 4
 /** How soon an open panel asks again. That keeps the pull requests fresh, and Linux needs it for everything. */
 const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
 
-let watcher
+/** Ends what the last start of the worker left running. */
+let stop = () => {}
 
 /**
  * `cli` is Orca's command line, and `orca` is what Orca gives a plugin.
@@ -30,14 +31,15 @@ export const workerWith = (cli, others = {}) => (orca) => {
   /** One for each project that somebody looked at, the newest first. */
   const sessions = []
 
-  watcher?.close()
-  watcher = watchFolders((paths) => {
+  stop()
+  const watcher = watchFolders((paths) => {
     for (const session of sessions) {
       if (!paths) session.touchAll()
       const isMine = !paths || paths.map((path) => session.touch(path) || isInside(path, homeFolder()) || isInside(path, runsFolder())).includes(true)
       if (isMine) void refresh(session)
     }
   })
+  stop = () => watcher.close()
 
   /** Watches every project that somebody looked at, and what agents write down about the work. */
   function follow(session, places = session.places()) {
@@ -63,27 +65,35 @@ export const workerWith = (cli, others = {}) => (orca) => {
     session.opened = folder
     if (isRefresh) session.touchAll()
     await session.look({ isWatched: canWatch })
+    tell(session)
     follow(session)
     return session
   }
 
-  /** Looks again, and tells the panel and the page when there's something new to see. */
   async function refresh(session) {
-    const before = markOf(session.found)
     try {
       await session.look({ isWatched: canWatch })
+      tell(session)
       follow(session)
     } catch (error) {
       orca.log(`Couldn't look at ${session.opened}: ${error.message}`)
     }
-    if (markOf(session.found) !== before) tellEverybody()
     void askGitHub(session)
   }
 
   async function askGitHub(session, isUrgent = false) {
-    const before = markOf(session.found)
-    const hasAsked = await session.askGitHub({ isUrgent })
-    if (hasAsked && markOf(session.found) !== before) tellEverybody()
+    if (await session.askGitHub({ isUrgent })) tell(session)
+  }
+
+  /**
+   * Tells the panel and the page when there's something new to see. Whoever asked and found it knows
+   * already, but the other one doesn't.
+   */
+  function tell(session) {
+    const mark = markOf(session.found)
+    const isNews = session.told !== undefined && session.told !== mark
+    session.told = mark
+    if (isNews) tellEverybody()
   }
 
   const tellEverybody = () => orca.panels.post('changed', null)
@@ -206,9 +216,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
 export default workerWith(realOrca)
 
-export function deactivate() {
-  watcher?.close()
-}
+export const deactivate = () => stop()
 
 const isLocal = ({ hostId, path }) => (hostId ?? 'local') === 'local' && !/^[\\/]{2}wsl/i.test(path)
 

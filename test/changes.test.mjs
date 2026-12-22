@@ -1,25 +1,9 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import test from 'node:test'
 import { groupWork, mergedTooSoon, nextInOrder, obstacles, stepsOf, waitsFor } from '../src/changes.mjs'
 import { pull } from './helpers.mjs'
+import { described, original, piece, project, run, TASK, task } from './pieces.mjs'
 
-const SHOP = join('/code', 'shop')
-const project = { folder: SHOP, here: SHOP }
-const TASK = join('/tasks', 'login')
-const task = (id = 'login') => ({ kind: 'task', id: `task:${id}`, root: join('/tasks', id), name: id })
-const original = { kind: 'original', id: 'original', root: null, name: null }
-
-/** A piece of work with one changed file, unless it says something else. */
-function piece(repo, branch, more = {}) {
-  const place = more.place ?? null
-  return {
-    id: [repo, branch ?? '', place?.id ?? ''].join('\n'), repo, about: null, branch, place, folder: join(place?.root ?? SHOP, repo), isCheckedOut: Boolean(place), isLoose: !branch || branch === 'main',
-    isAway: false, slug: `example/${repo}`, pull: null, busy: null, into: 'main', uncommitted: 0, conflicts: 0, fromBefore: [], github: 'known', pushed: null, base: 'b', head: 'h',
-    commits: [{ id: 'h', title: 'Do it', agents: [] }], files: [{ path: 'app.js' }], isEmpty: false, changedAt: 1, problem: null, notPushed: null, notHere: 0, notInPull: null, onlyInPull: null, ...more
-  }
-}
-const described = (more) => ({ id: 'rename-1a2b', project: SHOP, task: null, title: 'Rename the seller', why: '', by: 'Claude', createdAt: 1, updatedAt: 1, repositories: [], ...more })
 const names = (change) => change.parts.map(({ repo, how }) => `${repo} ${how}`)
 
 test('what an agent said is stronger than the task, and the task is stronger than a name', () => {
@@ -53,11 +37,6 @@ test('work that is not on a branch of its own is never guessed into a change', (
   const { changes, notOnABranch } = groupWork({ pieces, project })
   assert.deepEqual(changes, [])
   assert.deepEqual(notOnABranch.map(({ repo }) => repo), ['api', 'web'])
-})
-
-const run = (more) => ({
-  id: 'login-1a2b', title: 'Fix the login', folder: SHOP, status: 'approved', createdAt: 1, lead: 'Claude', reviewers: ['Codex'], maxRounds: 3, start: null,
-  rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'login', base: 'b' }] }], ...more
 })
 
 test('puts together what was reviewed together, whatever the branches are called', () => {

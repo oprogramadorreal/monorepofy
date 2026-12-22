@@ -31,6 +31,9 @@ export function write(folder, file, text) {
   return path
 }
 
+export const read = (folder, file) => readFileSync(join(folder, file), 'utf8')
+export const home = process.env.HOME
+
 /** Commits everything that's there, and answers with the commit. */
 export function commit(folder, files = {}, message = 'Change something') {
   for (const [file, text] of Object.entries(files)) write(folder, file, text)
