@@ -54,7 +54,15 @@ test('never calls something ready when nobody knows', () => {
 })
 
 test('warns when something was merged before what it needs', () => {
-  assert.deepEqual(next({ api: open(1), web: { ...open(2, { state: 'merged' }), after: ['api'] } }), ['warning', 'web was merged too soon', "It needs api, which isn't in yet."])
+  const web = { ...open(2, { state: 'merged' }), after: ['api', 'docs'] }
+  assert.deepEqual(next({ api: open(1), docs: open(3, { state: 'merged' }), web }), ['warning', 'web was merged too soon', "It needs api, which isn't in yet."])
+  assert.equal(next({ api: open(1), docs: open(3), web })[2], "It needs api and docs, which aren't in yet.")
+  // Git can see that web is in main. Whether the other one is, only GitHub knows.
+  const landed = { isEmpty: true, commits: [], hasLanded: true, after: ['api'] }
+  assert.equal(next({ api: { github: 'asking' }, web: landed })[1], 'Asking GitHub about api')
+  assert.equal(next({ api: open(1, { isOld: true }), web: landed })[1], 'No word from GitHub about api #1')
+  // This one was in on time, and there's more to do since.
+  assert.equal(next({ api: { ...open(1, { state: 'merged' }), notInPull: 1 }, web: { ...web, after: ['api'] } })[1], 'Open a pull request for api')
 })
 
 test('something that others wait for was closed', () => {

@@ -146,7 +146,7 @@ test('a run in a task folder belongs to that task, even before the first round',
   assert.deepEqual([change.id, change.run?.id], ['task:login', 'login-1a2b'])
 })
 
-const parts = (...list) => list.map(([repo, after = [], more = {}]) => ({ repo, after, isMerged: false, isClosed: false, ...more }))
+const parts = (...list) => list.map(([repo, after = [], more = {}]) => ({ repo, after, isMerged: false, isClosed: false, github: 'known', ...more }))
 
 test('counts who goes first', () => {
   const steps = (list) => Object.fromEntries(stepsOf(list))

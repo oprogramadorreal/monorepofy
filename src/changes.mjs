@@ -265,8 +265,11 @@ export function obstacles(part) {
 /** The repositories that have to be merged before this one and aren't yet. */
 export const waitsFor = (part, parts) => part.after.filter((name) => parts.some((other) => other.repo === name && !other.isMerged))
 
+/** What this one needs, and surely isn't in yet. Only GitHub knows what was merged there, and new work after a merge is another story. */
+export const missingFor = (part, parts) => parts.filter(({ repo, isMerged, github, pull }) => part.after.includes(repo) && !isMerged && pull?.state !== 'merged' && (github === 'local' || (github === 'known' && !pull?.isOld)))
+
 /** What was merged although something it needs wasn't. */
-export const mergedTooSoon = ({ parts }) => parts.filter((part) => part.isMerged && waitsFor(part, parts).length)
+export const mergedTooSoon = ({ parts }) => parts.filter((part) => part.isMerged && missingFor(part, parts).length)
 
 /** What was closed without a merge although something else still waits for it. */
 export const closedTooSoon = ({ parts }) => parts.filter((part) => part.isClosed && parts.some((other) => !other.isMerged && !other.isClosed && other.after.includes(part.repo)))

@@ -13,18 +13,21 @@ const later = { head: 'newer' }
 
 const nothing = { isEmpty: true, commits: [], files: [] }
 
-/** Only `ready` can be merged, and what's `approved` is exactly the commit that the reviewers looked at. */
+/**
+ * Only `ready` can be merged, and what's `approved` is exactly the commit that the reviewers looked at. It's
+ * `unsure` when it can be in already, as far as anybody can tell from here.
+ */
 const STATES = {
   'not started': { ...nothing, isApproved: true },
   'merged by hand': { ...nothing, hasLanded: true, isDone: true, isApproved: true },
   'thrown away': { ...nothing, isAway: true, isGone: true },
-  'thrown away, while asking GitHub': { ...nothing, isAway: true, github: 'asking', isApproved: true },
+  'thrown away, while asking GitHub': { ...nothing, isAway: true, github: 'asking', isApproved: true, isUnsure: true },
   ready: { ...pushed(), isReady: true, isApproved: true },
   'without checks': { ...checks('none'), isReady: true, isApproved: true },
   'approved on GitHub': { ...pushed({ review: 'approved' }), isReady: true, isApproved: true },
   merged: { ...pushed({ state: 'merged' }), isDone: true, isApproved: true },
   'merged, with an old answer': { ...pushed({ state: 'merged', isOld: true }), isDone: true, isApproved: true },
-  'merged, and then more': pushed({ state: 'merged' }, { ...later, notInPull: 1 }),
+  'merged, and then more': pushed({ state: 'merged' }, { ...later, notInPull: 1, isUnsure: true }),
   closed: { ...pushed({ state: 'closed' }), isClosed: true, isApproved: true },
   'closed, and then more': pushed({ state: 'closed' }, { ...later, notInPull: 1 }),
   draft: { ...pushed({ state: 'draft' }), isApproved: true },
@@ -39,7 +42,7 @@ const STATES = {
   behind: { ...pushed({ canMerge: 'behind' }), isApproved: true },
   blocked: { ...pushed({ canMerge: 'no' }), isApproved: true },
   'GitHub is still thinking': { ...pushed({ canMerge: 'unknown' }), isApproved: true },
-  'an old answer': pushed({ isOld: true }),
+  'an old answer': pushed({ isOld: true }, { isUnsure: true }),
   'not pushed': pushed({ head: 'older' }, { notInPull: 1 }),
   'more on GitHub': pushed({ head: 'newer' }, { onlyInPull: 1 }),
   'something unknown on GitHub': pushed({ head: 'newer' }, { notInPull: null, onlyInPull: null }),
@@ -49,9 +52,9 @@ const STATES = {
   'in the middle of a merge': { ...pushed({}, { busy: 'merge', conflicts: 1, uncommitted: 1 }) },
   'without a pull request': { isApproved: true },
   'without a remote': { github: 'local', isApproved: true },
-  'on another server': { github: 'elsewhere', isApproved: true },
-  'asking GitHub': { github: 'asking', isApproved: true },
-  'no word from GitHub': { github: 'unknown', isApproved: true }
+  'on another server': { github: 'elsewhere', isApproved: true, isUnsure: true },
+  'asking GitHub': { github: 'asking', isApproved: true, isUnsure: true },
+  'no word from GitHub': { github: 'unknown', isApproved: true, isUnsure: true }
 }
 const names = Object.keys(STATES)
 /** Enough of them for three at a time. */
@@ -90,6 +93,9 @@ function check(states, orderName) {
   }
   // No false alarm either.
   if (all(({ isReady }) => isReady)) assert.equal(next.tone, 'success', about)
+  const isOut = (repo) => states[repo] && ['isDone', 'isGone', 'isUnsure'].every((name) => !stateOf(repo)[name])
+  const isEarly = parts.some(([repo]) => stateOf(repo).isDone && (order[repo] ?? []).some(isOut))
+  assert.equal(next.title.includes('too soon'), isEarly && !change.isFinished, about)
   assert.equal(approval.tone === 'success', all(({ isApproved }) => isApproved), about)
 }
 

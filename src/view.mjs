@@ -1,6 +1,6 @@
 // What people and agents read about the work: what each repository adds, what's missing, and what comes
 // next. It's told what's known, and asks nobody.
-import { closedTooSoon, mergedTooSoon, nextInOrder, obstacles, waitsFor } from './changes.mjs'
+import { closedTooSoon, mergedTooSoon, missingFor, nextInOrder, obstacles, waitsFor } from './changes.mjs'
 import { isRunning } from './collab.mjs'
 import { isSame } from './paths.mjs'
 
@@ -126,7 +126,10 @@ export function nextOf(change, now = Date.now()) {
   if (!open.length) return finishedLine(parts)
   if (change.isUndecided) return say('warning', "The agents didn't agree", `They stopped after ${plural(run.rounds.length, 'round')}. The lead's tab has both sides, and you decide.`)
   const [early] = mergedTooSoon(change)
-  if (early) return say('warning', `${early.repo} was merged too soon`, `It needs ${listed(waitsFor(early, parts))}, which isn't in yet.`, onGitHub(parts.filter(({ repo }) => waitsFor(early, parts).includes(repo))))
+  if (early) {
+    const missing = missingFor(early, parts)
+    return say('warning', `${early.repo} was merged too soon`, `It needs ${listed(missing.map(({ repo }) => repo))}, which ${are(missing, "isn't", "aren't")} in yet.`, onGitHub(missing))
+  }
   const [closed] = closedTooSoon(change)
   if (closed) {
     const waiting = open.filter(({ after }) => after.includes(closed.repo)).map(({ repo }) => repo)
