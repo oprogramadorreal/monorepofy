@@ -57,6 +57,27 @@ test('warns when something was merged before what it needs', () => {
   assert.deepEqual(next({ api: open(1), web: { ...open(2, { state: 'merged' }), after: ['api'] } }), ['warning', 'web was merged too soon', "It needs api, which isn't in yet."])
 })
 
+test('something that others wait for was closed', () => {
+  const closed = open(1, { state: 'closed' })
+  assert.deepEqual(next({ api: closed, web: { ...open(2), after: ['api'] } }), ['warning', 'api #1 was closed', 'web needs it. Open it again, or ask the agent to describe web without it.'])
+  assert.deepEqual(next({ api: closed, web: { ...open(2), after: ['api'] }, docs: { ...open(3), after: ['api', 'web'] } })[2], 'web and docs need it. Open it again, or ask the agent to describe web and docs without it.')
+  // Nobody needs it anymore.
+  assert.deepEqual(next({ api: closed, web: open(2) }).slice(0, 2), ['success', 'web #2 is ready to merge'])
+})
+
+test('says which ones the others wait for', () => {
+  const parts = { api: open(1), docs: open(2), web: { ...open(3), after: ['api'] } }
+  assert.deepEqual(next(parts), ['success', 'Merge api #1 and docs #2 first', 'web waits for api.'])
+  assert.deepEqual(next({ ...parts, web: { ...open(3), after: ['api', 'docs'] } })[2], 'web waits for them.')
+})
+
+test('an answer from before is no reason to merge', () => {
+  const old = open(1, { isOld: true })
+  assert.deepEqual(next({ api: old }), ['neutral', 'No word from GitHub about api #1', 'It was ready to merge when it last answered. That can have changed.'])
+  assert.equal(next({ api: open(1, { isOld: true, checks: { state: 'failed', failed: [] } }) })[1], 'Checks failed in api #1')
+  assert.equal(next({ api: open(1, { isOld: true, state: 'merged' }) })[1], 'Merged')
+})
+
 test('says where a review is, until nobody works on it anymore', () => {
   const running = (more) => ({ runs: [run({ status: 'running', folder: SHOP, rounds: [], ...more })] })
   const round = (result) => ({ rounds: [{ number: 2, result, commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }] })
@@ -92,6 +113,9 @@ test('an approval says what it is still worth', () => {
   assert.deepEqual(approval({ api: {} }), ['success', 'Approved by Codex', 'Exactly as it is now.'])
   assert.deepEqual(approval({ api: {}, web: {} }), ['neutral', 'Approved by Codex', "web isn't part of it."])
   assert.deepEqual(approval({ api: { head: 'later' }, web: {} }), ['warning', 'Changed after the approval', "Codex approved an older version of api. web isn't part of it."])
+  // It's about the newest commit, and that one still has to get there.
+  assert.deepEqual(approval({ api: { ...open(1, { head: 'older' }), notInPull: 1 } }), ['neutral', 'Approved by Codex', "The pull request of api doesn't have all of it yet."])
+  assert.deepEqual(approval({ api: open(1, { head: 'h', isOld: true }) }), ['neutral', 'Approved by Codex', 'api can have more by now.'])
   assert.equal(approvalOf(changeOf({ api: {} })), null)
 })
 

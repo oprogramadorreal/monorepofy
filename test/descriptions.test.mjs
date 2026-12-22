@@ -58,8 +58,18 @@ test('a file that nobody can read is as good as none', () => {
   const folder = newFolder()
   write(process.env.HOME, '.monorepofy/changes/broken.json', '{')
   write(process.env.HOME, '.monorepofy/changes/strange.json', JSON.stringify({ id: 1, project: folder }))
-  write(process.env.HOME, '.monorepofy/changes/old.json', JSON.stringify({ id: 'old', project: folder, title: 'Old', repositories: [{ name: 'api', branch: 'x', after: [7, 'web'] }, { name: 8 }] }))
-  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: ['web'] }] }])
+  write(process.env.HOME, '.monorepofy/changes/old.json', JSON.stringify({ id: 'old', project: folder, title: 'Old', repositories: [{ name: 'api', branch: 'x' }, { name: 8 }] }))
+  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: [] }] }])
+})
+
+test('an order that somebody wrote by hand only counts when it is one', () => {
+  const orderIn = (after) => {
+    const folder = newFolder()
+    write(process.env.HOME, '.monorepofy/changes/by-hand.json', JSON.stringify({ id: 'by-hand', project: folder, title: 'By hand', repositories: ['api', 'web'].map((name) => ({ name, branch: 'x', after: after[name] })) }))
+    return descriptionsFor(folder)[0].repositories.map((part) => part.after)
+  }
+  assert.deepEqual(orderIn({ web: ['api'] }), [[], ['api']])
+  for (const after of [{ api: ['web'], web: ['api'] }, { api: ['api'] }, { api: [7] }, { api: ['app'], web: ['api'] }]) assert.deepEqual(orderIn(after), [[], []])
 })
 
 test('what nobody touched for half a year goes when somebody writes something new', async () => {

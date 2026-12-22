@@ -31,6 +31,9 @@ function read(file) {
   try {
     const { id, project, task, title, why, by, chats, createdAt, updatedAt, repositories } = JSON.parse(readIfThere(file))
     if (typeof id !== 'string' || typeof project !== 'string' || typeof title !== 'string' || !Array.isArray(repositories)) return null
+    const parts = repositories
+      .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
+      .map(({ name, branch, what, after }) => ({ name, branch, what: what ?? '', after: Array.isArray(after) ? after : [] }))
     return {
       id,
       project,
@@ -41,12 +44,20 @@ function read(file) {
       chats: Array.isArray(chats) ? chats : [],
       createdAt: Number(createdAt) || 0,
       updatedAt: Number(updatedAt) || 0,
-      repositories: repositories
-        .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
-        .map(({ name, branch, what, after }) => ({ name, branch, what: what ?? '', after: Array.isArray(after) ? after.filter((other) => typeof other === 'string') : [] }))
+      repositories: isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] }))
     }
   } catch {
     return null
+  }
+}
+
+/** Nobody can describe an order without a first one, but anybody can change the file. */
+function isOrder(parts) {
+  try {
+    checkOrder(parts)
+    return true
+  } catch {
+    return false
   }
 }
 

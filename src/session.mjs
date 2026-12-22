@@ -123,7 +123,8 @@ export class Session {
       older: read.flatMap((item) => item.older),
       problems: [...seen.map(({ repo, problem }) => ({ repo: repo.name, text: problem })), ...pieces.map(({ repo, problem }) => ({ repo, text: problem }))].filter(({ text }) => text),
       github: { at: pulls.at, missing: pulls.missing, problem: pulls.problem, isUsed: seen.some((item) => slugsOf(item).length) },
-      visibility: new Map([...pulls.repos].map(([slug, { visibility }]) => [slug, visibility])),
+      // Who can read a repository can change, so an old answer is as good as none.
+      visibility: new Map([...pulls.repos.values()].filter(({ isOld }) => !isOld).map(({ name, visibility }) => [name, visibility])),
       at: now
     }
     return this.found
@@ -198,10 +199,12 @@ export class Session {
     if (!wanted.length || (isFresh && !isUrgent)) return false
     Object.assign(this.pulls, { question: mark, askedAt: now })
     const { repos, missing, problem } = await this.others.ask(wanted).catch(({ message }) => ({ repos: new Map(), missing: [], problem: `Couldn't read what GitHub answered. ${message}` }))
+    // Something can have happened there since, so these are only good to look at.
+    const before = [...this.pulls.repos].map(([slug, repo]) => [slug, { ...repo, isOld: true }])
     this.pulls = {
       ...this.pulls,
       at: repos.size ? now : this.pulls.at,
-      repos: problem ? new Map([...this.pulls.repos, ...repos]) : repos,
+      repos: problem ? new Map([...before, ...repos]) : repos,
       missing: problem && !repos.size ? this.pulls.missing : missing,
       problem
     }
@@ -213,7 +216,7 @@ export class Session {
     const known = slugsOf(item).map((slug) => this.pulls.repos.get(slug)).filter(Boolean)
     const names = new Set(known.map(({ name }) => name.toLowerCase()))
     // Somebody else's copy of the repository can have a branch with the same name.
-    return known.flatMap(({ pulls }) => pulls).filter(({ from }) => from && names.has(from.toLowerCase()))
+    return known.flatMap(({ name, pulls, isOld = false }) => pulls.map((pull) => ({ ...pull, repo: name, isOld }))).filter(({ from }) => from && names.has(from.toLowerCase()))
   }
 }
 

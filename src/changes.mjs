@@ -200,16 +200,14 @@ function placeOf(parts) {
 export function stepsOf(parts) {
   const names = new Set(parts.map(({ repo }) => repo))
   const steps = new Map()
-  const stepOf = ({ repo, after }, above) => {
+  const stepOf = ({ repo, after }) => {
     if (steps.has(repo)) return steps.get(repo)
-    // A circle has no first one. `describe` refuses it, but the file can say anything.
-    if (above.includes(repo)) return 1
-    const before = after.filter((name) => names.has(name) && name !== repo).map((name) => stepOf(parts.find((part) => part.repo === name), [...above, repo]))
+    const before = after.filter((name) => names.has(name)).map((name) => stepOf(parts.find((part) => part.repo === name)))
     const step = 1 + Math.max(0, ...before)
     steps.set(repo, step)
     return step
   }
-  for (const part of parts) stepOf(part, [])
+  for (const part of parts) stepOf(part)
   return steps
 }
 
@@ -219,12 +217,15 @@ export function stepsOf(parts) {
  */
 function standingOf(part, round, run, project) {
   const commit = round.commits.find((item) => isPiece(part, item, run, project))
-  if (!commit) return { state: 'outside', commit: null, isPartial: false }
-  // What GitHub would merge counts as much as what's here.
-  const isCurrent = part.head === commit.id && !part.uncommitted && (!part.pull || part.pull.head === commit.id)
+  if (!commit) return { state: 'outside', commit: null, isPartial: false, isInPull: true }
+  // What GitHub would merge counts as much as what's here. It can also be behind, until somebody pushes.
+  const isInPull = !part.pull || part.pull.head === commit.id
+  const isOnItsWay = part.notInPull > 0 && !part.onlyInPull
+  const isCurrent = part.head === commit.id && !part.uncommitted && (isInPull || isOnItsWay)
   // The reviewers looked at what comes after one commit. The work can have more: on a branch that was already
   // there when the task started, or when its pull request goes into another branch by now.
-  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial: part.commits.some(({ id }) => id === commit.base) || part.otherCommits.includes(commit.base) }
+  const isPartial = part.commits.some(({ id }) => id === commit.base) || part.otherCommits.includes(commit.base)
+  return { state: isCurrent ? 'current' : 'changed', commit: commit.id, isPartial, isInPull }
 }
 
 // ---- What's next -------------------------------------------------------------------------------
@@ -254,6 +255,7 @@ export function obstacles(part) {
   if (!found.length && pull.canMerge === 'behind') found.push('behind')
   if (!found.length && pull.canMerge === 'no') found.push('blocked')
   if (!found.length && pull.canMerge === 'unknown') found.push('unknown')
+  if (!found.length && pull.isOld) found.push('old-answer')
   return found
 }
 
@@ -262,6 +264,9 @@ export const waitsFor = (part, parts) => part.after.filter((name) => parts.some(
 
 /** What was merged although something it needs wasn't. */
 export const mergedTooSoon = ({ parts }) => parts.filter((part) => part.isMerged && waitsFor(part, parts).length)
+
+/** What was closed without a merge although something else still waits for it. */
+export const closedTooSoon = ({ parts }) => parts.filter((part) => part.isClosed && parts.some((other) => !other.isMerged && !other.isClosed && other.after.includes(part.repo)))
 
 /** The ones whose turn it is. Whether they can be merged is another question, see `obstacles`. */
 export function nextInOrder({ parts, hasOrder }) {

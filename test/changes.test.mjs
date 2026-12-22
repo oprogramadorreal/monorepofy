@@ -44,7 +44,8 @@ test('puts together what was reviewed together, whatever the branches are called
   const pieces = [piece('api', 'login', { place: original }), piece('web', 'sign-in', { place: original })]
   const { changes: [change] } = groupWork({ pieces, project, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
   assert.deepEqual([change.title, names(change)], ['Fix the login', ['api run', 'web run']])
-  assert.deepEqual(change.parts.map(({ approval }) => approval), [{ state: 'current', commit: 'h', isPartial: false }, { state: 'current', commit: 'h', isPartial: false }])
+  const approval = { state: 'current', commit: 'h', isPartial: false, isInPull: true }
+  assert.deepEqual(change.parts.map((part) => part.approval), [approval, approval])
 })
 
 const asItWas = { head: 'h', branch: 'main', changes: {} }
@@ -101,6 +102,9 @@ test('an approval is only for the commits of the round that got it', () => {
   assert.deepEqual(approval({ uncommitted: 1, ...withEarlierFile('another-3c4d') }), { api: 'changed', web: 'outside' })
   // Somebody pushed from another computer.
   assert.deepEqual(approval({ pull: pull({ head: 'pushed later' }) }), { api: 'changed', web: 'outside' })
+  assert.deepEqual(approval({ pull: pull({ head: 'pushed later' }), notInPull: 1, onlyInPull: 1 }), { api: 'changed', web: 'outside' })
+  // The other way around, it's only not there yet.
+  assert.deepEqual(approval({ pull: pull({ head: 'pushed before' }), notInPull: 1, onlyInPull: 0 }), { api: 'current', web: 'outside' })
   // A blocked round about both, and then an approved one about only one of them.
   const both = [{ repo: 'api', id: 'old', branch: 'login' }, { repo: 'web', id: 'h', branch: 'login' }]
   assert.deepEqual(approval({}, [{ number: 1, result: 'blocked', commits: both }, { number: 2, result: 'approved', commits: [both[0]].map((item) => ({ ...item, id: 'h' })) }]), { api: 'current', web: 'outside' })
@@ -148,8 +152,6 @@ test('counts who goes first', () => {
   const steps = (list) => Object.fromEntries(stepsOf(list))
   assert.deepEqual(steps(parts(['web', ['api']], ['docs', ['web', 'api']], ['api', ['shared']], ['shared'])), { shared: 1, api: 2, web: 3, docs: 4 })
   assert.deepEqual(steps(parts(['web', ['api']], ['docs', ['api']], ['api'])), { api: 1, web: 2, docs: 2 })
-  // A circle can only come from a file that somebody wrote by hand. It must not hang.
-  assert.equal(stepsOf(parts(['a', ['b']], ['b', ['a']])).size, 2)
 })
 
 test('knows whose turn it is, and what was merged too soon', () => {

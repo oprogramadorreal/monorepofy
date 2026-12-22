@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
+import { nextOf } from '../src/view.mjs'
 import { commit, git, gitHub, linesOf, manyRepos, newFolder, newRepo, openSession, pull, push } from './helpers.mjs'
 
 const DAY_MS = 24 * 60 * 60_000
@@ -77,18 +78,29 @@ test('asks GitHub again after a push, but not every time', async () => {
   assert.equal(times, 4)
 })
 
-test('keeps what GitHub said before when it does not answer', async () => {
+test('keeps what GitHub said before when it does not answer, but nothing is ready because of that', async () => {
   const folder = manyRepos('api', 'web')
   const api = join(folder, 'api')
   git(api, 'switch', '-qc', 'login')
   const head = commit(api, { 'login.js': 'x\n' })
   const session = openSession(folder, { 'example/api': [pull({ branch: 'login', head, baseHead: git(api, 'rev-parse', 'main') })], 'example/web': [] })
+  const { ask } = session.others
+  const next = () => nextOf(session.found.changes[0]).title
   await session.look()
   await session.askGitHub()
+  assert.equal(next(), 'api #1 is ready to merge')
   session.others.ask = async () => ({ repos: new Map(), missing: [], problem: "GitHub didn't answer in time." })
   await session.askGitHub({ isUrgent: true })
   assert.equal(session.found.changes[0].parts[0].pull.number, 1)
   assert.equal(session.found.github.problem, "GitHub didn't answer in time.")
+  assert.equal(next(), 'No word from GitHub about api #1')
+  // Somebody can have made one of them public in the meantime.
+  assert.equal(session.found.visibility.get('example/api'), undefined)
+  // It answers for one of them.
+  session.others.ask = async (wanted) => ({ ...(await ask(wanted.filter(({ slug }) => slug === 'example/api'))), problem: "GitHub couldn't answer everything." })
+  await session.askGitHub({ isUrgent: true })
+  assert.equal(next(), 'api #1 is ready to merge')
+  assert.deepEqual([...session.found.visibility], [['example/api', 'private']])
   session.others.ask = async () => { throw new Error('It speaks another language now.') }
   await session.askGitHub({ isUrgent: true })
   assert.equal(session.found.changes[0].parts[0].pull.number, 1)

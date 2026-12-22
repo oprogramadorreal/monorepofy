@@ -121,7 +121,7 @@ export function newTask(folder, branch, names, id = `task-${folders}`) {
 export const pull = (more = {}) => ({
   number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', state: 'open',
   checks: { state: 'passed', failed: [] }, review: 'none', hasConflicts: false, canMerge: 'yes',
-  into: 'main', baseHead: null, branch: 'feature', head: null, from: 'example/api', added: 1, removed: 0, files: 1,
+  into: 'main', baseHead: null, branch: 'feature', head: null, repo: 'example/api', from: 'example/api', added: 1, removed: 0, files: 1,
   endedAt: null, updatedAt: 1000, ...more
 })
 
