@@ -39,6 +39,7 @@ test('a repository that waits for another one is allowed to have failing checks'
 test('never calls something ready when nobody knows', () => {
   assert.equal(next({ api: { github: 'unknown' } })[1], 'No word from GitHub about api')
   assert.equal(next({ api: { github: 'elsewhere' } })[1], "api isn't on GitHub")
+  assert.deepEqual(next({ api: { github: 'elsewhere' }, web: { github: 'elsewhere' } }), ['neutral', "api and web aren't on GitHub", 'Look for their pull requests where they are.'])
   assert.equal(next({ api: { github: 'local' } })[1], 'api has no remote')
   assert.equal(next({ api: open(1, { canMerge: 'unknown' }) })[1], 'GitHub is still looking at api #1')
   assert.equal(next({ api: open(1, { canMerge: 'no' }) })[1], "GitHub won't merge api #1 yet")
@@ -59,6 +60,10 @@ test('says where a review is, until nobody works on it anymore', () => {
   assert.deepEqual(next({ api: {} }, running(round(null))), ['accent', 'In review, round 2 of 3', 'Codex has the word.'])
   assert.deepEqual(next({ api: {} }, running(round('blocked'))), ['accent', 'Review round 2 of 3 is over', 'Codex found something. Claude is next.'])
   assert.deepEqual(next({ api: {} }, running({ ...round('blocked'), status: 'needs-human' })), ['warning', "The agents didn't agree", "They stopped after 1 round. The lead's tab has both sides, and you decide."])
+  // Also before there's anything to see.
+  const quiet = piece('api', 'login', { place: task(), isEmpty: true, files: [], commits: [] })
+  const inTask = (runs) => nextOf(groupWork({ pieces: [quiet], runs, project: { ...project, here: TASK, isTask: true } }).changes[0]).title
+  assert.deepEqual([inTask([run({ status: 'running', folder: TASK, rounds: [] })]), inTask([])], ['Claude is on it', 'Nothing changed yet'])
   // Somebody closed its chats days ago.
   assert.equal(next({ api: {} }, running({ ...round(null), updatedAt: Date.now() - 24 * 60 * 60_000 }))[1], 'Open a pull request for api')
 })

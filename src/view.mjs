@@ -82,16 +82,16 @@ const LATER = {
   'checks-failed': (parts) => say('danger', `Checks failed in ${listed(parts.map(named))}`, failedChecks(parts)),
   'changes-requested': (parts) => say('warning', `Changes were requested in ${listed(parts.map(named))}`),
   'checks-running': (parts) => say('accent', `Checks are running in ${listed(parts.map(named))}`),
-  'checks-unknown': (parts) => say('neutral', `No word from GitHub about the checks in ${listed(parts.map(named))}`, 'Its page there can say more.'),
+  'checks-unknown': (parts) => say('neutral', `No word from GitHub about the checks in ${listed(parts.map(named))}`, are(parts, 'Its page there can say more.', 'Their pages there can say more.')),
   'needs-review': (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'needs', 'need')} a review`),
   draft: (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'is a draft', 'are drafts')}`, `Mark ${are(parts, 'it', 'them')} as ready when you've read ${are(parts, 'it', 'them')}.`),
   behind: (parts) => say('neutral', `Update ${listed(parts.map(named))}`, `${are(parts, 'It needs', 'They need')} the newest commits from ${listed([...new Set(parts.map(({ into }) => into))])} first.`),
-  blocked: (parts) => say('neutral', `GitHub won't merge ${listed(parts.map(named))} yet`, 'Its page there says why.'),
-  'not-here': (parts) => say('neutral', `Fetch ${listed(parts.map(({ repo }) => repo))}`, "The pull request has commits that aren't in this folder.", inSourceControl),
+  blocked: (parts) => say('neutral', `GitHub won't merge ${listed(parts.map(named))} yet`, are(parts, 'Its page there says why.', 'Their pages there say why.')),
+  'not-here': (parts) => say('neutral', `Fetch ${listed(parts.map(({ repo }) => repo))}`, are(parts, "The pull request has commits that aren't in this folder.", "Their pull requests have commits that aren't in these folders."), inSourceControl),
   unknown: (parts) => say('neutral', `GitHub is still looking at ${listed(parts.map(named))}`),
   asking: (parts) => say('neutral', `Asking GitHub about ${listed(parts.map(({ repo }) => repo))}`),
   'no-answer': (parts) => say('neutral', `No word from GitHub about ${listed(parts.map(({ repo }) => repo))}`, "So nobody knows whether there's a pull request."),
-  'not-on-github': (parts) => say('neutral', `${listed(parts.map(({ repo }) => repo))} ${are(parts, "isn't", "aren't")} on GitHub`, 'Look for its pull request where it is.'),
+  'not-on-github': (parts) => say('neutral', `${listed(parts.map(({ repo }) => repo))} ${are(parts, "isn't", "aren't")} on GitHub`, are(parts, 'Look for its pull request where it is.', 'Look for their pull requests where they are.')),
   'no-remote': (parts) => say('neutral', `${listed(parts.map(({ repo }) => repo))} ${are(parts, 'has', 'have')} no remote`, 'The work is only on this computer.')
 }
 
@@ -115,7 +115,7 @@ function firstOf(stages, parts) {
 export function nextOf(change, now = Date.now()) {
   const { parts, run } = change
   const open = parts.filter(isOpen)
-  if (!parts.length) return say('neutral', 'Nothing changed yet')
+  if (!parts.length) return isRunning(run, now) ? runLine(run) : say('neutral', 'Nothing changed yet')
   if (!open.length) return finishedLine(parts)
   if (change.isUndecided) return say('warning', "The agents didn't agree", `They stopped after ${plural(run.rounds.length, 'round')}. The lead's tab has both sides, and you decide.`)
   const [early] = mergedTooSoon(change)
