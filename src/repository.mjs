@@ -28,6 +28,13 @@ export async function readRepository(folder, chosen = {}) {
 
   /** The commit of a branch, or null when there's no such branch. */
   const tipOf = async (ref) => (await readText(join(shared, ref)))?.trim() || packed.get(ref) || null
+  /** The newest commit that somebody made on a branch, as far as Git remembers. What only came from another branch isn't one. */
+  const madeOn = async (name) => {
+    const steps = (await readText(join(shared, 'logs/refs/heads', name)))?.split('\n') ?? []
+    const isCommit = (step) => /\t(commit|cherry-pick|revert|am)\b/.test(step)
+    // A rebase makes new ones out of them.
+    return steps.some(isCommit) ? steps.findLast((step) => isCommit(step) || /\trebase\b/.test(step)).split(' ')[1] : null
+  }
   const busy = busyWith(inside)
   const target = headText.match(/^ref: refs\/heads\/(.+?)\s*$/)?.[1]
   // In the middle of a rebase there's no branch, but everybody knows which one it is.
@@ -52,7 +59,7 @@ export async function readRepository(folder, chosen = {}) {
   })))
   // Then there are no files in it, only in its worktrees.
   const isBare = !isLinked && config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
-  const look = { folder, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, tipOf }
+  const look = { folder, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, tipOf, madeOn }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isLinked ? await branchNames(shared, packed) : names)) }
 }
 

@@ -39,6 +39,20 @@ test('in a task folder there is one description, whatever the branches are calle
   assert.deepEqual(descriptionsFor(folder).map(({ task, title, repositories }) => [task, title, repositories.length]).sort(), [['task:1', 'First', 3], ['task:2', 'Second', 1]])
 })
 
+test('an agent can take a repository out again', async () => {
+  const folder = newFolder()
+  const at = (more) => context(folder, more)
+  await describe({ title: 'Rename the seller', repositories: [{ name: 'api', what: 'x' }, { name: 'web', what: 'x', after: ['api'] }] }, at())
+  // By now it's back on main there.
+  const checkouts = new Map([['api', on('rename')], ['web', on('main')]])
+  await describe({ repositories: [{ name: 'web', what: '' }] }, at({ checkouts }))
+  assert.deepEqual(descriptionsFor(folder).map(({ repositories }) => repositories.map(({ name }) => name)), [['api']])
+  await assert.rejects(describe({ repositories: [{ name: 'api', what: '' }] }, at({ checkouts })), /A change needs at least one repository/)
+  // Somebody else still waits for it.
+  await describe({ repositories: [{ name: 'api' }, { name: 'web', what: 'x', after: ['api'] }] }, at())
+  await assert.rejects(describe({ repositories: [{ name: 'api', what: '' }] }, at()), /web waits for "api", which isn't part of this change/)
+})
+
 test('says what is wrong, and what to do about it', async () => {
   await refuses({ repositories: [{ name: 'api' }] }, {}, /Give the change a title/)
   await refuses({ title: 'x' }, {}, /Name the repositories/)

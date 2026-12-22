@@ -91,6 +91,8 @@ const newGroup = (id, more = {}) => ({ id, task: null, description: null, run: n
 
 /** Whether there's anything to see or to finish. */
 const hasWork = ({ isEmpty, pull, busy }) => !isEmpty || Boolean(pull ?? busy)
+/** Somebody described it, but it has no branch and no pull request anymore, as far as anybody can tell from here. */
+const isGone = (part) => part.isAway && !hasWork(part) && !['asking', 'unknown'].includes(part.github)
 /** Whether all of it was there before the task. */
 const isAllEarlier = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
 
@@ -147,7 +149,7 @@ const countOf = (group, pieces) => group.parts.filter((part) => pieces.some((pie
 
 const isMerged = ({ pull, isEmpty, uncommitted, notInPull }) => pull?.state === 'merged' && !uncommitted && (isEmpty || !notInPull)
 /** What a task did on main is where it belongs once it's pushed, or right away without a remote. */
-const isLanded = ({ isOver, pushed, notPushed, github }) => isOver && (pushed ? notPushed === 0 : github === 'local')
+const isLanded = ({ hasLanded, isOver, pushed, notPushed, github }) => hasLanded || (isOver && (pushed ? notPushed === 0 : github === 'local'))
 const isClosed = ({ pull, uncommitted, notInPull }) => pull?.state === 'closed' && !uncommitted && !notInPull
 
 function finish(group, project) {
@@ -155,7 +157,7 @@ function finish(group, project) {
   const about = new Map((description?.repositories ?? []).map((item) => [item.name, item]))
   const round = run && approvedRound(run)
   const last = run?.rounds.at(-1)
-  const isPart = (part) => hasWork(part) || part.how === 'described'
+  const isPart = (part) => hasWork(part) || (part.how === 'described' && !isGone(part))
   const parts = group.parts.filter(isPart).map((part) => {
     const { what = null, after = [] } = (part.how === 'described' && about.get(part.repo)) || {}
     return { ...part, what, after, isMerged: isMerged(part) || isLanded(part), isClosed: isClosed(part), approval: round ? standingOf(part, round, run, project) : null }
@@ -235,6 +237,7 @@ export function obstacles(part) {
   const { pull } = part
   const found = []
   if (part.uncommitted) found.push('uncommitted')
+  if (part.isEmpty && !pull && !part.isAway) return ['not-started']
   // What a task did on main needs no pull request. It only has to get there on the remote too.
   if (!pull && part.task && part.github !== 'local') return part.commits.length && part.notPushed !== 0 ? [...found, 'only-here'] : found
   if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull', asking: 'asking' }[part.github] ?? 'no-answer']

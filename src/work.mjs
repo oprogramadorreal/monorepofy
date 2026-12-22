@@ -80,7 +80,7 @@ export async function piecesOf({ repo, looks }, { pulls: asked = [], wanted = ne
   const pulls = asked.map((pull) => ({ ...pull, isHere: isHere(pull.head), baseHead: isHere(pull.baseHead) ? pull.baseHead : null }))
   const open = looks.filter(({ look }) => !look.isBare).map(async ({ look, place }) => {
     const branch = look.branches.find(({ name }) => name === look.branch) ?? { name: look.branch, head: look.head, date: null, upstream: null }
-    const all = await piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls })
+    const all = await withEnd(look, await piece(repo, look, branch, { place, slug, isCheckedOut: true, pulls }))
     return takeApart(all, look, spans.filter((span) => isSame(span.folder, look.folder)))
   })
   const closed = look.branches.filter(({ name }) => (look.isBare || name !== look.branch) && name !== look.mainBranch).map(async (branch) => {
@@ -89,7 +89,8 @@ export async function piecesOf({ repo, looks }, { pulls: asked = [], wanted = ne
       older.push({ repo: repo.name, branch: branch.name, date: branch.date })
       return null
     }
-    return piece(repo, look, branch, { place: null, slug, isCheckedOut: false, pulls })
+    const found = await piece(repo, look, branch, { place: null, slug, isCheckedOut: false, pulls })
+    return wanted.has(branch.name) ? withEnd(look, found) : found
   })
   const pieces = (await Promise.all([...open, ...closed])).flat().filter(Boolean)
   const names = new Set([look.mainBranch, ...pieces.flatMap(({ branch, pull }) => [branch, pull?.branch])])
@@ -172,6 +173,16 @@ async function piece(repo, look, branch, { place, slug, isCheckedOut, pulls }) {
   return withWork({ ...describePiece({ repo, look, branch, place, slug, isCheckedOut, isLoose, pushed, pull, otherPulls: alsoOpen(pull, pulls) }), ...more }, look, base)
 }
 
+/**
+ * A branch without anything new is one where nobody started, or all of it is in the main branch already,
+ * without a pull request. This finds out which.
+ */
+async function withEnd(look, piece) {
+  const { branch, head, isEmpty, isLoose, pull } = piece
+  const made = isEmpty && !isLoose && !pull && head ? await look.madeOn(branch) : null
+  return { ...piece, hasLanded: Boolean(made) && (await mergeBase(look.folder, made, head)) === made }
+}
+
 /** Adds what changed between a commit and this piece of work. */
 async function withWork(about, look, base) {
   const { repo, branch, head, isCheckedOut } = about
@@ -236,6 +247,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   task: null,
   isOver: false,
   isAway: false,
+  /** Everything that somebody did on its branch is in the main one, without a pull request. */
+  hasLanded: false,
   slug,
   pull,
   otherPulls,

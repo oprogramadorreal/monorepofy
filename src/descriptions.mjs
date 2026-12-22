@@ -76,16 +76,19 @@ export async function describe(said, { folder, task, by, chat = null, checkouts,
   const title = oneLine(said.title, 'title')
   const why = long(said.why, 'why')
   return withLock(async () => {
-    const known = descriptionsFor(folder)
-    const isMine = (item) => (task ? item.task === task : !item.task && item.repositories.some(({ name, branch }) => parts.some((part) => part.name === name && part.branch === branch)))
-    const old = known.sort((a, b) => b.updatedAt - a.updatedAt).find(isMine)
+    const known = descriptionsFor(folder).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
+    const isAbout = (isIts) => ({ repositories }) => repositories.some((mine) => parts.some((part) => part.name === mine.name && isIts(part, mine)))
+    // One that's taken out can be on any branch by now.
+    const old = task ? known[0] : (known.find(isAbout((part, { branch }) => part.branch === branch)) ?? known.find(isAbout(({ what }) => what === '')))
     if (!old && !title) throw new Problem('Give the change a title: a few words that say what it does for the people who use it.')
     if (!old && !parts.length) throw new Problem('Name the repositories that this change touches.')
     const repositories = new Map((old?.repositories ?? []).map((part) => [part.name, part]))
     for (const { name, branch, what, after } of parts) {
       const before = repositories.get(name)
-      repositories.set(name, { name, branch, what: what ?? before?.what ?? '', after: after ?? before?.after ?? [] })
+      if (what === '') repositories.delete(name)
+      else repositories.set(name, { name, branch, what: what ?? before?.what ?? '', after: after ?? before?.after ?? [] })
     }
+    if (!repositories.size) throw new Problem('A change needs at least one repository.')
     checkOrder([...repositories.values()])
     const next = {
       version: 1,
@@ -110,12 +113,14 @@ function checkPart({ name, what, after }, checkouts, task) {
   const clean = String(name ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
   const checkout = checkouts.get(clean)
   if (!checkout) throw new Problem(`There's no repository "${clean}" here. There are: ${list([...checkouts.keys()])}`)
+  const adds = oneLine(what, 'what')
+  if (adds === '') return { name: clean, branch: checkout.branch, what: adds }
   if (!checkout.branch || (checkout.isLoose && !task)) {
     const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
     throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again. If the person wants the work to stay where it is, go on without a description.`)
   }
   if (after !== undefined && !Array.isArray(after)) throw new Problem(`In ${clean}: "after" is a list of repository names.`)
-  return { name: clean, branch: checkout.branch, what: oneLine(what, 'what'), after: after?.map((other) => String(other).trim()) }
+  return { name: clean, branch: checkout.branch, what: adds, after: after?.map((other) => String(other).trim()) }
 }
 
 function checkOrder(repositories) {

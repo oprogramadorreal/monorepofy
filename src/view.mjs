@@ -72,6 +72,7 @@ export function reasonOf({ parts, by }) {
 /** What each thing in the way means for the person. The first ones have to be done in every repository. */
 const EARLY = {
   uncommitted: (parts) => say('warning', `Commit what's left in ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, ({ uncommitted }) => uncommitted), "file isn't", "files aren't")} in a commit yet.`, inSourceControl),
+  'not-started': (parts) => say('neutral', `Nothing changed in ${listed(parts.map(({ repo }) => repo))} yet`, `${are(parts, "It's", "They're")} part of the plan. If that's not needed anymore, ask the agent to take ${are(parts, 'it', 'them')} out.`),
   'no-pull': (parts) => say('neutral', parts.length > 1 ? `Open ${parts.length} pull requests` : `Open a pull request for ${parts[0].repo}`, `${parts.length > 1 ? `For ${listed(parts.map(({ repo }) => repo))}. ` : ''}Do it in Source Control, or ask the agent.`, inSourceControl),
   closed: (parts) => say('neutral', `${listed(parts.map(named))} ${are(parts, 'was', 'were')} closed`, 'If the work goes on, it needs a new pull request.', onGitHub(parts)),
   'only-here': (parts) => say('warning', `Push ${listed(parts.map(({ repo }) => repo))}`, `${plural(sum(parts, onlyHere), 'commit is', 'commits are')} only on this computer. For a pull request, move ${sum(parts, onlyHere) > 1 ? 'them' : 'it'} to a branch first.`, inSourceControl),
@@ -134,13 +135,17 @@ export function nextOf(change, now = Date.now()) {
   const busy = open.find((part) => part.busy)
   if (busy) return say('warning', `${busy.repo} is in the middle of a ${busy.busy}`, busy.conflicts ? `${plural(busy.conflicts, 'file has', 'files have')} conflicts.` : '', inSourceControl)
   if (isRunning(run, now)) return runLine(run)
+  if (open.length === parts.length && open.every((part) => obstacles(part).includes('not-started'))) return say('neutral', 'Nothing changed yet', `The plan is to change ${listed(parts.map(({ repo }) => repo))}.`)
   return firstOf(EARLY, open) ?? firstOf(LATER, nextInOrder(change)) ?? mergeLine(change)
 }
+
+/** The branch where some work ended up without a pull request. */
+const landedOn = ({ isLoose, branch, into }) => (isLoose ? branch : into)
 
 function finishedLine(parts) {
   const merged = parts.filter(({ isMerged }) => isMerged)
   const hasLanded = merged.length > 0 && merged.every(({ pull }) => !pull)
-  if (merged.length === parts.length) return say('success', hasLanded ? `On ${listed([...new Set(merged.map(({ branch }) => branch))])}` : 'Merged', parts.length > 1 ? 'In every repository.' : '')
+  if (merged.length === parts.length) return say('success', hasLanded ? `On ${listed([...new Set(merged.map(landedOn))])}` : 'Merged', parts.length > 1 ? 'In every repository.' : '')
   return merged.length ? say('neutral', 'Finished', `Merged in ${listed(merged.map(({ repo }) => repo))}. Closed in ${listed(parts.filter(({ isMerged }) => !isMerged).map(({ repo }) => repo))}.`) : say('neutral', 'Closed', "It wasn't merged.")
 }
 
@@ -217,7 +222,9 @@ export function notesOf(part, parts) {
       if (pull.review !== 'none') add(...{ approved: ['success', 'Approved on GitHub'], changes: ['danger', 'Changes requested'], required: ['warning', 'Needs a review'] }[pull.review])
     }
   } else if (part.isMerged) {
-    add('success', github === 'local' ? `On ${part.branch}` : `Pushed to ${part.branch}`)
+    add('success', `${part.isLoose && github !== 'local' ? 'Pushed to' : 'On'} ${landedOn(part)}`)
+  } else if (part.isEmpty && !part.isAway) {
+    add('neutral', 'Nothing changed yet')
   } else if (part.commits.length) {
     if (github === 'local') add('neutral', 'No remote')
     if (github === 'elsewhere') add('neutral', 'Not on GitHub')

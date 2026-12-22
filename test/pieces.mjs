@@ -12,7 +12,7 @@ export function piece(repo, branch, more = {}) {
   const place = more.place ?? null
   return {
     id: [repo, branch ?? '', place?.id ?? ''].join('\n'), repo, about: null, branch, place, folder: join(place?.root ?? SHOP, repo), source: join(SHOP, repo), isCheckedOut: Boolean(place), isLoose: !branch || branch === 'main',
-    task: null, isOver: false, isAway: false, slug: `example/${repo}`, pull: null, otherPulls: [], busy: null, into: 'main', isIntoHere: true, uncommitted: 0, conflicts: 0, earlier: {}, github: 'known', pushed: null, base: 'b', head: 'h',
+    task: null, isOver: false, isAway: false, hasLanded: false, slug: `example/${repo}`, pull: null, otherPulls: [], busy: null, into: 'main', isIntoHere: true, uncommitted: 0, conflicts: 0, earlier: {}, github: 'known', pushed: null, base: 'b', head: 'h',
     commits: [{ id: 'h', title: 'Do it', agents: [] }], otherCommits: [], files: [{ path: 'app.js', status: 'M', added: 1, removed: 1 }], isEmpty: false, changedAt: 1, problem: null, notPushed: null, notHere: 0, notInPull: null, onlyInPull: null, ...more
   }
 }

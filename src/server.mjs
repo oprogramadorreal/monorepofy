@@ -147,7 +147,7 @@ const TOOLS = [
             type: 'object',
             properties: {
               name: text('The folder of the repository.'),
-              what: text('What this repository adds to the change, in one sentence.'),
+              what: text('What this repository adds to the change, in one sentence. Leave it empty to take the repository out again, when nothing has to change there after all.'),
               after: { type: 'array', items: { type: 'string' }, description: "The repositories that have to be merged before this one, because it doesn't work without them. Leave it out when the order doesn't matter." }
             },
             required: ['name', 'what'],
