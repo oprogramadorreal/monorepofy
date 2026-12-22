@@ -344,9 +344,10 @@ export function findChange({ changes, notOnABranch, project }, { id, parts = [] 
   return best && shared(best) ? best : null
 }
 
-function looseText(part, names) {
+/** How much isn't on a branch of its own in one repository, and where it is. */
+export function looseText(part, names = new Map()) {
   const where = part.branch ? `on ${part.branch}` : 'without a branch'
   const what = [part.uncommitted && plural(part.uncommitted, 'file'), part.commits.length && plural(part.commits.length, 'commit')].filter(Boolean)
   const place = part.place?.root ? `, in ${names.get(part.place.root) ?? part.place.name}` : ''
-  return `${what.join(' and ')} ${where}${place}`
+  return `${what.join(' and ')} ${where}${place}${part.isFromBefore ? ', from before the task' : ''}`
 }

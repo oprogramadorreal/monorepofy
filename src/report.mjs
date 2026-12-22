@@ -2,7 +2,7 @@
 import { isInside } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
-import { cardOf, detailOf, listed, plural } from './view.mjs'
+import { cardOf, detailOf, listed, looseText, plural } from './view.mjs'
 
 /** Everything after this is only a number. Agents pay for each word. */
 const MOST_FILES = 8
@@ -27,7 +27,7 @@ export function report({ project, changes, notOnABranch, looseRuns, github, prob
     `# ${project.name}\n${plural(project.repos.length, 'repository', 'repositories')}. ${project.isTask ? 'This folder is the workspace of one task.' : 'This is the original folder.'}\n`,
     block(project.isTask ? 'In this workspace' : 'Checked out here', [here.length ? here.map(changeText).join('\n\n') : 'Nothing changed yet.']),
     block('Other work', [...others.slice(0, MOST_CHANGES).map(shortText), ...(others.length > MOST_CHANGES ? [`- And ${others.length - MOST_CHANGES} more.`] : [])]),
-    block('Not on a branch yet', notOnABranch.map((part) => `- ${part.repo}: ${[part.uncommitted && plural(part.uncommitted, 'file'), part.commits.length && plural(part.commits.length, 'commit')].filter(Boolean).join(' and ')} ${part.branch ? `on ${part.branch}` : 'without a branch'}${filesText(part)}`)),
+    block('Not on a branch yet', notOnABranch.map((part) => `- ${part.repo}: ${looseText(part)}${filesText(part)}`)),
     block('Just started', looseRuns.map(({ title, lead }) => `- ${title}${lead ? `, by ${lead}` : ''}`)),
     block('Finished', finished.slice(0, MOST_CHANGES).map((change) => `- ${cardOf(change).title} (${listed(change.parts.map(({ repo }) => repo))})`)),
     block('Without changes', quiet.length ? [quiet.join(', ')] : []),
@@ -74,7 +74,8 @@ export function afterDescribing({ project, changes, notOnABranch }, id) {
   const change = changes.find((item) => item.id === id)
   if (!change) return 'Saved. It shows up once something changes in one of these repositories.'
   const unknown = change.parts.filter(({ how }) => how !== 'described').map(({ repo }) => repo)
-  const loose = notOnABranch.filter((part) => isInside(part.folder, project.here)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
+  // What was there before the task belongs to the person. An agent has no business with it.
+  const loose = notOnABranch.filter((part) => !part.isFromBefore && isInside(part.folder, project.here)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
   return [
     'Saved. This is how it looks for the person now:\n',
     `${changeText(change)}\n`,

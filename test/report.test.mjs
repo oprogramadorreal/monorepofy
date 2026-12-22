@@ -3,7 +3,7 @@ import test from 'node:test'
 import { groupWork } from '../src/changes.mjs'
 import { afterDescribing, relatedTexts, report } from '../src/report.mjs'
 import { pull } from './helpers.mjs'
-import { described, original, piece, project, run, TASK, task } from './pieces.mjs'
+import { described, original, piece, project, run, TASK, task, withEarlierFile } from './pieces.mjs'
 
 const foundWith = (pieces, { here = project.here, github = {}, problems = [], ...more } = {}) => {
   const place = { ...project, here, isTask: here !== project.folder }
@@ -51,6 +51,16 @@ shared
 ## Problems
 - Git can't read shared.
 - GitHub didn't answer in time. What's here about pull requests can be old or missing.`)
+})
+
+test("never sends an agent to the person's own files", () => {
+  const pieces = [piece('api', 'login', { place: original, uncommitted: 2, ...withEarlierFile('login-1a2b') }), piece('web', 'main', { place: original, uncommitted: 1, commits: [] })]
+  const descriptions = [described({ repositories: [{ name: 'api', branch: 'login', what: 'x', after: [] }] })]
+  const found = foundWith(pieces, { descriptions, runs: [run({ status: 'running' })] })
+  assert.match(report(found), /## Not on a branch yet\n- api: 1 file on login, from before the task: notes\.txt\n- web: 1 file on main: app\.js/)
+  const answer = afterDescribing(found, 'described:rename-1a2b')
+  assert.match(answer, /There's also work outside of any change, in web \(on main\)\./)
+  assert.doesNotMatch(answer, /notes\.txt/)
 })
 
 test('says why there is nothing to link', () => {

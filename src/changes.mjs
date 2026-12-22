@@ -48,7 +48,7 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
   for (const run of runs) {
     // The newest round says what the task is about now. Older ones can have had other repositories.
     const commits = run.rounds.at(-1)?.commits ?? []
-    const mine = pieces.filter((piece) => (piece.task === run.id && !isFromBefore(piece, run)) || commits.some((commit) => isPiece(piece, commit, run, project)))
+    const mine = pieces.filter((piece) => (piece.task === run.id && !isAllEarlier(piece, run)) || commits.some((commit) => isPiece(piece, commit, run, project)))
     const isOn = isRunning(run, now)
     // Until the next round, this is all that anybody can tell.
     const since = isOn ? changedSince(run, pieces).filter((piece) => !mine.includes(piece) && hasWork(piece)) : []
@@ -92,7 +92,7 @@ const newGroup = (id, more = {}) => ({ id, task: null, description: null, run: n
 /** Whether there's anything to see or to finish. */
 const hasWork = ({ isEmpty, pull, busy }) => !isEmpty || Boolean(pull ?? busy)
 /** Whether all of it was there before the task. */
-const isFromBefore = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
+const isAllEarlier = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
 
 /** A piece of work without the files that were there before the task. They're somebody else's. */
 function ownWork(piece, run) {
@@ -104,7 +104,7 @@ function ownWork(piece, run) {
 }
 
 /** And those files, which are still as loose as they were. */
-const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isEmpty: false })
+const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
 
 /**
  * What the lead of a running task said about it. Orca tells which chat wrote a description, but not for
