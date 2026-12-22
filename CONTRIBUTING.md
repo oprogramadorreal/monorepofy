@@ -37,10 +37,16 @@ The first runs all the tests. They use a stand-in for Orca, temporary Git reposi
 
 To see the review tab with made-up work in it, run `node demo/serve.mjs` and open the address that it prints.
 
-Some things only show in Orca itself, like task folders, and what's left of one after Orca deletes it. This tries them in the newest Orca, on one of GitHub's computers, and takes pictures. Do it before a release:
+Some things only show in Orca itself, like task folders, and what's left of one after Orca deletes it. This tries them in the newest Orca, on GitHub's computers, and takes pictures. It also tries the plugin together with the newest Adversarial Collab. Do it before a release:
 
 ```
 gh workflow run orca.yml
+```
+
+If you have Adversarial Collab next to this folder, you can try the two together on your own computer:
+
+```
+node demo/together.mjs ../adversarial-collab
 ```
 
 ## Draw the pictures again
@@ -78,4 +84,4 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/descriptions.mjs`, `src/related.mjs` | What agents say about their changes, and the text that links their pull requests |
 | `src/viewed.mjs`, `src/home.mjs` | Which files somebody has read, and the `~/.monorepofy` folder |
 | `src/watch.mjs` | Notices changes on Windows and macOS. On Linux the panel looks again every few seconds |
-| `demo/` | A made-up shop for the tests and the pictures, and what talks to a browser, to Orca and to the agents' server |
+| `demo/` | A made-up shop for the tests and the pictures, and what talks to a browser, to Orca, to the agents' server and to Adversarial Collab |

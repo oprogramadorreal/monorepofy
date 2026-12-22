@@ -71,6 +71,10 @@ jobs:
           sleep 10
         env:
           ORCA_BACKGROUND_LAUNCH: '1'
+      - name: Try it together with Adversarial Collab
+        run: |
+          git clone --quiet --depth 1 https://github.com/oprogramadorreal/adversarial-collab "$RUNNER_TEMP/adversarial-collab"
+          node demo/together.mjs "$RUNNER_TEMP/adversarial-collab"
       # The pictures aren't in this repository, because Orca starts the plugin again whenever a file changes here.
       - run: PICTURES="$RUNNER_TEMP/pictures" node --test demo/orca.mjs
       - if: failure()
