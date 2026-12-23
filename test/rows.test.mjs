@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { branchesIn } from '../src/git.mjs'
-import { branchRows, jobView, questionFor, repositoriesOf } from '../src/rows.mjs'
+import { branchRows, jobView, objectionTo, questionFor, repositoriesOf } from '../src/rows.mjs'
 import { commit, git, manyRepos, newTask, openSession, orcaProject, pull, push, write } from './helpers.mjs'
 
 /** Every row as one short text, with what it says in the order that it says it. */
@@ -66,6 +66,32 @@ test('says when both have something, and what nobody knows', async () => {
   assert.deepEqual(short(all).sort(), ['api | main | home | 1 commit here and 1 on origin/main', "docs | main | home | Nobody here knows what's in origin/main", "web |  | away | Git can't read it. Run git status in it to see why."].sort())
   const web = all.rows.find(({ repo }) => repo === 'web')
   assert.deepEqual([web.mark, web.whyNoPull, web.whyNoFetch], ['unreadable', "Git can't read it. Run git status in it to see why.", "Git can't read it. Run git status in it to see why."])
+})
+
+test('says what somebody works on in a repository, and not what others do on a branch with that name', () => {
+  const part = (more = {}) => ({ repo: 'api', branch: 'main', folder: '/shop/api', isCheckedOut: true, pull: null, ...more })
+  const change = (id, parts, isFinished = false) => ({ id, title: id, parts, isFinished })
+  const theirs = pull({ number: 9, branch: 'main', repo: 'example/api', from: 'somebody/api' })
+  const rowOf = ({ branch = 'main', changes, loose = [] }) => {
+    const { rows: [{ work, pull: its }] } = repositoriesOf({ project: { isTask: false, repos: [] }, standings: [standing('api', { branch, fetchedAt: 1 })], changes, notOnABranch: loose })
+    return [work, its?.number ?? null]
+  }
+  const done = change('Done', [part()], true)
+  assert.deepEqual(rowOf({ changes: [done], loose: [part({ id: 'mine' })] }), [{ id: 'loose:mine', title: null }, null])
+  assert.deepEqual(rowOf({ changes: [done] }), [null, null])
+  assert.deepEqual(rowOf({ changes: [change('Theirs', [part({ isCheckedOut: false, pull: theirs })])] }), [null, null])
+  // Once it's merged, the branch is still there, and that's good to know.
+  const login = part({ branch: 'login', pull: { ...theirs, state: 'merged' } })
+  assert.deepEqual(rowOf({ branch: 'login', changes: [change('Login', [login], true)] }), [{ id: 'Login', title: 'Login' }, 9])
+  assert.deepEqual(rowOf({ branch: 'login', changes: [change('Login', [login], true), change('More', [part({ branch: 'login' })])] }), [{ id: 'More', title: 'More' }, null])
+})
+
+test('only says when it was fetched once that is so for all of them', () => {
+  const said = (...times) => {
+    const { fetchedAt, unfetched } = repositoriesOf({ project: { isTask: false, repos: [] }, standings: times.map((at, index) => standing(`r${index}`, at === undefined ? { remotes: [], remote: null } : { fetchedAt: at })), changes: [], notOnABranch: [] })
+    return [fetchedAt, unfetched]
+  }
+  assert.deepEqual([said(5, 3), said(5, null), said(null, null), said(5, undefined), said(undefined)], [[3, 0], [null, 1], [null, 2], [5, 0], [null, 0]])
 })
 
 test('in a task folder, every repository belongs on the branch of the task', async () => {
@@ -157,6 +183,13 @@ test('asks before a pull only when an agent is at work, and never before a fetch
   assert.equal(questionFor({ action: 'pull' }, [items[0], ...wanted([standing('web', { branch: null })])], busy), null)
 })
 
+test('an agent that starts in the meantime is a reason to wait, unless somebody said yes to that', () => {
+  const said = (action, isOne, sure = []) => ['in', 'around', null].map((where) => objectionTo({ action, isOne, sure }, where)?.split('. ')[1] ?? null)
+  const [wait, look] = ["Wait until it's done.", 'Look at it, and press once more.']
+  assert.deepEqual([said('pull', false), said('pull', false, ['agent'])], [[look, look, null], [null, null, null]])
+  assert.deepEqual([said('switch', false, ['plan']), said('switch', true), said('switch', true, ['agent'])], [[wait, wait, null], [wait, look, null], [wait, null, null]])
+})
+
 const jobOf = (kind, results, more = {}) => jobView({ kind, at: 1, total: results.length, doing: [], results: results.map(([repo, state, text = '', trouble]) => ({ repo, state, text, ...(trouble && { trouble }) })), isRunning: false, isStopping: false, isEnding: false, ...more })
 
 test('says what became of all of them, and what somebody has to look at', () => {
@@ -165,6 +198,8 @@ test('says what became of all of them, and what somebody has to look at', () => 
   assert.deepEqual(job.open, [{ repos: ['mobile', 'infra'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['lib'], tone: 'warning', text: '2 files not committed.' }])
   assert.deepEqual([job.fine, job.failed], [[{ repo: 'api', text: '1 new commit' }, { repo: 'web', text: '3 new commits' }], ['mobile', 'infra']])
   assert.deepEqual([jobOf('fetch', [['api', 'done'], ['web', 'done']])].map(({ tone, title, fine }) => [tone, title, fine]), [['success', '2 fetched', []]])
+  // Nobody can say about this one that it had nothing new.
+  assert.deepEqual([jobOf('pull', [['api', 'same', 'Nothing new.'], ['web', 'alone', "login isn't on a remote yet."]])].map(({ tone, title, open }) => [tone, title, open]), [['success', '1 had nothing new · 1 not on a remote', []]])
   const stopped = jobOf('switch', [['api', 'done', 'login → main'], ['web', 'stopped'], ['docs', 'stopped']])
   assert.deepEqual([stopped.tone, stopped.title], ['neutral', '1 switched · 2 not started'])
   const odd = jobOf('switch', [['api', 'done', 'login → main', 'Git said: no more space'], ['web', 'done', 'login → main']])
@@ -175,6 +210,7 @@ test('says what became of a single one, and how far something is', () => {
   const one = (...about) => [jobOf(...about)].map(({ tone, title, text, failed }) => [tone, title, text, failed])[0]
   assert.deepEqual(one('pull', [['api', 'done', '3 new commits']]), ['success', 'api was updated', '3 new commits', []])
   assert.deepEqual(one('pull', [['api', 'same', 'Nothing new.']]), ['neutral', 'Nothing new for api', '', []])
+  assert.deepEqual(one('pull', [['api', 'alone', "login isn't on a remote yet."]]), ['neutral', 'Nothing to pull for api', "login isn't on a remote yet.", []])
   assert.deepEqual(one('switch', [['api', 'stays', '1 file not committed.']]), ['warning', 'api stays as it is', '1 file not committed.', []])
   assert.deepEqual(one('fetch', [['api', 'failed', "origin isn't there."]]), ['danger', "Couldn't fetch api", "origin isn't there.", ['api']])
   assert.deepEqual(one('switch', [['api', 'unsure', 'It took more than 10 minutes.']]), ['danger', 'Look at api', 'It took more than 10 minutes.', []])

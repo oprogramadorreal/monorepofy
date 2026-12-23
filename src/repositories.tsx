@@ -113,7 +113,7 @@ function Group({ title, rows, hasBranch = true }: { title: string; rows: Repo[];
 }
 
 function Everyone({ found }: { found: View }) {
-  const { rows, home, isTask, fetchedAt, away } = found.repositories
+  const { rows, home, isTask, fetchedAt, unfetched, away } = found.repositories
   const others = rows.filter((row) => row.home && !row.isHome)
   const lost = rows.filter((row) => !row.home)
   const isWaiting = isOff()
@@ -126,6 +126,7 @@ function Everyone({ found }: { found: View }) {
           <Text size="xs" muted>
             {plural(rows.length, 'repository', 'repositories')}
             {fetchedAt && <> · fetched <RelativeTime at={fetchedAt} muted /></>}
+            {unfetched > 0 && ` · ${unfetched < rows.length ? `${unfetched} ` : ''}not fetched yet`}
           </Text>
         </Stack>
         <Refresh found={found} />
@@ -175,7 +176,7 @@ function Branches({ row }: { row: Repo }) {
   if (!found) return <Skeleton lines={4} label="Looking for branches" />
   const text = read(search).trim().toLowerCase()
   const some = found.branches.filter(({ name }) => name.toLowerCase().includes(text))
-  const more = some.length - MOST_SHOWN + (text ? 0 : found.more)
+  const more = some.length - MOST_SHOWN
   return (
     <Stack gap="xs">
       <Heading level={3}>Switch to another branch</Heading>
@@ -183,6 +184,7 @@ function Branches({ row }: { row: Repo }) {
       <List label="Branches">{some.slice(0, MOST_SHOWN).map((branch) => <BranchItem key={`${branch.remote ?? ''} ${branch.name}`} branch={branch} row={row} />)}</List>
       {!some.length && <Text size="xs" muted>No branch has that in its name. If it's new, fetch first.</Text>}
       {more > 0 && <Text size="xs" muted>{`And ${plural(more, 'more branch', 'more branches')}. Search to find ${more === 1 ? 'it' : 'them'}.`}</Text>}
+      {found.more > 0 && <Text size="xs" muted>{`${plural(found.more, 'older branch isn\'t', 'older branches aren\'t')} in this list. Go there in a terminal.`}</Text>}
     </Stack>
   )
 }
@@ -209,7 +211,7 @@ function OneRepo({ found, row }: { found: View; row: Repo }) {
         </Row>
         {(branch ?? commit) && <Text size="sm">{`${branch ? `On ${branch}` : `At ${commit}`}${follows && follows !== `origin/${branch}` ? `, which follows ${follows}` : ''}`}</Text>}
         <Notes notes={notes} />
-        {fetchedAt && <Text size="xs" muted>Fetched <RelativeTime at={fetchedAt} muted /></Text>}
+        {fetchedAt ? <Text size="xs" muted>Fetched <RelativeTime at={fetchedAt} muted /></Text> : !whyNoFetch && <Text size="xs" muted>Not fetched yet</Text>}
       </Stack>
       <Stack gap="xs">
         <Row gap="sm" wrap>

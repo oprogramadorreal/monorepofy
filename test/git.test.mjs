@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { hasCommits, looseFiles, lookAt, patchOf } from '../src/git.mjs'
+import { apart, hasCommits, hasMoreThan, isAllIn, looseFiles, lookAt, mergeBases, patchOf } from '../src/git.mjs'
 import { run } from '../src/run.mjs'
-import { APP, commit, git, newFeature, newFolder, seen, write } from './helpers.mjs'
+import { APP, commit, git, home, newFeature, newFolder, newRemote, newRepo, seen, write } from './helpers.mjs'
 
 test('puts together what is committed, staged, changed and new', async () => {
   const { folder, base } = newFeature()
@@ -58,6 +58,53 @@ test('knows every commit, even when there are too many to list', async () => {
   const all = git(folder, 'rev-list', 'HEAD', `^${base}`).split('\n')
   assert.deepEqual([work.commits.map(({ id }) => id), work.otherCommits], [all.slice(0, 100), all.slice(100)])
   assert.equal(work.otherCommits.length, 30)
+})
+
+test("doesn't ask Git again how far a branch is from the one that it follows", async (t) => {
+  const { folder, base } = newFeature()
+  const { pushTheirs } = newRemote(folder)
+  pushTheirs('feature', { 'one.js': '1\n' })
+  const tip = pushTheirs('feature', { 'two.js': '2\n' })
+  git(folder, 'fetch', '-q')
+  git(folder, 'branch', '-qu', 'origin/feature')
+  // Every Git that starts writes in here what it's asked.
+  const log = join(newFolder(), 'asked.txt')
+  const settings = write(home, '.gitconfig', `[trace2]\n\tnormalTarget = ${JSON.stringify(log.replaceAll('\\', '/'))}\n`)
+  t.after(() => rmSync(settings))
+  const askedFor = async () => {
+    rmSync(log, { force: true })
+    const { head } = await lookAt(folder)
+    const found = { ...(await apart(folder, head, tip)), isTheSame: (await apart(folder, tip, head)).onlyA, bases: await mergeBases(folder, tip, head) }
+    return [found, readFileSync(log, 'utf8').match(/(?<= start .* )(status|rev-list|merge-base)(?= )/g)]
+  }
+  assert.deepEqual(await askedFor(), [{ onlyA: 0, onlyB: 2, isTheSame: 2, bases: [base] }, ['status']])
+  commit(folder, { 'mine.js': 'x\n' })
+  assert.deepEqual(await askedFor(), [{ onlyA: 1, onlyB: 2, isTheSame: 2, bases: [base] }, ['status', 'merge-base']])
+  git(folder, 'merge', '-q', '--no-edit', 'origin/feature')
+  assert.deepEqual(await askedFor(), [{ onlyA: 2, onlyB: 0, isTheSame: 0, bases: [tip] }, ['status']])
+})
+
+test('counts again when somebody moves a branch while Git looks', async (t) => {
+  const { folder, base } = newFeature()
+  git(folder, 'config', 'branch.feature.remote', 'origin')
+  git(folder, 'config', 'branch.feature.merge', 'refs/heads/feature')
+  const each = Array.from({ length: 40 }, (_, index) => `commit refs/remotes/origin/feature\ncommitter Test <test@example.com> ${1.7e9 + index} +0000\ndata 5\nAgain\n${index ? '' : `from ${base}\n`}`)
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: folder, input: each.join('\n') })
+  const ids = git(folder, 'rev-list', '--reverse', `${base}..origin/feature`).split('\n')
+  let at = 0
+  const moving = setInterval(() => {
+    try {
+      renameSync(write(folder, '.git/next', `${ids[at]}\n`), join(folder, '.git/refs/remotes/origin/feature'))
+      at++
+    } catch {
+      // On Windows, that doesn't work while Git reads the old one.
+    }
+    if (at === ids.length) clearInterval(moving)
+  }, 1)
+  t.after(() => clearInterval(moving))
+  while (at < ids.length) await lookAt(folder)
+  const ways = await Promise.all(ids.map((id) => apart(folder, base, id)))
+  assert.deepEqual(ways, ids.map((_, index) => ({ onlyA: 0, onlyB: index + 1 })))
 })
 
 test('knows which commits are here, and asks again about the others after another look', async () => {
@@ -190,6 +237,26 @@ test('reads the same, whatever somebody likes to see in their terminal', async (
   write(folder, 'new.js', 'x\n')
   const { work, files } = await seen(folder, base)
   assert.deepEqual([work.commits.map((item) => [item.id, item.title]), Object.keys(files)], [[[id, 'Título']], ['new.js']])
+})
+
+test('work that somebody wrote again is only the same when nothing in it changed, not even a space', async () => {
+  const folder = newRepo(join(newFolder(), 'api'))
+  const base = git(folder, 'rev-parse', 'HEAD')
+  const on = (branch, start, files) => {
+    git(folder, 'switch', '-qc', branch, start)
+    return commit(folder, files)
+  }
+  const [words, one] = ['export const caption = "hello world"\n', 'export const caption = "helloworld"\n']
+  const head = on('login', base, { 'caption.js': words, 'logo.bin': 'a\0b' })
+  // Main got the same after something else, and that moved it.
+  on('shared', base, { 'app.js': `zero\n${APP}` })
+  git(folder, 'cherry-pick', head)
+  const picked = git(folder, 'rev-parse', 'HEAD')
+  const spaces = on('spaces', base, { 'caption.js': one, 'logo.bin': 'a\0b' })
+  const bytes = on('bytes', base, { 'caption.js': words, 'logo.bin': 'a\0c' })
+  const both = on('both', head, { 'more.js': 'x\n' })
+  assert.deepEqual(await Promise.all([head, spaces, bytes, both].map((id) => hasMoreThan(folder, { base, head: id }, picked))), [false, true, true, true])
+  assert.deepEqual(await Promise.all([head, spaces, bytes, both].map((id) => isAllIn(folder, { base, head: id }, picked))), [true, false, false, false])
 })
 
 test('a program never hears about settings that would change its answers', async () => {

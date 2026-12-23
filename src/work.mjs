@@ -317,7 +317,8 @@ async function bestOf(look, name, pulls, about, isHere) {
     const isUp = isOpen(pull)
     // Somebody can close one and go on in another one.
     const reason = [isReviewed && pull.state !== 'closed', isUp && pull.isOwn, isReviewed, isUp, about && pull.endedAt >= about.since].findIndex(Boolean)
-    return { pull, reason, rest: [isUp, pull.isOwn, pull.fromRemotes.includes(look.remote)].map(Number) }
+    // Another one can go on from the commit that was in the review.
+    return { pull, reason, rest: [isUp, about?.ids?.includes(pull.head) ?? false, pull.isOwn, pull.fromRemotes.includes(look.remote)].map(Number) }
   }))
   const compare = (a, b) => a.reason - b.reason || a.rest.map((value, index) => b.rest[index] - value).find(Boolean) || newestFirst(a.pull, b.pull)
   const [best] = same.filter(({ reason }) => reason >= 0).sort(compare)

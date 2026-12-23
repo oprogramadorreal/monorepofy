@@ -37,17 +37,24 @@ const MOST_LETTERS = 50_000_000
 let letters = 0
 /** By folder, what Git said no to: two commits have nothing in common. That changes when more of their history comes. */
 const denied = new Map()
+const questionIn = (cwd, args) => [cwd, ...args].join('\0')
 /** With `read`, what this makes of the answer is all that stays. */
 async function gitOnce(cwd, args, read = (text) => text) {
-  const key = [cwd, ...args].join('\0')
+  const key = questionIn(cwd, args)
   if (answers.has(key)) return answers.get(key)
   if (denied.get(cwd)?.has(key)) return null
   const { error, stdout } = await run('git', [...ONLY_LOOK, ...args], { cwd })
-  const answer = error ? null : read(stdout)
   // With any other number, it couldn't find out.
   if (error?.code === 1) denied.set(cwd, new Set([...(denied.get(cwd) ?? []), key]))
+  if (error) return null
+  const answer = read(stdout)
+  keep(key, answer)
+  return answer
+}
+
+function keep(key, answer) {
   // Somebody else can have asked the same in the meantime.
-  if (error || answers.has(key)) return error ? null : answer
+  if (answers.has(key)) return
   answers.set(key, answer)
   letters += key.length + answer.length
   for (const [oldest, text] of answers) {
@@ -55,7 +62,6 @@ async function gitOnce(cwd, args, read = (text) => text) {
     answers.delete(oldest)
     letters -= oldest.length + text.length
   }
-  return answer
 }
 
 /**
@@ -91,9 +97,12 @@ export async function isTracked(folder, path) {
 /** How many space-separated fields `git status` puts before the path of each kind of line. */
 const FIELDS_BEFORE_PATH = { 1: 8, 2: 9, u: 10, '?': 1 }
 
-/** The commit, the branch and the uncommitted files in what `git status` answers. */
+/**
+ * The commit, the branch and the uncommitted files in what `git status` answers. With `upstream`, that's the branch that
+ * this one follows, and how many commits each of them has alone.
+ */
 export function readStatus(text) {
-  const found = { head: null, branch: null, files: [] }
+  const found = { head: null, branch: null, upstream: null, files: [] }
   const byName = new Map()
   const lines = text.split('\0')
   for (let i = 0; i < lines.length; i++) {
@@ -102,6 +111,9 @@ export function readStatus(text) {
       const value = rest.join(' ')
       if (second === 'branch.oid' && value !== '(initial)') found.head = value
       if (second === 'branch.head' && value !== '(detached)') found.branch = value
+      if (second === 'branch.upstream') found.upstream = { name: value }
+      // It's missing when nobody fetched that branch.
+      if (second === 'branch.ab') [found.upstream.ahead, found.upstream.behind] = value.match(/\d+/g).map(Number)
     } else if (kind in FIELDS_BEFORE_PATH) {
       const fields = lines[i].split(' ')
       const path = fields.slice(FIELDS_BEFORE_PATH[kind]).join(' ')
@@ -126,12 +138,14 @@ export async function lookAt(folder, chosen = {}) {
   /** Everything that somebody reads from this folder later is only about what's here now. */
   const at = { folder, identity: identityOf(folder) }
   forgetMissing(at)
-  const [status, known] = await Promise.all([
-    gitHere(at, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
-    readRepository(folder, chosen)
-  ])
+  const known = await readRepository(folder, chosen)
+  const follows = known?.branches.find(({ name }) => name === known.branch)?.upstream
+  const tip = follows && (await known.tipOf(follows.ref))
+  const status = await gitHere(at, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])
   if (status === null) return known?.isBare ? { ...known, ...at, files: [] } : null
   const now = readStatus(status)
+  // Git also said how far these two are apart, as long as nobody moved one of them in the meantime.
+  if (tip && now.upstream?.name === `${follows.remote}/${follows.name}` && now.head === known.head && (await known.tipOf(follows.ref)) === tip) keepApart(folder, now.head, tip, now.upstream)
   if (now.files.some(({ isConflict }) => isConflict) && !(await addGone(at, now.files))) return null
   const repository = known ?? (await askRepository(folder, now, chosen))
   if (!repository) return null
@@ -354,7 +368,14 @@ export async function inCommon(look, { name, head }, tip) {
 }
 
 /** Every place where a commit left another one. After merges in both directions there can be more than one. */
-export const mergeBases = async (folder, a, b) => (a === b ? [a] : linesOf(await gitOnce(folder, ['merge-base', '--all', a, b])))
+export async function mergeBases(folder, a, b) {
+  if (a === b) return [a]
+  // One that has nothing alone is a part of the other one.
+  const known = answers.get(questionIn(folder, howFar(a, b)))
+  const way = known && readApart(known, a, b)
+  if (way && !(way.onlyA && way.onlyB)) return [way.onlyA ? b : a]
+  return linesOf(await gitOnce(folder, ['merge-base', '--all', a, b]))
+}
 const linesOf = (text) => (text ?? '').split('\n').filter(Boolean)
 
 /** The same for when one is enough, as Git picks it. Null when they have nothing in common. */
@@ -422,7 +443,16 @@ export async function hasMoreThan(folder, { base, head }, other) {
     gitOnce(folder, ['cherry', other, head, base]),
     gitOnce(folder, ['log', '--merges', '--cc', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=', head, ...notIn(base), '--'])
   ])
-  return changes === null || merges === null || /^\+/m.test(changes) || merges.trim() !== ''
+  if (changes === null || merges === null || /^\+/m.test(changes) || merges.trim() !== '') return true
+  // Git doesn't count spaces when it says that two commits are the same, and they can be all that somebody changed.
+  const mine = [...changes.matchAll(/^- (\w+)$/gm)].map(([, id]) => id)
+  if (!mine.length) return false
+  const same = linesOf(await gitOnce(folder, ['rev-list', '--no-merges', '--cherry-mark', `${other}...${head}`, ...notIn(base)])).filter((line) => line.startsWith('=')).map((line) => line.slice(1))
+  const marks = await gitOnce(folder, ['-c', 'log.showRoot=true', 'log', '--no-walk=unsorted', '--no-show-signature', '--format=%x00commit %H%x00', ...PLAIN_DIFF, ...new Set([...mine, ...same]), '--'],
+    (text) => text.split(/\0commit (\w+)\0/).flatMap((part, index, parts) => (index % 2 ? [`${part} ${markOfDiff(parts[index + 1])}`] : [])))
+  const markOf = (id) => marks?.find((line) => line.startsWith(id))?.split(' ')[1]
+  const theirs = new Set(same.filter((id) => !mine.includes(id)).map(markOf))
+  return !marks || mine.some((id) => !theirs.has(markOf(id)))
 }
 
 /** Whether one commit alone changes exactly what some work does. After a squash, all of it is in one. */
@@ -432,9 +462,17 @@ export async function isAllIn(folder, { base, head }, id) {
 }
 
 /** What's different between two commits, as a mark that stays the same when somebody does it again somewhere else. */
-const changeFrom = (folder, a, b) => gitOnce(folder, ['diff-tree', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', a, b],
-  // The rest of a file can be another one there, so where in it something is doesn't count.
-  (text) => createHash('sha1').update(text.replace(/^(index |@@ ).*\n/gm, '')).digest('hex'))
+const changeFrom = (folder, a, b) => gitOnce(folder, ['diff-tree', ...PLAIN_DIFF, a, b], markOfDiff)
+
+const PLAIN_DIFF = ['-p', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames']
+/**
+ * The rest of a file can be another one there, so it doesn't count which version it is and where in it something is. When
+ * a file has no text, that's all that Git says about it.
+ */
+function markOfDiff(text) {
+  const files = text.split(/^(?=diff --git )/m).map((file) => (/^Binary files /m.test(file) ? file : file.replace(/^(index |@@ ).*\n/gm, '')))
+  return createHash('sha1').update(files.join('').trim()).digest('hex')
+}
 
 /** The newest commit of a branch that somebody merged here, see `mergesInto`. Null when that merge brought several of them. */
 export async function tipOfMerged(folder, { head, isForward }) {
@@ -446,8 +484,18 @@ export async function tipOfMerged(folder, { head, isForward }) {
 /** How many commits each of two commits has that the other one doesn't. Null when one isn't on this computer. */
 export async function apart(folder, a, b) {
   if (a === b) return { onlyA: 0, onlyB: 0 }
-  const counts = (await gitOnce(folder, ['rev-list', '--left-right', '--count', `${a}...${b}`]))?.trim().split('\t').map(Number)
-  return counts ? { onlyA: counts[0], onlyB: counts[1] } : null
+  const counts = await gitOnce(folder, howFar(a, b))
+  return counts && readApart(counts, a, b)
+}
+/** It's the same question from both sides, so Git only hears one of them. */
+const howFar = (a, b) => ['rev-list', '--left-right', '--count', [a, b].sort().join('...')]
+function readApart(counts, a, b) {
+  const [first, second] = counts.trim().split('\t').map(Number)
+  return a < b ? { onlyA: first, onlyB: second } : { onlyA: second, onlyB: first }
+}
+/** Starting Git takes long on Windows, so nobody has to ask for what it said already. */
+function keepApart(folder, a, b, { ahead, behind }) {
+  if (ahead !== undefined) keep(questionIn(folder, howFar(a, b)), (a < b ? [ahead, behind] : [behind, ahead]).join('\t'))
 }
 
 /** Every commit that isn't in any of the others, the newest first. `mark` stays the same when somebody writes it again. */

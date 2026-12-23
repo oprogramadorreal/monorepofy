@@ -80,7 +80,9 @@ export type Repositories = {
   /** Null when it isn't the same for all of them. */
   home: string | null
   isTask: boolean
-  /** The oldest of all. Null when nobody knows. */
+  /** How many have a remote that nobody asked yet. */
+  unfetched: number
+  /** The oldest of all. Null when nobody asked for some of them yet. */
   fetchedAt: number | null
   /** The ones of the project that aren't in this workspace. */
   away: string[]

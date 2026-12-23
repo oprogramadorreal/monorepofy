@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, orcaProject, orcaProjects, pull, read, write } from './helpers.mjs'
+import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, orcaProject, orcaProjects, pull, read, remove, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -248,13 +248,21 @@ test('sends all of them to their main branch after a yes, and one of them to a b
   assert.deepEqual([(await worker.request('look', {})).job?.text, branches()], ['main → theirs', ['theirs', 'main']])
 })
 
+/** Opens a folder and web in it, and says how to change what Orca knows about the agents in each. */
+async function openBoth(folder: string) {
+  const { host } = await open([folder, `${folder}/web`])
+  const work = (...states: (string | null)[]) => host.respond('workspace.list', {
+    workspaces: [folder, `${folder}/web`].map((path, index) => ({ id: `identity:${index}`, kind: 'folder', name: `Workspace ${index}`, path, branch: null, hostId: 'local', ...(states[index] && { status: { state: states[index], unread: false, terminalCount: 1, lastActivityAt: null } }) })), truncated: false, statusTruncated: states.includes(null)
+  })
+  return { host, work }
+}
+
 test('leaves branches alone while an agent is at work there, unless somebody says yes', async () => {
   const { folder, branches } = newShared()
-  const { host } = await open([folder, `${folder}/web`])
-  /** What Orca says about the agents in the folder, and in web. */
-  const work = (...states: string[]) => host.respond('workspace.list', {
-    workspaces: [folder, `${folder}/web`].map((path, index) => ({ id: `identity:${index}`, kind: 'folder', name: `Workspace ${index}`, path, branch: null, hostId: 'local', status: { state: states[index], unread: false, terminalCount: 1, lastActivityAt: null } })), truncated: false
-  })
+  const { host, work } = await openBoth(folder)
+  // Orca can leave out what it doesn't know.
+  work('inactive', null)
+  assert.equal((await worker.request('act', await wish('pull'))).question?.confirm, 'Pull anyway')
   work('permission', 'inactive')
   assert.equal((await worker.request('act', await wish('pull'))).question?.confirm, 'Pull anyway')
   for (const name of ['api', 'web']) git(`${folder}/${name}`, 'switch', '-qc', 'login')
@@ -273,6 +281,18 @@ test('leaves branches alone while an agent is at work there, unless somebody say
   assert.deepEqual(branches(), ['main', 'login'])
   assert.deepEqual(host.callsOf('workspace.list').at(-1), {})
   assert.ok(host.callsOf('workspace.list').some((params) => (params as any).includeStatus))
+})
+
+test('notices an agent that starts while a repository waits for its turn', async () => {
+  const { folder, branches } = newShared()
+  const { work } = await openBoth(folder)
+  git(`${folder}/web`, 'switch', '-qc', 'login')
+  const lock = write(`${folder}/web`, '.git/index.lock', '')
+  assert.equal((await worker.request('act', await wish('switch', 'main', ['web'], true))).question, null)
+  work('inactive', 'working')
+  remove(lock)
+  const { tone, title, text } = await ended()
+  assert.deepEqual([tone, title, text, branches()], ['warning', 'web stays as it is', "An agent started to work here in the meantime. Wait until it's done.", ['main', 'login']])
 })
 
 test('does nothing with a repository that is another one by now', async () => {

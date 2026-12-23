@@ -133,7 +133,7 @@ const readSteps = (text) => [...(text ?? '').matchAll(/^(\S+) (\S+) .*? (\d+) [+
 export const withoutRemote = (branch, remote) => (branch && remote && branch.startsWith(`${remote}/`) ? branch.slice(remote.length + 1) : branch) || null
 
 /** Where a repository keeps its files. A worktree has its own HEAD, and shares the rest. */
-async function gitFolders(folder) {
+export async function gitFolders(folder) {
   const dot = join(folder, '.git')
   const link = (await readText(dot))?.match(/^gitdir: (.+?)\s*$/m)?.[1]
   if (!link) return { own: dot, shared: dot, isLinked: false }

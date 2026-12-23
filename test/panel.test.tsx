@@ -18,7 +18,7 @@ const part = (repo: string, more: Partial<Part> = {}): Part => ({
 const detail = (id: string, more: Partial<Detail> = {}): Detail => ({ ...card(id), why: 'Because people say store.', reason: 'Claude described them as one change.', untouched: ['docs'], parts: [part('api'), part('web', { step: 2 })], ...more })
 const repo = (name: string, more: Partial<Repo> = {}): Repo => ({ repo: name, branch: 'main', commit: null, mark: `mark-${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: 1, whyNoPull: '', whyNoFetch: '', ...more })
 const everyone = [repo('api', { branch: 'stores', isHome: false, follows: 'origin/stores', work: { id: 'one', title: 'Change one' }, notes: [{ tone: 'neutral', text: '1 not pushed' }] }), repo('web', { branch: 'stores', isHome: false, follows: 'fork/stores' }), repo('docs', { notes: [{ tone: 'accent', text: '2 to pull' }] })]
-const all = (rows: Repo[] = everyone) => ({ rows, home: 'main', isTask: false, fetchedAt: 1, away: [] })
+const all = (rows: Repo[] = everyone) => ({ rows, home: 'main', isTask: false, fetchedAt: 1, unfetched: 0, away: [] })
 const view = (more: Partial<View> = {}): View => ({
   project: { name: 'Shop', repos: 3, isTask: false, isMultiRepo: true }, changes: [card('one'), card('two', { isHere: false })], finished: [], loose: [], waiting: [], quiet: ['docs'], older: [], leftOut: [], problems: [],
   github: { at: 1, problem: null, missing: [], isUsed: true }, detail: null, repositories: all(), at: 1, ...more

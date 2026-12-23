@@ -12,7 +12,7 @@ import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
-import { branchRows, jobView, questionFor, repositoriesOf } from './rows.mjs'
+import { branchRows, jobView, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
 import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
@@ -190,14 +190,20 @@ export const workerWith = (cli, others = {}) => (orca) => {
     return !job.isRunning && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
 
+  /** Says for a folder whether an agent is at work in it, or in one around it. Orca can leave out what it doesn't know. */
+  async function agentsNow() {
+    const { workspaces: all, statusTruncated } = await orca.host.call('workspace.list', { includeStatus: true })
+    const busy = all.filter((item) => isLocal(item) && (item.status ? AT_WORK.includes(item.status.state) : statusTruncated)).map(({ path }) => path)
+    return (folder) => (busy.some((path) => isInside(path, folder)) ? 'in' : busy.some((path) => isInside(folder, path)) ? 'around' : null)
+  }
+
   orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
-    const { all, front } = await localWorkspace(workspaceId, { includeStatus: true })
+    const { front } = await localWorkspace(workspaceId)
     const { session, found } = await lookFrom(front.path)
+    const agentsAt = await agentsNow()
     // Somebody can press twice.
     if (jobs.get(front.id)?.isRunning) return { job: jobIn(front), question: null }
     const items = repos.map((item) => ({ to: null, remote: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
-    const busy = all.filter(({ status }) => AT_WORK.includes(status?.state)).map(({ path }) => path)
-    const agentsAt = (folder) => (busy.some((path) => isInside(path, folder)) ? 'in' : busy.some((path) => isInside(folder, path)) ? 'around' : null)
     const isAsSeen = ({ mark, standing }) => mark === standing?.mark
     // The plan for many of them says what they're on, so it can be newer than what somebody saw before that.
     const isPlan = action === 'switch' && !isOne && !sure.includes('plan')
@@ -206,10 +212,15 @@ export const workerWith = (cli, others = {}) => (orca) => {
     if (question) return { job: null, question }
 
     const repoOf = (name) => found.project.repos.find((repo) => repo.name === name)
+    // Until it's the turn of a repository, somebody can start an agent in it.
+    const objection = ({ standing }) => async () => {
+      const agentsAt = await agentsNow().catch(() => null)
+      return agentsAt ? objectionTo({ action, isOne, sure }, agentsAt(standing.folder)) : "Orca doesn't say whether an agent is at work in it. Try again in a moment."
+    }
     const doing = {
       fetch: ({ standing }) => fetchOne(standing),
-      pull: ({ repo, standing }) => pullOne(repoOf(repo), standing, { isOne }),
-      switch: ({ repo, to, remote, standing }) => switchOne(repoOf(repo), standing, { to, remote, isSure: sure.includes('files') })
+      pull: (item) => pullOne(repoOf(item.repo), item.standing, { isOne, objection: objection(item) }),
+      switch: ({ to, remote, ...item }) => switchOne(repoOf(item.repo), item.standing, { to, remote, isSure: sure.includes('files'), objection: objection(item) })
     }[action]
     const isFine = (item) => item.standing && (action === 'fetch' || isAsSeen(item))
     const work = items.map((item) => ({ repo: item.repo, gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))

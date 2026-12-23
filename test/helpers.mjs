@@ -35,6 +35,7 @@ export function write(folder, file, text) {
 }
 
 export const read = (folder, file) => readFileSync(join(folder, file), 'utf8')
+export const remove = (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5 })
 export const home = process.env.HOME
 
 /** Nobody makes two commits in the same second, but a fast computer does. */

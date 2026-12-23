@@ -7,6 +7,9 @@ import { defaultBranchOf, readRepository } from './repository.mjs'
 
 const plural = (count, one, many = `${one}s`) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
 
+/** Whether Git knows a file. When somebody took it out for the next commit and it's still there, it does. */
+const isKnown = ({ isNew, isStaged }) => !isNew || isStaged
+
 /**
  * How one repository stands where somebody works on it.
  * @param {object} repo As the project has it, with where it's checked out.
@@ -34,8 +37,8 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     busy,
     isBare: look.isBare,
     isLone: look.isLone,
-    changed: files.filter(({ isNew, isInner }) => !isNew && !isInner).length,
-    added: files.filter(({ isNew }) => isNew).length,
+    changed: files.filter((file) => isKnown(file) && !file.isInner).length,
+    added: files.filter((file) => !isKnown(file)).length,
     /** Repositories inside of this one that are at another commit than the one that this one wants. */
     inner: files.filter(({ isInner }) => isInner).length,
     /** The branch that Git pulls from. */
@@ -84,7 +87,7 @@ export async function standingNow(repo) {
   const look = await lookAt(repo.checkout, repo)
   if (!look) return null
   const original = isSame(repo.checkout, repo.folder) ? look : ((await readRepository(repo.folder, repo)) ?? look)
-  const known = look.files.filter(({ isNew }) => !isNew)
+  const known = look.files.filter(isKnown)
   return {
     ...(await standingOf(repo, look, original)),
     files: known.filter(({ isInner }) => !isInner).map(({ path, state }) => `${state} ${path}`).sort(),
@@ -98,6 +101,7 @@ export async function standingNow(repo) {
 export const nameOf = ({ remote, name }) => `${remote}/${name}`
 const stays = (text) => ({ state: 'stays', text })
 const same = (text) => ({ state: 'same', text })
+const alone = (text) => ({ state: 'alone', text })
 const READY = { state: 'ready', text: '' }
 /** Files that Git knows and files that it doesn't are the same for whoever forgot to commit them. */
 export function uncommitted({ changed, added, inner }) {
@@ -122,9 +126,9 @@ export function pullOf(standing, { isOne = false } = {}) {
   if (busy) return isBusy(standing)
   if (!branch) return stays('No branch is checked out.')
   if (!head) return stays(`${branch} has no commit yet.`)
-  if (!remote) return same('It has no remote.')
+  if (!remote) return alone('It has no remote.')
   if (namesake) return stays(`Git doesn't know that ${branch} belongs to ${nameOf(namesake)}. To tell it, run git branch -u ${nameOf(namesake)} in it.`)
-  if (!follows || !isIts) return same(`${branch} isn't on a remote yet.`)
+  if (!follows || !isIts) return alone(`${branch} isn't on a remote yet.`)
   if (!standing.remotes.includes(follows.remote)) return stays(`${branch} comes from an address and not from a remote. Pull it in a terminal.`)
   if (behind === null) return stays(`Nobody here knows what's in ${nameOf(follows)}.`)
   if (!behind) return same('Nothing new.')

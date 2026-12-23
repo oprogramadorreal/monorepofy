@@ -32,16 +32,17 @@ function notesOf(standing) {
   ].filter(Boolean)
 }
 
-/** The work on the branch of a repository, as far as the panel has a page for it. */
-function workIn({ changes, notOnABranch }, { repo, branch, folder }, names) {
-  const isIts = (part) => part.repo === repo && part.branch === branch
-  const isHere = (part) => part.folder === folder && part.isCheckedOut
-  const change = changes.filter(({ parts }) => parts.some(isIts)).sort((a, b) => Number(b.parts.some(isHere)) - Number(a.parts.some(isHere)) || Number(a.isFinished) - Number(b.isFinished))[0]
-  const loose = notOnABranch.find((part) => part.repo === repo && isHere(part))
-  return {
-    work: change ? { id: change.id, title: titleOf(change, names) } : loose ? { id: `loose:${loose.id}`, title: null } : null,
-    pull: change?.parts.find((part) => isIts(part) && part.pull)?.pull ?? null
-  }
+/**
+ * What somebody works on where a repository is checked out, as far as the panel has a page for it. Others can have a
+ * branch with the same name, and that's their work.
+ */
+function workIn({ changes, notOnABranch }, { repo, branch, folder, home }, names) {
+  const isHere = (part) => part.repo === repo && part.folder === folder && part.isCheckedOut
+  const loose = notOnABranch.find(isHere)
+  if (loose) return { work: { id: `loose:${loose.id}`, title: null }, pull: null }
+  // After the end of some work on the main branch, that's everybody's again.
+  const [change] = changes.filter(({ parts, isFinished }) => parts.some(isHere) && !(isFinished && branch === home)).sort((a, b) => Number(a.isFinished) - Number(b.isFinished))
+  return { work: change ? { id: change.id, title: titleOf(change, names) } : null, pull: change?.parts.find(isHere).pull ?? null }
 }
 
 /** Whether pulling can do something, as far as anybody knows before it asks the remote. */
@@ -74,14 +75,15 @@ export function repositoriesOf(found, { names = new Map() } = {}) {
   const isUrgent = ({ notes }) => notes.some(({ tone }) => tone !== 'neutral')
   const rows = standings.map((standing) => rowOf(found, standing, names)).sort((a, b) => Number(isUrgent(b)) - Number(isUrgent(a)) || a.repo.localeCompare(b.repo, 'en'))
   const homes = new Set(rows.map(({ home }) => home).filter(Boolean))
-  const times = rows.map(({ fetchedAt }) => fetchedAt).filter(Boolean)
+  const times = rows.filter(({ whyNoFetch }) => !whyNoFetch).map(({ fetchedAt }) => fetchedAt)
   return {
     rows,
     /** Null when it isn't the same for all of them. */
     home: homes.size === 1 ? [...homes][0] : null,
     isTask: project.isTask,
-    /** Since then, nobody here knows what's new in all of them. */
-    fetchedAt: times.length ? Math.min(...times) : null,
+    /** Since then, nobody here knows what's new in all of them. Null when nobody asked for some of them yet. */
+    fetchedAt: times.length && times.every(Boolean) ? Math.min(...times) : null,
+    unfetched: times.filter((time) => !time).length,
     away: project.repos.filter(({ checkout }) => !checkout).map(({ name }) => name)
   }
 }
@@ -112,6 +114,18 @@ export function branchRows(branches, { branch, folder, home }, workspaces) {
 // ---- Before something happens ------------------------------------------------------------------
 
 const AT_WORK = 'An agent is at work here'
+
+/**
+ * What an agent that's at work has against it, right before it happens. Null when nobody minds, or when somebody said
+ * yes to that. See `questionFor` for what's before that.
+ * @param {'in' | 'around' | null} where Whether the agent is in this folder, or in one around it.
+ */
+export function objectionTo({ action, isOne = false, sure = [] }, where) {
+  const isNever = action === 'switch' && (where === 'in' || !isOne)
+  if (!where || (sure.includes('agent') && !isNever)) return null
+  return `An agent started to work here in the meantime. ${isNever ? "Wait until it's done." : 'Look at it, and press once more.'}`
+}
+
 const ask = (tone, title, text, more = {}) => ({ tone, title, text, moves: [], stays: [], confirm: null, ask: null, ...more })
 
 /**
@@ -166,7 +180,7 @@ function questionForOne(item, { isTask, agentsAt, sure, again }) {
 
 const DOING = { fetch: 'Fetching', pull: 'Pulling', switch: 'Switching' }
 const DID = { fetch: 'fetched', pull: 'updated', switch: 'switched' }
-const TONES = { done: 'success', same: 'neutral', stays: 'warning', failed: 'danger', unsure: 'danger', stopped: 'neutral' }
+const TONES = { done: 'success', same: 'neutral', alone: 'neutral', stays: 'warning', failed: 'danger', unsure: 'danger', stopped: 'neutral' }
 
 /** What the panel shows of what somebody started, while it's going on and after that. See `startJob`. */
 export function jobView({ kind, at, total, doing, results, isRunning, isStopping, isEnding }) {
@@ -176,7 +190,7 @@ export function jobView({ kind, at, total, doing, results, isRunning, isStopping
   if (only) return { ...job, ...lineFor(kind, results[0]), failed: results[0].state === 'failed' ? [only] : [] }
 
   const by = Map.groupBy(results, ({ state }) => state)
-  const words = { done: DID[kind], same: kind === 'pull' ? 'had nothing new' : `didn't have to`, stays: 'skipped', failed: 'failed', unsure: 'unclear', stopped: 'not started' }
+  const words = { done: DID[kind], same: kind === 'pull' ? 'had nothing new' : `didn't have to`, alone: 'not on a remote', stays: 'skipped', failed: 'failed', unsure: 'unclear', stopped: 'not started' }
   const open = [
     ...['unsure', 'failed', 'stays'].flatMap((state) => (by.get(state) ?? []).map((result) => ({ ...result, tone: TONES[state] }))),
     ...results.filter(({ trouble }) => trouble).map((result) => ({ ...result, tone: 'warning', text: result.trouble }))
@@ -197,6 +211,7 @@ function lineFor(kind, { repo, state, text, trouble }) {
   const title = {
     done: `${repo} was ${DID[kind]}`,
     same: kind === 'pull' ? `Nothing new for ${repo}` : `Nothing to do for ${repo}`,
+    alone: `Nothing to ${kind} for ${repo}`,
     stays: `${repo} stays as it is`,
     failed: `Couldn't ${kind} ${repo}`,
     unsure: `Look at ${repo}`,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, rmSync } from 'node:fs'
+import { chmodSync, cpSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -122,11 +122,11 @@ test('only pulls from the branch that belongs to this one', async () => {
   git(folder, 'switch', '-qc', 'login', '--track', 'origin/main')
   pushTheirs('main', { 'new.js': 'x\n' })
   const before = head()
-  assert.deepEqual([await pull(), head()], [{ state: 'same', text: "login isn't on a remote yet." }, before])
+  assert.deepEqual([await pull(), head()], [{ state: 'alone', text: "login isn't on a remote yet." }, before])
   git(folder, 'branch', '--unset-upstream')
+  // Only the remote can say that somebody else pushed one with this name.
   pushTheirs('login', { 'theirs.js': 'x\n' })
-  git(folder, 'fetch', '-q')
-  assert.deepEqual([(await pull()).text, head()], ["Git doesn't know that login belongs to origin/login. To tell it, run git branch -u origin/login in it.", before])
+  assert.deepEqual([await pull(), head()], [{ state: 'stays', text: "Git doesn't know that login belongs to origin/login. To tell it, run git branch -u origin/login in it." }, before])
   // The name here can be another one, like for somebody else's pull request.
   git(folder, 'branch', '-q', '-u', 'origin/login')
   git(folder, 'branch', '-m', 'their-login')
@@ -184,6 +184,37 @@ test('says when a repository inside of another one stays behind, and goes on wit
   assert.equal((await goTo('login')).state, 'done')
 })
 
+test('leaves a repository inside of another one alone, whatever the settings say', async () => {
+  const { folder, theirs, pull, goTo } = newShared()
+  const inner = newRepo(join(newFolder(), 'lib'))
+  const allow = ['-c', 'protocol.file.allow=always']
+  // An older version of it has a file that a newer one ignores.
+  const older = commit(inner, { '.env': 'SECRET=theirs\n' })
+  git(inner, 'rm', '-q', '--cached', '.env')
+  commit(inner, { '.gitignore': '.env\n' })
+  git(theirs, ...allow, 'submodule', '--quiet', 'add', inner, 'lib')
+  git(theirs, 'commit', '-qam', 'Use lib')
+  git(theirs, 'push', '-q')
+  await pull()
+  git(folder, ...allow, 'submodule', '--quiet', 'update', '--init')
+  const lib = join(folder, 'lib')
+  git(lib, 'switch', '-qc', 'mine')
+  write(lib, '.env', 'SECRET=mine\n')
+  git(folder, 'config', 'submodule.recurse', 'true')
+  const state = () => [git(lib, 'branch', '--show-current'), read(lib, '.env')]
+  const before = state()
+  git(join(theirs, 'lib'), 'switch', '-q', '--detach', older)
+  git(theirs, 'switch', '-qc', 'older')
+  git(theirs, 'commit', '-qam', 'Use an older lib')
+  git(theirs, 'push', '-q', '-u', 'origin', 'older')
+  git(folder, 'fetch', '-q')
+  const trouble = 'lib is a repository inside of it, and still at another commit. Run git submodule update in it.'
+  assert.deepEqual([await goTo('older', { remote: 'origin' }), state()], [{ state: 'done', text: 'main → older', trouble }, before])
+  git(folder, '-c', 'submodule.recurse=false', 'switch', '-q', 'main')
+  git(theirs, 'push', '-q', 'origin', 'older:main')
+  assert.deepEqual([await pull(), state()], [{ state: 'done', text: '1 new commit', trouble }, before])
+})
+
 test('goes to a branch that is here, or makes one that follows the remote', async () => {
   const { folder, goTo, fetch, seen, pushTheirs, branch, head } = newShared()
   const theirs = pushTheirs('login', { 'login.js': 'x\n' })
@@ -208,6 +239,10 @@ test('leaves a repository alone while there is something that could get lost or 
   assert.deepEqual([await goTo('login'), branch()], [{ state: 'stays', text: '1 new file not committed.' }, 'main'])
   // A person can say that it's fine to take new files along.
   assert.deepEqual([(await goTo('login', { isSure: true })).state, branch(), read(folder, 'notes.md')], ['done', 'login', 'mine\n'])
+  // Git calls a file new that somebody took out for the next commit, and that's a change of its own.
+  git(folder, 'rm', '-q', '--cached', 'app.js')
+  assert.deepEqual([await goTo('main', { isSure: true }), branch(), git(folder, 'status', '--porcelain')], [{ state: 'stays', text: '2 files not committed.' }, 'login', 'D  app.js\n?? app.js\n?? notes.md'])
+  git(folder, 'reset', '-q')
   write(folder, 'app.js', 'mine\n')
   assert.deepEqual([await goTo('main', { isSure: true }), branch()], [{ state: 'stays', text: '2 files not committed.' }, 'login'])
   const first = commit(folder, {}, 'Mine')
@@ -240,6 +275,73 @@ test('only does what the person saw', async () => {
   rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   newRepo(folder)
   assert.deepEqual([await switchOne(repo, { ...before, mark }, { to: 'login' }), branch()], [changed, 'main'])
+})
+
+test('looks again at everything when it had to wait for another Git', async () => {
+  const { folder, goTo, pull, pushTheirs, head, branch } = newShared()
+  git(folder, 'branch', 'login')
+  const [before, next] = [head(), pushTheirs('main', { 'new.js': 'x\n' })]
+  const lock = join(folder, '.git', 'index.lock')
+  /** Starts something while another Git is busy, which does this before it's done. */
+  const during = async (work, meanwhile) => {
+    writeFileSync(lock, '')
+    const answer = work()
+    await sleep(1200)
+    meanwhile()
+    rmSync(lock)
+    return answer
+  }
+  const changed = { state: 'stays', text: 'It changed after the panel showed it. Look at it, and press once more.' }
+  assert.deepEqual([await during(pull, () => git(folder, 'symbolic-ref', 'HEAD', 'refs/heads/login')), branch(), head(), git(folder, 'rev-parse', 'main')], [changed, 'login', before, before])
+  assert.deepEqual([await during(() => goTo('main'), () => {}), await during(pull, () => {}), head()], [{ state: 'done', text: 'login → main' }, { state: 'done', text: '1 new commit' }, next])
+  // One that crashed never comes back.
+  writeFileSync(lock, '')
+  assert.deepEqual([await goTo('login'), branch()], [{ state: 'failed', text: 'Another Git is busy in it. Try again in a moment. When no other Git is running, delete index.lock in its .git folder.' }, 'main'])
+})
+
+test('says which branch moved when somebody went to another one in the same moment', async () => {
+  const { folder, pull, pushTheirs, head, branch } = newShared()
+  git(folder, 'branch', 'login')
+  const [before, next] = [head(), pushTheirs('main', { 'new.js': 'x\n' })]
+  // Git runs this after it read the files, and before it writes down where the branch is.
+  const hook = write(folder, '.git/hooks/post-index-change', '#!/bin/sh\ngit symbolic-ref HEAD refs/heads/login\n')
+  chmodSync(hook, 0o755)
+  const { state, text } = await pull()
+  assert.deepEqual([state, branch(), git(folder, 'rev-parse', 'login', 'main')], ['unsure', 'login', `${next}\n${before}`])
+  assert.equal(text, `Somebody went to login at the same moment, so that moved, and main didn't. To take it back, run git reset --keep ${before.slice(0, 10)} in it.`)
+  rmSync(hook)
+  git(folder, 'reset', '-q', '--keep', before.slice(0, 10))
+  assert.deepEqual([git(folder, 'rev-parse', 'login'), git(folder, 'status', '--porcelain')], [before, ''])
+})
+
+test('asks right before it moves something, and goes nowhere else than somebody chose', async () => {
+  const { folder, repo, seen, goTo, fetch, pull, pushTheirs, head, branch } = newShared()
+  const before = head()
+  pushTheirs('login', { 'login.js': 'x\n' })
+  pushTheirs('main', { 'new.js': 'x\n' })
+  await fetch()
+  const objection = async () => 'An agent started to work here.'
+  const stays = (text) => ({ state: 'stays', text })
+  assert.deepEqual([await goTo('login', { remote: 'origin', objection }), await pull({ objection }), branch(), head()], [stays('An agent started to work here.'), stays('An agent started to work here.'), 'main', before])
+  // Somebody made one with this name here, and it's about something else.
+  const saw = await seen()
+  git(folder, 'branch', 'login')
+  assert.deepEqual([(await switchOne(repo, saw, { to: 'login', remote: 'origin' })).state, branch()], ['stays', 'main'])
+
+  // Git reads settings in more places than the plugin does.
+  const other = newFolder('elsewhere')
+  cpSync(folder, other, { recursive: true, filter: (path) => !path.endsWith('.git') })
+  git(folder, 'config', 'core.worktree', other)
+  const elsewhere = stays("Git's settings say that its files are in another folder. Do it in a terminal.")
+  assert.deepEqual([await goTo('login'), await pull(), git(folder, 'rev-parse', 'HEAD', 'main')], [elsewhere, elsewhere, `${before}\n${before}`])
+  git(folder, 'config', '--unset', 'core.worktree')
+  git(folder, 'config', 'extensions.worktreeConfig', 'true')
+  for (const [name, value] of [['branch.main.merge', 'refs/heads/login'], ['branch.main.remote', 'upstream']]) {
+    git(folder, 'config', '--worktree', name, value)
+    assert.deepEqual([await pull(), head()], [stays("Git's settings say something else about what main follows. Pull it in a terminal."), before])
+    git(folder, 'config', '--worktree', '--unset', name)
+  }
+  assert.equal((await pull()).state, 'done')
 })
 
 test('says when something goes wrong after Git moved it, or in the middle', async () => {

@@ -65,7 +65,7 @@ const everyone: Repositories = {
     repo('web', { ...elsewhere('export-csv'), notes: [note('neutral', '3 not pushed')], work: { id: 'two', title: 'export-csv' } }),
     repo('infra'), repo('mobile'), repo('shared')
   ],
-  home: 'main', isTask: false, fetchedAt: at - 2 * HOUR, away: []
+  home: 'main', isTask: false, fetchedAt: at - 2 * HOUR, unfetched: 0, away: []
 }
 const branch = (name: string, hours: number, more: Partial<Branch> = {}): Branch => ({ name, remote: null, at: at - hours * HOUR, isCurrent: false, where: null, ...more })
 const branches = [
@@ -75,7 +75,7 @@ const branches = [
 const job = (more: Partial<Job>): Job => ({ kind: 'pull', at, only: null, isRunning: false, isStopping: false, done: 7, total: 7, tone: 'success', title: '', text: '', open: [], fine: [], failed: [], ...more })
 
 const found: View = {
-  project: { name: 'Shop', repos: 6, isTask: true, isMultiRepo: true },
+  project: { name: 'Shop', repos: 7, isTask: true, isMultiRepo: true },
   changes: [
     card({}),
     card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], way: early.way, hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, next: early.next, changedAt: at - 3 * HOUR }),
@@ -94,7 +94,7 @@ const found: View = {
   repositories: everyone,
   at
 }
-const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [], older: [], leftOut: [], quiet: ['api', 'docs', 'infra', 'mobile', 'shared', 'web'] }
+const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [], older: [], leftOut: [], quiet: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'] }
 
 const seeing = (view: View | null, more: object = {}) => ({
   requests: { look: { workspace, view, job: null, againInMs: 30_000 }, openReview: null, openWorkspace: null, openSourceControl: null, act: { job: null, question: null }, stop: null, forget: null, branches: { branches, more: 0 }, ...more },

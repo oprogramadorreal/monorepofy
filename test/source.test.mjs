@@ -375,6 +375,10 @@ test('an approval stays with the pull request that has the commit, once the bran
   }
   // It doesn't matter who opened it.
   assert.deepEqual(await inAnyOrder(number13, { ...number42, isOwn: false, from: 'stranger/api' }), [`My task: #42, api #42 is ready to merge, ${isExact}`])
+  // Somebody else can go on from the approved commit, and that's more than what was in the review.
+  git(api, 'switch', '-q', '--detach', mine)
+  const more = commit(api, { 'more.js': 'x\n' })
+  assert.deepEqual((await inAnyOrder(number42, { ...number42, number: 60, title: 'More', head: more, from: 'stranger/api' })).at(-1), `My task: #42, api #42 is ready to merge, ${isExact}`)
   // Somebody wrote the work again and opened another one for it. Then it goes on in that one.
   git(api, 'switch', '-qc', 'again', mine)
   git(api, 'commit', '-q', '--amend', '-m', 'Say it better')

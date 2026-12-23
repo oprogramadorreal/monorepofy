@@ -51,7 +51,7 @@ The **Repositories** tab of the panel shows which branch each repository is on, 
 - **Switch to main** takes every repository back to its main branch, whatever that's called. In a task folder it's **Back to** the branch of the task. You see what will happen before it does.
 - **Press a repository** to do the same only there, or to go to another of its branches.
 
-None of this can lose your work. A repository with something in the way stays as it is, for example with files that aren't committed, or with commits on both sides. Then the panel says why.
+When something is in the way, a repository stays as it is, and the panel says why. That's so for files that aren't committed, for commits on both sides, and while an agent is at work in it. It also never replaces a file that Git ignores.
 
 ### What your agents get
 
