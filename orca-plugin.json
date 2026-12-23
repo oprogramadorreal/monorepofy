@@ -4,17 +4,27 @@
   "execution": "trusted-worker",
   "id": "monorepofy",
   "name": "Monorepofy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands, in one place.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/monorepofy",
   "license": "MIT",
   "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "Three repositories run together into one change. The panel shows it with its pull requests, in the order to merge them."
+  },
+  "screenshots": [
+    { "path": "images/panel-dark.png", "theme": "dark", "alt": "The panel twice: every change in the project, and one of them with its three repositories", "caption": "Every change with what it needs next, and one of them in detail" },
+    { "path": "images/panel-light.png", "theme": "light", "alt": "The panel twice: every change in the project, and one of them with its three repositories", "caption": "Every change with what it needs next, and one of them in detail" },
+    { "path": "images/review-dark.png", "theme": "dark", "alt": "The review tab: one change with its files from four repositories, and what's different in them", "caption": "All files of one change in one tab, from every repository" },
+    { "path": "images/review-light.png", "theme": "light", "alt": "The review tab: one change with its files from four repositories, and what's different in them", "caption": "All files of one change in one tab, from every repository" }
+  ],
   "engines": { "orca": ">=1.4.316" },
   "pluginApi": 1,
   "main": "src/worker.mjs",
   "contributes": {
-    "panels": [{ "id": "changes", "title": "Monorepofy", "icon": "layers", "entry": "src/panel.tsx", "ui": "components" }],
+    "panels": [{ "id": "changes", "title": "Monorepofy", "icon": { "path": "M2 4h7l5.17 5.17M2 12h11M2 20h7l5.17-5.17M21 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z" }, "entry": "src/panel.tsx", "ui": "components" }],
     "customEditors": [{ "id": "review", "title": "Review", "extensions": [".monorepofy"], "entry": "src/review/index.html", "frame": "isolated" }],
     "commands": [{ "id": "open", "title": "Open Monorepofy", "when": "workspace" }],
     "keybindings": [{ "command": "open", "key": "Mod+Alt+K", "when": "workspace" }],

@@ -1,4 +1,4 @@
-# Draws the pictures in the README. Somebody has to start it, see CONTRIBUTING.md.
+# Draws the pictures for the README and for Settings → Plugins. Somebody has to start it, see CONTRIBUTING.md.
 name: Pictures
 
 on: workflow_dispatch
@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DISPLAY: ':90'
+      ORCA_PORT: '9333'
+      ORCA_CLI_COMMAND: orca-ide
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -24,24 +26,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       # Orca only draws a panel with made-up data while nobody sees its window, and it needs a project.
+      # Its window is as large as the screen, and the pictures have to fit in it.
       - name: Start Orca with a hidden window
         run: |
-          Xvfb "$DISPLAY" -screen 0 1600x1200x24 > /dev/null 2>&1 &
+          Xvfb "$DISPLAY" -screen 0 1600x2400x24 > /dev/null 2>&1 &
           git init --quiet /tmp/shop
-          orca-ide open
-          orca-ide repo add --path /tmp/shop
-          # Right after it starts, it draws its own window instead, so the first picture is for nobody.
+          /opt/Orca/orca-ide --remote-debugging-port="$ORCA_PORT" > /tmp/orca.log 2>&1 &
+          for i in $(seq 1 60); do
+            orca-ide repo add --path /tmp/shop && break
+            sleep 2
+          done
           sleep 20
-          orca-ide plugin shot . --scenario empty --out /tmp/first.png
         env:
           ORCA_BACKGROUND_LAUNCH: '1'
-      - run: |
-          mkdir pictures
-          for theme in light dark; do
-            orca-ide plugin shot . --scenario list --theme "$theme" --width 400 --out "pictures/list-$theme.png"
-            orca-ide plugin shot . --scenario 'ready to merge' --theme "$theme" --width 400 --out "pictures/change-$theme.png"
-          done
-          node demo/pictures.mjs pictures
+      - run: node demo/pictures.mjs pictures
+      - if: failure()
+        run: tail -50 /tmp/orca.log
       - uses: actions/upload-artifact@v7
         with:
           name: pictures

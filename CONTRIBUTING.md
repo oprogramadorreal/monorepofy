@@ -51,7 +51,7 @@ node demo/together.mjs ../adversarial-collab
 
 ## Draw the pictures again
 
-The pictures of the panel in the README are two states from [src/panel.check.ts](src/panel.check.ts), `list` and `ready to merge`. The ones of the review show the demo. When something looks different, let one of GitHub's computers draw all of them again:
+The README and **Settings → Plugins** show the same pictures. The panel in them is really Orca's, with two states from [src/panel.check.ts](src/panel.check.ts), `list` and `ready to merge`. The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
 
 ```
 gh workflow run pictures.yml
@@ -59,6 +59,8 @@ gh run download --name pictures --dir images
 ```
 
 Look at them before you commit them: now and then, Orca draws its own window instead of the panel. That's also why nobody should do this on their own computer. The names of their projects would be in the picture.
+
+The sign in Orca's sidebar is the `path` of the panel in [orca-plugin.json](orca-plugin.json). If you change it, change [images/sign.svg](images/sign.svg) too, which the README shows.
 
 ## Release it
 

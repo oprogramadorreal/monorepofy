@@ -2,7 +2,7 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -160,6 +160,31 @@ test('the panel shows it, and opens the review', async (t) => {
   await sees('1 of 3 viewed')
   shot('window.png', '--window')
   assert.deepEqual(review.errors, [])
+})
+
+test('it has an icon of its own in the sidebar, and its pictures in the settings', async () => {
+  const { contributes: { panels: [{ icon }] } } = JSON.parse(readFileSync(join(plugin, 'orca-plugin.json'), 'utf8'))
+  await window.waitFor((path) => document.querySelector('[data-activity-plugin-key="local.monorepofy"] path')?.getAttribute('d') === path, icon.path)
+  const click = (what) => window.waitFor((selector) => {
+    const found = document.querySelector(selector)
+    found?.click()
+    return Boolean(found)
+  }, what)
+  await click('button[aria-label="Plugins"]')
+  /** The pictures of the plugin that are really there, with their size. Orca only loads some of them once somebody can see them. */
+  const pictures = (selector) => window.waitFor((wanted) => {
+    const all = [...document.querySelectorAll(wanted)]
+    for (const picture of all) picture.loading = 'eager'
+    return all.length > 0 && all.every(({ naturalWidth }) => naturalWidth) && all.map(({ naturalWidth, naturalHeight }) => [naturalWidth, naturalHeight].join('x'))
+  }, selector)
+  assert.deepEqual(await pictures('[data-plugin-key="local.monorepofy"] img'), ['1600x1000'])
+  // There are many others above it.
+  await window.run(() => document.querySelector('[data-plugin-key="local.monorepofy"]').scrollIntoView({ block: 'center' }))
+  shot('settings.png', '--window')
+  await click('[data-plugin-key="local.monorepofy"] [data-plugin-row-name]')
+  await sees('Screenshots')
+  assert.deepEqual(await pictures('article img'), ['512x512', '1600x1000', ...Array(4).fill('1760x1100')])
+  shot('plugin.png', '--window')
 })
 
 test('from the original folder, it is one of the other changes, and two presses away', async () => {
