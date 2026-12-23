@@ -150,6 +150,36 @@ test('only pulls from the branch that belongs to this one', async () => {
   assert.deepEqual([(await pull()).state, head(), git(folder, 'rev-parse', 'origin/search')], ['done', next, next])
 })
 
+test('one shared branch never goes to what is in another one', async () => {
+  const { folder, fetch, pull, pushTheirs, head } = newShared()
+  pushTheirs('release', { 'release.js': 'x\n' })
+  pushTheirs('develop', { 'develop.js': 'x\n' })
+  await fetch()
+  git(folder, 'switch', '-qc', 'release', '--track', 'origin/develop')
+  const before = head()
+  pushTheirs('develop', { 'more.js': 'x\n' })
+  const unknown = { state: 'stays', text: "Git doesn't know that release belongs to origin/release. To tell it, run git branch -u origin/release in it." }
+  assert.deepEqual([await pull(), head()], [unknown, before])
+  // Orca writes down where it started.
+  set(folder, [['branch.release.base', 'refs/remotes/origin/develop']])
+  assert.deepEqual([await pull(), head()], [unknown, before])
+  // Without one of its own, that can also be the same branch with another name.
+  git(folder, 'branch', '-m', 'dev')
+  assert.deepEqual([await pull(), head()], [{ state: 'stays', text: "dev follows origin/develop, and nobody knows whether that's the same branch. Pull it in a terminal." }, before])
+})
+
+test('goes on when only a fetch can say that a branch belongs to one with another name', async () => {
+  const { folder, fetch, pull, pushTheirs, head } = newShared()
+  pushTheirs('login', { 'login.js': 'x\n' })
+  await fetch()
+  git(folder, 'switch', '-qc', 'mine', '--track', 'origin/login')
+  const next = pushTheirs('login', { 'form.js': 'x\n' })
+  git(folder, 'update-ref', '-d', 'refs/remotes/origin/login')
+  assert.deepEqual([await pull(), head()], [{ state: 'done', text: '1 new commit' }, next])
+  git(folder, 'update-ref', '-d', 'refs/remotes/origin/login')
+  assert.deepEqual([await pull(), head()], [{ state: 'same', text: 'Nothing new.' }, next])
+})
+
 test('only goes to what this fetch got', async () => {
   const { folder, pull, pushTheirs, head } = newShared()
   const before = head()

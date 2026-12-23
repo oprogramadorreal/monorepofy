@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { approvalOf, nextOf, titleOf } from '../src/view.mjs'
+import { describe } from '../src/descriptions.mjs'
+import { approvalOf, nextOf, notesOf, titleOf } from '../src/view.mjs'
 import { commit, git, manyRepos, newTask, openSession, pull, saveRun } from './helpers.mjs'
 
 const idOf = (repo, name) => git(repo, 'rev-parse', name)
@@ -205,8 +206,9 @@ test('a branch on top of another one is not the one that the other one was made 
   git(api, 'switch', '-qc', 'part-2', 'origin/topic')
   commit(api, { 'part-2.js': 'x\n' })
   const other = 'topic: #13, not here, api #13 is ready to merge'
-  const next = (line) => ({ theirs: [line], own: [line, other] })
-  assert.deepEqual(await seeBoth(folder, [number13]), next('part-2: none, not pushed, Open a pull request for api'))
+  const next = (line, about = other) => ({ theirs: [line], own: [line, about] })
+  // Until it's pushed, nobody knows whether it's something new or belongs to that one.
+  assert.deepEqual(await seeBoth(folder, [number13]), next('part-2: none, not pushed, Open a pull request for api', "topic: #13, not here, There's more here than in api #13"))
   const pushed = idOf(api, 'part-2')
   setRemote(api, 'origin', 'part-2', pushed)
   assert.deepEqual(await seeBoth(folder, [number13]), next('part-2: none, on origin/part-2, Open a pull request for api'))
@@ -232,7 +234,13 @@ test('a branch can have another name on the remote', async () => {
   // Until it's pushed there for the first time, it could go somewhere else.
   const head = commit(api, { 'mine.js': 'x\n' })
   const line = 'mine: none, not pushed, Open a pull request for api'
-  assert.deepEqual(await seeBoth(folder, [number13]), { theirs: [line], own: [line, 'topic: #13, not here, api #13 is ready to merge'] })
+  assert.deepEqual(await seeBoth(folder, [number13]), { theirs: [line], own: [line, "topic: #13, not here, There's more here than in api #13"] })
+  // Unless the settings say that Git pushes it there, whatever its name is.
+  for (const how of ['upstream', 'tracking']) {
+    git(api, 'config', 'push.default', how)
+    assert.deepEqual(await seeBoth(folder, [number13]), { theirs: ['mine: #13, on origin/topic, Push api'], own: ['mine: #13, on origin/topic, Push api'] })
+  }
+  git(api, 'config', '--unset', 'push.default')
   setRemote(api, 'origin', 'topic', head)
   assert.deepEqual(await see(folder, [{ ...number13, head }]), ['mine: #13, on origin/topic, api #13 is ready to merge'])
   git(api, 'commit', '-q', '--amend', '-m', 'Say it in another way')
@@ -270,6 +278,40 @@ test('a branch with another name on the remote stays with its pull request after
   assert.deepEqual(await see(folder, [merged, all]), ['mine: #14, not pushed, Merged', 'next: none, not pushed, Open a pull request for api'])
 })
 
+test("a pull request doesn't look ready while a branch that follows it has something else", async () => {
+  const { folder, api, theirs, number13 } = oneForAll()
+  const web = join(folder, 'web')
+  git(api, 'switch', '-qc', 'mine', 'origin/topic')
+  git(web, 'switch', '-qc', 'mine')
+  commit(web, { 'web.js': 'x\n' })
+  await describe({ title: 'Add a login', repositories: [{ name: 'web' }, { name: 'api', after: ['web'] }] }, { folder, task: null, by: 'Claude', checkouts: new Map(['api', 'web'].map((name) => [name, { branch: 'mine', isLoose: false }])) })
+  const said = async () => {
+    const session = openSession(folder, { 'example/api': [{ ...number13, isOwn: true }], 'example/web': [] })
+    await session.look()
+    await session.askGitHub()
+    return session.found.changes.map((change) => [titleOf(change), nextOf(change).title, approvalOf(change)?.text ?? null])
+  }
+  assert.deepEqual(await said(), [['Add a login', 'Open a pull request for web', null]])
+  // Somebody corrects it here, and that's what the reviewers approve. Git doesn't say where it goes.
+  const [id, base] = [commit(api, { 'theirs.js': 'y\n' }), idOf(api, 'main')]
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', branch: 'mine', id, base }, { repo: 'web', branch: 'mine', id: idOf(web, 'mine'), base: idOf(web, 'main') }] }] })
+  const split = (title) => [['Add a login', 'Open 2 pull requests', 'Exactly as it is now.'], ['A pull request', title, null]]
+  const more = split("There's more here than in api #13")
+  assert.deepEqual(await said(), more)
+  // It's the same when somebody only wrote what's there again, and here everything was in it before.
+  git(api, 'reset', '-q', '--soft', 'main')
+  git(api, 'commit', '-qm', 'All of it')
+  assert.equal((await said())[1][1], "There's more here than in api #13")
+  git(api, 'reset', '-q', '--hard', theirs)
+  git(api, 'commit', '-q', '--amend', '-m', 'In other words')
+  assert.equal((await said())[1][1], 'api #13 is ready to merge')
+  // What nobody committed counts too. And with this setting, Git pushes it there.
+  git(api, 'reset', '-q', '--hard', id)
+  assert.deepEqual(await said(), more)
+  git(api, 'config', 'push.default', 'upstream')
+  assert.deepEqual(await said(), [['Add a login', 'Open a pull request for web', "The pull request of api doesn't have all of it yet."]])
+})
+
 test('Orca makes a branch with another name to go on with a pull request', async () => {
   const { folder, api, theirs, number13 } = oneForAll()
   git(api, 'branch', '-q', 'topic', theirs)
@@ -282,7 +324,7 @@ test('Orca makes a branch with another name to go on with a pull request', async
   // It started from that one, and then it's something new. That's also so when somebody lets it follow the other one.
   for (const base of ['refs/remotes/origin/topic', 'origin/topic', 'refs/heads/topic']) {
     git(api, 'config', 'branch.topic-2.base', base)
-    assert.deepEqual(await lines(number13), ['topic-2: none, not pushed, Open a pull request for api'])
+    assert.deepEqual(await see(folder, [number13]), ['topic-2: none, not pushed, Open a pull request for api', "topic: #13, on origin/topic, There's more here than in api #13"])
   }
 })
 

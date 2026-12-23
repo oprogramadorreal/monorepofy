@@ -13,10 +13,11 @@ const together = (items) => [...Map.groupBy(items, ({ tone, text }) => `${tone} 
 /** What to know about one of them, the most urgent first. */
 function notesOf(standing) {
   if (standing.isUnreadable) return [note('danger', UNREADABLE)]
-  const { isBare, busy, branch, head, isLone, changed, added, inner, follows, isIts, namesake, ahead, behind, remote } = standing
+  const { isBare, busy, branch, head, isLone, changed, added, inner, follows, isIts, isUnclear, namesake, ahead, behind, remote } = standing
   const between = () => {
     if (!remote) return note('neutral', 'No remote')
     if (namesake) return note('neutral', `Doesn't follow ${nameOf(namesake)}`)
+    if (isUnclear) return note('neutral', `Follows ${nameOf(follows)}`)
     if (!follows || !isIts) return note('neutral', 'Not on a remote yet')
     if (behind === null) return note('neutral', `Nobody here knows what's in ${nameOf(follows)}`)
     if (ahead && behind) return note('warning', `${plural(ahead, 'commit')} here and ${number(behind)} on ${nameOf(follows)}`)

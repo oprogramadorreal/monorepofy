@@ -1,7 +1,7 @@
 // Where each repository stands: the branch that's checked out, what its remote has for that, and what's in the way of
 // moving it. This only looks. The panel shows it, and actions.mjs asks it again right before it changes something.
 import { createHash } from 'node:crypto'
-import { apart, lookAt, sourceOf } from './git.mjs'
+import { apart, isShared, lookAt, sourceOf } from './git.mjs'
 import { isSame } from './paths.mjs'
 import { defaultBranchOf, readRepository } from './repository.mjs'
 
@@ -26,6 +26,7 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
   const names = [...new Set([...original.branches.map(({ name }) => name), ...others.map((other) => other.branch), branch].filter(Boolean))]
   const follows = upstream && { remote: upstream.remote, name: upstream.name }
   const isIts = Boolean(follows) && (await isSameBranch(look, branch, upstream))
+  const hasNamesake = !isIts && branch && look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${branch}`))
   const remote = follows?.remote ?? look.remote
   return {
     repo: repo.name,
@@ -47,7 +48,9 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     /** Whether that's the same work, and not only the branch that this one was made from. */
     isIts,
     /** There can be a branch with the same name on the remote, and Git doesn't know that they belong together. */
-    namesake: !isIts && branch && look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${branch}`)) ? { remote: look.remote, name: branch } : null,
+    namesake: hasNamesake ? { remote: look.remote, name: branch } : null,
+    /** One that many work on can have another name on the remote. Or somebody only started it from that one. */
+    isUnclear: Boolean(follows) && !isIts && !hasNamesake && isShared(look, branch),
     /** Commits that only this one has, and that only the other one has. Null when nobody here knows. */
     ahead: way?.onlyA ?? null,
     behind: way?.onlyB ?? null,
@@ -121,7 +124,7 @@ export const UNREADABLE = "Git can't read it. Run git status in it to see why."
  *   committed, because Git itself refuses when one of them is in the way.
  */
 export function pullOf(standing, { isOne = false } = {}) {
-  const { isBare, busy, branch, head, follows, isIts, namesake, remote, ahead, behind, changed } = standing
+  const { isBare, busy, branch, head, follows, isIts, isUnclear, namesake, remote, ahead, behind, changed } = standing
   if (standing.isUnreadable) return stays(UNREADABLE)
   if (isBare) return stays("It's a bare repository, so nothing is checked out in it.")
   if (busy) return isBusy(standing)
@@ -129,6 +132,7 @@ export function pullOf(standing, { isOne = false } = {}) {
   if (!head) return stays(`${branch} has no commit yet.`)
   if (!remote) return alone('It has no remote.')
   if (namesake) return stays(`Git doesn't know that ${branch} belongs to ${nameOf(namesake)}. To tell it, run git branch -u ${nameOf(namesake)} in it.`)
+  if (isUnclear) return stays(`${branch} follows ${nameOf(follows)}, and nobody knows whether that's the same branch. Pull it in a terminal.`)
   if (!follows || !isIts) return alone(`${branch} isn't on a remote yet.`)
   if (!standing.remotes.includes(follows.remote)) return stays(`${branch} comes from an address and not from a remote. Pull it in a terminal.`)
   if (behind === null) return stays(`Nobody here knows what's in ${nameOf(follows)}.`)

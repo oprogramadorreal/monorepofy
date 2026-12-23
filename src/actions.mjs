@@ -181,16 +181,17 @@ const nothing = async () => null
 export async function pullOne(repo, seen, { isOne = false, objection = nothing } = {}) {
   /** Whether it can be pulled at all, whatever is on the remote. */
   const canPull = (standing) => pullOf({ ...standing, ahead: 0, behind: 1, changed: 0 })
-  const early = canPull(seen)
-  if (early.state === 'alone' && seen.remote) {
-    // Somebody else can have pushed a branch with this name.
+  let verdict = canPull(seen)
+  if (verdict.state === 'alone' && seen.remote) {
+    // Somebody else can have pushed a branch with this name. Or it belongs to one that nobody here had seen yet.
     const answer = await fetchOne(seen)
     if (answer.state !== 'done') return answer
     const now = await standingNow(repo)
     if (!now) return unreadable
-    return now.mark === seen.mark ? canPull(now) : CHANGED
+    if (now.mark !== seen.mark) return CHANGED
+    verdict = canPull(now)
   }
-  if (early.state !== 'ready') return early
+  if (verdict.state !== 'ready') return verdict
   const { branch, folder, follows } = seen
   const settings = await settingsIn(folder)
   const [remote, merges] = [settings(`branch.${branch}.remote`).at(-1), settings(`branch.${branch}.merge`)]
@@ -203,8 +204,8 @@ export async function pullOne(repo, seen, { isOne = false, objection = nothing }
   return move(repo, seen, async (now) => {
     const target = fetched && (await now.look.tipOf(`refs/remotes/${follows.remote}/${follows.name}`)) === fetched ? fetched : null
     const way = target && (await apart(now.folder, now.head, target))
-    const verdict = pullOf({ ...now, ahead: way?.onlyA ?? null, behind: way?.onlyB ?? null }, { isOne })
-    return verdict.state !== 'ready' ? verdict : {
+    const last = pullOf({ ...now, ahead: way?.onlyA ?? null, behind: way?.onlyB ?? null }, { isOne })
+    return last.state !== 'ready' ? last : {
       args: ['merge', '-q', '--ff-only', '--no-squash', '--no-autostash', '--no-overwrite-ignore', target],
       // These could make something else out of it, like a merge commit.
       settings: { [`branch.${branch}.mergeOptions`]: '' },

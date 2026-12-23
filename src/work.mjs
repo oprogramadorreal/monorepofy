@@ -107,6 +107,8 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     onward: await onwardFrom(looks[0].look, pull, every, isHere)
   })))
   const wanted = new Map([...named].map(([name, about]) => [name, { ...about, ids: about.commits.map(({ id }) => id), commits: about.commits.filter(({ id, isEarlier }) => !isEarlier && isHere(id)) }]))
+  /** The branches here without a pull request, see `moreFor`. */
+  const free = []
   const found = await Promise.all(looks.flatMap(({ look, place }) => branchesIn(look).map(async ({ isCheckedOut, ...branch }) => {
     const { name } = branch
     const isLoose = isLooseOn(look, name, place, wanted.get(name))
@@ -115,6 +117,9 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     const pushed = source?.head ? source : null
     const pull = isLoose ? null : await pullOf(look, branch, source, isOld ? pulls.filter(isOpen) : pulls)
     const goal = source?.goal ?? source
+    // Until somebody pushes it, it can belong to the one that it follows. But a lot of work starts from a shared one.
+    const follows = branch.upstream && (isLoose || !isShared(look, branch.upstream.name)) ? branch.upstream : null
+    if (name && branch.head && !pull) free.push({ name, head: branch.head, hasFiles: isCheckedOut && look.files.length > 0, at: pushed ?? follows })
     if (isOld && !pull) {
       older.push({ repo: repo.name, branch: name, date: branch.date })
       return []
@@ -147,8 +152,31 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     if (item.commits.length && !item.uncommitted && isAllIn(item, ended)) return false
     return item.place || !isAllIn(item, branches)
   })
+  const all = [...kept, ...away]
+  await Promise.all(all.filter(({ pull }) => pull && isOpen(pull)).map(async (item) => { item.moreIn = await moreFor(looks[0].look, item.pull, free) }))
   // Git doesn't answer in the same order every time, and nobody should take that for news.
-  return { pieces: [...kept, ...away], older: older.sort((a, b) => (a.branch < b.branch ? -1 : 1)) }
+  return { pieces: all, older: older.sort((a, b) => (a.branch < b.branch ? -1 : 1)) }
+}
+
+/**
+ * The branches here that can have something for an open pull request that isn't in it yet. Nobody knows whether they
+ * belong to it: they follow the branch that it comes from, and that can also be only where they started.
+ * @param {{ name: string, head: string, hasFiles: boolean, at: { remote: string, name: string } | null }[]} others The
+ *   ones without a pull request: whether there are files without a commit, and where they are on a remote or what they
+ *   follow.
+ */
+async function moreFor(look, pull, others) {
+  if (!pull.isHere) return []
+  const { folder } = look
+  const hasMore = async ({ name, head, hasFiles }) => {
+    if (hasFiles) return true
+    if (await isBefore(folder, head, pull.head)) return false
+    const base = await startOf(folder, head, await sharedTips(look, name))
+    return !base || (base !== head && hasMoreThan(folder, { base, head }, pull.head))
+  }
+  const near = others.filter(({ at }) => at && isWhereItGoes(pull, at))
+  const answers = await Promise.all(near.map(hasMore))
+  return near.filter((_, index) => answers[index]).map(({ name }) => name).sort()
 }
 
 /** The branches that a folder answers for, and which one is checked out there. */
@@ -468,19 +496,24 @@ async function addsNothing(look, pull, { name, head }) {
 
 /**
  * What a branch has of its pull request, after the end of that: `all` of it, or `less`. Null when something is different
- * here. Somebody can have taken out only the last commit, and what was before that isn't what got merged.
+ * here, or when nobody can tell. Somebody can have taken out only the last commit, and what was before that isn't what
+ * got merged.
  */
 async function leftOf(look, pull, { name, head }) {
   const { folder } = look
   if (await isBefore(folder, head, pull.head)) return 'less'
   if (!(await addsNothing(look, pull, { name, head }))) return null
   const base = await startOf(folder, head, await sharedTips(look, name))
-  const start = (await startOfPull(look, pull.head, pull))?.base
-  // On top of the merge, or when nobody knows where the pull request started, there's nothing to compare.
-  if (!start || start === pull.head || (await hasSameFiles(folder, base, head))) return 'all'
+  // What starts after the merge has all of it, and nothing in it is different.
+  for (const end of [pull.mergedAs, pull.head]) if (end && (await isBefore(folder, end, base))) return 'all'
+  // Once everybody has all of its commits, Git can't always say anymore where it started.
+  const begin = (await startOfPull(look, pull.head, pull))?.base ?? null
+  const start = begin === pull.head ? null : begin
   // After a merge commit, everybody has the first commits of the pull request too, and what's here only starts after those.
-  const isInside = !(await isBefore(folder, base, start)) && (await isBefore(folder, base, pull.head))
-  const [here, there] = [{ from: base, to: head }, { from: isInside ? base : start, to: pull.head }]
+  const isInside = (await isBefore(folder, base, pull.head)) && !(start && (await isBefore(folder, base, start)))
+  const from = isInside ? base : start
+  if (!from) return null
+  const [here, there] = [{ from: base, to: head }, { from, to: pull.head }]
   if (!(await isPartOf(folder, here, there))) return null
   return (await isPartOf(folder, there, here)) ? 'all' : 'less'
 }
@@ -602,6 +635,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   isAside: false,
   /** Where else somebody has a say in it, see `alsoIn` of a session. */
   alsoIn: null,
+  /** The branches here that can have more for its pull request, see `moreFor`. */
+  moreIn: [],
   /** Everything that somebody did on its branch is in the main one, without a pull request. */
   hasLanded: false,
   /** The newest commit of its branch, when `head` is what somebody merged: by hand, see `endOf`, or with its pull request. */
@@ -648,10 +683,11 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
 })
 
 /** Where this work started, or null when there was nothing before it. And what to know about that. */
-async function beginningOf(look, { name, head }, { repo, isLoose, isCheckedOut, pushed, pull }) {
+async function beginningOf(look, { name, head, upstream }, { repo, isLoose, isCheckedOut, pushed, pull }) {
   const { folder } = look
   if (!head) return { base: null }
-  if (isLoose && pushed) return { base: await startOf(folder, head, [pushed.head, await tipInOriginal(look, name)]) }
+  // What came from another shared one isn't only here either.
+  if (isLoose && pushed) return { base: await startOf(folder, head, [pushed.head, await tipInOriginal(look, name), upstream && (await look.tipOf(upstream.ref))]) }
   // Without a remote, what's on a shared branch is where it belongs.
   if (isLoose && name && !look.remote) return { base: head }
   const start = pull && (await startOfPull(look, head, pull))

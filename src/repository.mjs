@@ -269,7 +269,8 @@ export function remotesIn(config, chosen) {
 
 /**
  * What the settings say about a branch: the remote branch that it follows, the remote that it goes to when somebody
- * chose one for that, and what it started from. Orca writes down the last one.
+ * chose one for that, whether Git pushes it to the one that it follows, whatever that's called, and what it started from.
+ * Orca writes down the last one.
  */
 export function settingsOf(config, branch, remotes) {
   const of = (key) => valueOf(config, 'branch', branch, key)
@@ -280,6 +281,7 @@ export function settingsOf(config, branch, remotes) {
   return {
     upstream: remote && remote !== '.' && name ? { remote, name, ref: `refs/remotes/${remote}/${name}` } : null,
     pushRemote: named(of('pushremote') ?? valueOf(config, 'remote', null, 'pushdefault')),
+    isPushedThere: ['upstream', 'tracking'].includes(valueOf(config, 'push', null, 'default')),
     startedFrom: of('base')
   }
 }

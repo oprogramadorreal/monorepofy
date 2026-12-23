@@ -104,6 +104,17 @@ test('says which ones the others wait for', () => {
   assert.deepEqual(next({ ...parts, web: { ...open(3), after: ['api', 'docs'] } })[2], 'web waits for them.')
 })
 
+test('nothing is ready while a branch here can have more for it', () => {
+  const more = (number, ...moreIn) => ({ ...open(number), moreIn })
+  assert.deepEqual(next({ api: more(1, 'mine') }), ['neutral', "There's more here than in api #1", "mine follows it and has work that isn't in there yet. If that belongs there, push it before you merge."])
+  assert.deepEqual(next({ api: more(1, 'mine', 'next'), web: more(2, 'mine') }), ['neutral', "There's more here than in api #1 and web #2", "mine and next follow them and have work that isn't in there yet. If that belongs there, push it before you merge."])
+  const noteAbout = (part) => notesOf(changeOf({ api: part }).parts[0], []).map(({ text }) => text)
+  assert.deepEqual(noteAbout(more(1, 'mine')), ["mine follows it here and has work that isn't in it yet", 'Checks passed'])
+  assert.deepEqual(noteAbout(more(1, 'mine', 'next')), ["mine and next follow it here and have work that isn't in it yet", 'Checks passed'])
+  // Other things in the way are more certain.
+  assert.equal(next({ api: { ...open(1, { state: 'draft' }), moreIn: ['mine'] } })[1], 'api #1 is a draft')
+})
+
 test('an answer from before is no reason to merge', () => {
   const old = open(1, { isOld: true })
   assert.deepEqual(next({ api: old }), ['neutral', 'No word from GitHub about api #1', 'It was ready to merge when it last answered. That can have changed.'])

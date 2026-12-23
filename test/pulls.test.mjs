@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
-import { viewOf } from '../src/view.mjs'
+import { nextOf, viewOf } from '../src/view.mjs'
 import { commit, git, gitHub, linesOf, manyRepos, newTask, openSession, pull, push, write } from './helpers.mjs'
 
 test('a change outlives its task folder and its branches', async () => {
@@ -101,10 +101,19 @@ test('what goes from one shared branch into another is a change of its own', asy
   assert.equal(viewOf(session.found, { open: { id: session.found.changes[0].id } }).detail.parts[0].where, 'On GitHub')
   // What isn't pushed is still only here, also after somebody went to another branch.
   commit(api, { 'later.js': 'x\n' })
-  const both = ['Release 2', 'api #4 is ready to merge', [['api develop name next.js']], ['api: 1 commit on develop']]
+  const both = ['Release 2', "There's more here than in api #4", [['api develop name next.js']], ['api: 1 commit on develop']]
   assert.deepEqual(await lines(), both)
   git(api, 'switch', '-q', 'main')
   assert.deepEqual(await lines(), both)
+  // Here, people can call it something else. A branch for something new only starts there, and says nothing about it.
+  git(api, 'branch', '-m', 'develop', 'dev')
+  git(api, 'branch', '-q', '-u', 'origin/develop', 'dev')
+  assert.deepEqual(await lines(), [...both.slice(0, 3), ['api: 1 commit on dev']])
+  git(api, 'branch', '-m', 'dev', 'next')
+  const own = openSession(folder, { 'example/api': [{ ...release, isOwn: true }], 'example/web': [] })
+  await own.look()
+  await own.askGitHub()
+  assert.deepEqual(own.found.changes.map((change) => nextOf(change).title).sort(), ['Open a pull request for api', 'api #4 is ready to merge'])
 })
 
 test("the main branch of somebody's own copy can have a pull request", async () => {

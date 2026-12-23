@@ -66,6 +66,11 @@ test('says when both have something, and what nobody knows', async () => {
   assert.deepEqual(short(all).sort(), ['api | main | home | 1 commit here and 1 on origin/main', "docs | main | home | Nobody here knows what's in origin/main", "web |  | away | Git can't read it. Run git status in it to see why."].sort())
   const web = all.rows.find(({ repo }) => repo === 'web')
   assert.deepEqual([web.mark, web.whyNoPull, web.whyNoFetch], ['unreadable', "Git can't read it. Run git status in it to see why.", "Git can't read it. Run git status in it to see why."])
+  // The first one can have another name on the remote. The second one is something new that only started there.
+  for (const name of ['dev', 'login']) {
+    git(at('api'), 'switch', '-qc', name, 'origin/main')
+    assert.equal(short(repositoriesOf(await lookAt(folder))).find((row) => row.startsWith('api')), { dev: 'api | dev | away | Follows origin/main', login: 'api | login | away | Not on a remote yet' }[name])
+  }
 })
 
 test('says what somebody works on in a repository, and not what others do on a branch with that name', () => {

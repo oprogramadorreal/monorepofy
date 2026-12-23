@@ -704,6 +704,7 @@ export function obstacles(part) {
   if (!found.length && pull.canMerge === 'behind') found.push('behind')
   if (!found.length && pull.canMerge === 'no') found.push('blocked')
   if (!found.length && pull.canMerge === 'unknown') found.push('unknown')
+  if (!found.length && part.moreIn.length) found.push('more-here')
   if (!found.length && pull.isOld) found.push('old-answer')
   if (!found.length && part.alsoIn) found.push('also-elsewhere')
   return found
