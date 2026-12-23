@@ -203,7 +203,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const agentsAt = await agentsNow()
     // Somebody can press twice.
     if (jobs.get(front.id)?.isRunning) return { job: jobIn(front), question: null }
-    const items = repos.map((item) => ({ to: null, remote: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
+    const items = repos.map((item) => ({ to: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
     const isAsSeen = ({ mark, standing }) => mark === standing?.mark
     // The plan for many of them says what they're on, so it can be newer than what somebody saw before that.
     const isPlan = action === 'switch' && !isOne && !sure.includes('plan')

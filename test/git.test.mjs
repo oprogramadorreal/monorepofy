@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { apart, hasCommits, hasMoreThan, isAllIn, looseFiles, lookAt, mergeBases, patchOf } from '../src/git.mjs'
 import { run } from '../src/run.mjs'
-import { APP, commit, git, home, newFeature, newFolder, newRemote, newRepo, seen, write } from './helpers.mjs'
+import { APP, commit, git, home, newFeature, newFolder, newRemote, newRepo, read, seen, write } from './helpers.mjs'
 
 test('puts together what is committed, staged, changed and new', async () => {
   const { folder, base } = newFeature()
@@ -91,10 +91,15 @@ test('counts again when somebody moves a branch while Git looks', async (t) => {
   const each = Array.from({ length: 40 }, (_, index) => `commit refs/remotes/origin/feature\ncommitter Test <test@example.com> ${1.7e9 + index} +0000\ndata 5\nAgain\n${index ? '' : `from ${base}\n`}`)
   execFileSync('git', ['fast-import', '--quiet'], { cwd: folder, input: each.join('\n') })
   const ids = git(folder, 'rev-list', '--reverse', `${base}..origin/feature`).split('\n')
+  git(folder, 'pack-refs', '--all')
+  const packed = read(folder, '.git/packed-refs')
+  // Git keeps a branch in a file of its own, or in one with all of them.
+  const places = [['.git/packed-refs', (id) => packed.replace(ids.at(-1), id)], ['.git/refs/remotes/origin/feature', (id) => `${id}\n`]]
   let at = 0
   const moving = setInterval(() => {
+    const [file, text] = places[at < ids.length / 2 ? 0 : 1]
     try {
-      renameSync(write(folder, '.git/next', `${ids[at]}\n`), join(folder, '.git/refs/remotes/origin/feature'))
+      renameSync(write(folder, '.git/next', text(ids[at])), join(folder, file))
       at++
     } catch {
       // On Windows, that doesn't work while Git reads the old one.
@@ -241,22 +246,31 @@ test('reads the same, whatever somebody likes to see in their terminal', async (
 
 test('work that somebody wrote again is only the same when nothing in it changed, not even a space', async () => {
   const folder = newRepo(join(newFolder(), 'api'))
-  const base = git(folder, 'rev-parse', 'HEAD')
+  // Around the line that matters, these two parts look the same.
+  const settings = (...isOn) => `title\n${isOn.map((value) => `[part]\na\nb\nc\nisOn = ${value}\nd\ne\nf\n`).join('')}`
+  const base = commit(folder, { 'settings.ini': settings(false, false) })
   const on = (branch, start, files) => {
     git(folder, 'switch', '-qc', branch, start)
     return commit(folder, files)
   }
-  const [words, one] = ['export const caption = "hello world"\n', 'export const caption = "helloworld"\n']
-  const head = on('login', base, { 'caption.js': words, 'logo.bin': 'a\0b' })
-  // Main got the same after something else, and that moved it.
-  on('shared', base, { 'app.js': `zero\n${APP}` })
+  const words = 'export const caption = "hello world"\n'
+  const work = { 'caption.js': words, 'logo.bin': 'a\0b', 'settings.ini': settings(true, false) }
+  const head = on('login', base, work)
+  // Main got the same after somebody changed the same files, and that moved it.
+  on('shared', base, { 'app.js': `zero\n${APP}`, 'settings.ini': settings(false, false).replace('title', 'a longer\ntitle') })
   git(folder, 'cherry-pick', head)
   const picked = git(folder, 'rev-parse', 'HEAD')
-  const spaces = on('spaces', base, { 'caption.js': one, 'logo.bin': 'a\0b' })
-  const bytes = on('bytes', base, { 'caption.js': words, 'logo.bin': 'a\0c' })
-  const both = on('both', head, { 'more.js': 'x\n' })
-  assert.deepEqual(await Promise.all([head, spaces, bytes, both].map((id) => hasMoreThan(folder, { base, head: id }, picked))), [false, true, true, true])
-  assert.deepEqual(await Promise.all([head, spaces, bytes, both].map((id) => isAllIn(folder, { base, head: id }, picked))), [true, false, false, false])
+  const others = [
+    on('space', base, { ...work, 'caption.js': words.replace('hello world', 'helloworld') }),
+    on('end', base, { ...work, 'caption.js': words.replace('\n', '  \n') }),
+    on('bytes', base, { ...work, 'logo.bin': 'a\0c' }),
+    on('place', base, { ...work, 'settings.ini': settings(false, true) }),
+    on('more', head, { 'more.js': 'x\n' })
+  ]
+  for (const there of [head, picked]) {
+    assert.deepEqual(await Promise.all([head, ...others].map((id) => hasMoreThan(folder, { base, head: id }, there))), [false, true, true, true, true, true])
+    assert.deepEqual(await Promise.all([head, ...others].map((id) => isAllIn(folder, { base, head: id }, there))), [true, false, false, false, false, false])
+  }
 })
 
 test('a program never hears about settings that would change its answers', async () => {

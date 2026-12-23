@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
 import { byPath, namesOf } from './paths.mjs'
-import { LONG_LIVED, readRepository, remotesIn, settingsOf, stateAt, USUAL_MAIN, withoutRemote } from './repository.mjs'
+import { LONG_LIVED, readRepository, remotesIn, settingsOf, stateAt, tipNow, USUAL_MAIN, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
 /**
@@ -145,7 +145,7 @@ export async function lookAt(folder, chosen = {}) {
   if (status === null) return known?.isBare ? { ...known, ...at, files: [] } : null
   const now = readStatus(status)
   // Git also said how far these two are apart, as long as nobody moved one of them in the meantime.
-  if (tip && now.upstream?.name === `${follows.remote}/${follows.name}` && now.head === known.head && (await known.tipOf(follows.ref)) === tip) keepApart(folder, now.head, tip, now.upstream)
+  if (tip && now.upstream?.name === `${follows.remote}/${follows.name}` && now.head === known.head && (await tipNow(known.gitFolder, follows.ref)) === tip) keepApart(folder, now.head, tip, now.upstream)
   if (now.files.some(({ isConflict }) => isConflict) && !(await addGone(at, now.files))) return null
   const repository = known ?? (await askRepository(folder, now, chosen))
   if (!repository) return null
@@ -448,30 +448,44 @@ export async function hasMoreThan(folder, { base, head }, other) {
   const mine = [...changes.matchAll(/^- (\w+)$/gm)].map(([, id]) => id)
   if (!mine.length) return false
   const same = linesOf(await gitOnce(folder, ['rev-list', '--no-merges', '--cherry-mark', `${other}...${head}`, ...notIn(base)])).filter((line) => line.startsWith('=')).map((line) => line.slice(1))
-  const marks = await gitOnce(folder, ['-c', 'log.showRoot=true', 'log', '--no-walk=unsorted', '--no-show-signature', '--format=%x00commit %H%x00', ...PLAIN_DIFF, ...new Set([...mine, ...same]), '--'],
-    (text) => text.split(/\0commit (\w+)\0/).flatMap((part, index, parts) => (index % 2 ? [`${part} ${markOfDiff(parts[index + 1])}`] : [])))
-  const markOf = (id) => marks?.find((line) => line.startsWith(id))?.split(' ')[1]
-  const theirs = new Set(same.filter((id) => !mine.includes(id)).map(markOf))
-  return !marks || mine.some((id) => !theirs.has(markOf(id)))
+  const all = await gitOnce(folder, ['-c', 'log.showRoot=true', 'log', '--no-walk=unsorted', '--no-show-signature', '--format=%x00commit %H%x00', ...PLAIN_DIFF, ...new Set([...mine, ...same]), '--'],
+    (text) => text.split(/\0commit (\w+)\0/).flatMap((part, index, parts) => (index % 2 ? [`${part} ${marksOf(parts[index + 1])}`] : [])).join('\n'))
+  const known = new Map(linesOf(all).map((line) => line.split(' ')).map(([id, ...marks]) => [id, { from: `${id}^`, to: id, marks: marks.join(' ') }]))
+  const theirs = same.filter((id) => known.has(id) && !mine.includes(id)).map((id) => known.get(id))
+  const found = await Promise.all(mine.map(async (id) => known.has(id) && (await Promise.all(theirs.map((their) => isSameChange(folder, known.get(id), their)))).includes(true)))
+  return found.includes(false)
 }
 
 /** Whether one commit alone changes exactly what some work does. After a squash, all of it is in one. */
 export async function isAllIn(folder, { base, head }, id) {
-  const [all, one] = await Promise.all([changeFrom(folder, base, head), changeFrom(folder, `${id}^`, id)])
-  return all !== null && all === one
+  const changes = [{ from: base, to: head }, { from: `${id}^`, to: id }]
+  const [all, one] = await Promise.all(changes.map(async (change) => ({ ...change, marks: await marksBetween(folder, change) })))
+  return all.marks !== null && one.marks !== null && isSameChange(folder, all, one)
 }
 
-/** What's different between two commits, as a mark that stays the same when somebody does it again somewhere else. */
-const changeFrom = (folder, a, b) => gitOnce(folder, ['diff-tree', ...PLAIN_DIFF, a, b], markOfDiff)
-
 const PLAIN_DIFF = ['-p', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames']
+const marksBetween = (folder, { from, to }, more = []) => gitOnce(folder, ['diff-tree', ...PLAIN_DIFF, ...more, from, to], marksOf)
+
 /**
- * The rest of a file can be another one there, so it doesn't count which version it is and where in it something is. When
- * a file has no text, that's all that Git says about it.
+ * Two marks for what's different: one of exactly this, and one that stays the same when somebody does it again while
+ * other people change the same files. Then it doesn't count which version of a file it is, and where in it something is.
+ * When a file has no text, the version is all that Git says about it.
  */
-function markOfDiff(text) {
-  const files = text.split(/^(?=diff --git )/m).map((file) => (/^Binary files /m.test(file) ? file : file.replace(/^(index |@@ ).*\n/gm, '')))
-  return createHash('sha1').update(files.join('').trim()).digest('hex')
+function marksOf(text) {
+  const exact = text.replace(/^\n+|\n+$/g, '')
+  const again = exact.split(/^(?=diff --git )/m).map((file) => (/^Binary files /m.test(file) ? file : file.replace(/^index .*\n/gm, '').replace(/^@@ .*$/gm, '@@')))
+  return [exact, again.join('')].map((some) => createHash('sha1').update(some).digest('hex')).join(' ')
+}
+
+/**
+ * Whether two changes are the same one, with their `marksOf`. A file can have the same lines in two places, and then the
+ * same words can be about another one of them. When they are, more is different after the changes than before.
+ */
+async function isSameChange(folder, one, other) {
+  const [[exact, again], [otherExact, otherAgain]] = [one, other].map(({ marks }) => marks.split(' '))
+  if (exact === otherExact || again !== otherAgain) return exact === otherExact
+  const [before, after] = await Promise.all(['from', 'to'].map((when) => marksBetween(folder, { from: one[when], to: other[when] }, ['-U0'])))
+  return before !== null && after !== null && before.split(' ')[1] === after.split(' ')[1]
 }
 
 /** The newest commit of a branch that somebody merged here, see `mergesInto`. Null when that merge brought several of them. */

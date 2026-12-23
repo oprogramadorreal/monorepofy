@@ -100,7 +100,7 @@ export type Branch = {
 
 export type Action = 'fetch' | 'pull' | 'switch'
 /** What somebody pressed. With `isOne`, it's only about this repository. `sure` is what they said yes to already. */
-export type Wish = { action: Action; isOne: boolean; sure: string[]; repos: { repo: string; mark: string; to?: string; remote?: string }[] }
+export type Wish = { action: Action; isOne: boolean; sure: string[]; repos: { repo: string; mark: string; to?: string; remote?: string | null }[] }
 /** What to ask before something happens. Without `ask`, the answer is no, and this says why. */
 export type Question = Line & {
   moves: { repo: string; text: string }[]

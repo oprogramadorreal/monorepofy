@@ -158,7 +158,7 @@ function BranchItem({ branch, row }: { branch: Branch; row: Repo }) {
       icon={isCurrent ? 'check' : 'branch'}
       current={isCurrent}
       disabled={isOff() || isCurrent || where !== null}
-      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, ...(remote && { remote }) }] })}
+      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, remote }] })}
     >
       <Stack gap="none">
         <Row justify="between" gap="sm">

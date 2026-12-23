@@ -138,12 +138,14 @@ async function move(repo, seen, plan, objection) {
       await soon(tries)
       continue
     }
+    // Orca can need a moment for its answer, and the last look has to be right before Git starts.
+    const objected = await objection()
     const now = await standingNow(repo)
     if (!now) return unreadable
     if (now.mark !== seen.mark) return CHANGED
     const step = await plan(now)
     if ('state' in step) return step
-    const problem = (await objection()) ?? (await whyNotHere(now))
+    const problem = objected ?? (await whyNotHere(now))
     if (problem) return say('stays', problem)
     const answer = isFree() && await act(step.args, {
       cwd: now.folder,
@@ -160,11 +162,11 @@ async function move(repo, seen, plan, objection) {
  * What Git itself says about where it would do something. The plugin doesn't read all of its settings, and this is the
  * last thing before Git starts.
  */
-async function whyNotHere({ folder, branch }) {
-  const { stdout } = await run('git', ['rev-parse', '--is-inside-work-tree', '--show-prefix', '--symbolic-full-name', 'HEAD'], { cwd: folder })
-  const [isInside, prefix, head] = stdout.split('\n')
+async function whyNotHere({ folder, branch, head }) {
+  const { stdout } = await run('git', ['rev-parse', '--is-inside-work-tree', '--show-prefix', 'HEAD', '--symbolic-full-name', 'HEAD'], { cwd: folder })
+  const [isInside, prefix, id, name] = stdout.split('\n')
   if (isInside !== 'true' || prefix) return "Git's settings say that its files are in another folder. Do it in a terminal."
-  return head === (branch ? `refs/heads/${branch}` : 'HEAD') ? null : CHANGED.text
+  return id === head && name === (branch ? `refs/heads/${branch}` : 'HEAD') ? null : CHANGED.text
 }
 
 const nothing = async () => null
@@ -218,17 +220,19 @@ export async function pullOne(repo, seen, { isOne = false, objection = nothing }
  * @param {object} repo As the project has it.
  * @param {object} seen What the person saw, see `standingOf`.
  * @param {{ to: string, remote?: string | null, isSure?: boolean, objection?: () => Promise<string | null> }} how With
- *   `remote`, it's that one's branch. For the others, see `switchOf` and `move`.
+ *   `remote`, it's that one's branch, and with null, the one that's here. Without it, either is fine. For the others,
+ *   see `switchOf` and `move`.
  * @returns {Promise<Result>}
  */
-export const switchOne = (repo, seen, { to, remote = null, isSure = false, objection = nothing }) => move(repo, seen, async (now) => {
+export const switchOne = (repo, seen, { to, remote, isSure = false, objection = nothing }) => move(repo, seen, async (now) => {
   const verdict = switchOf(now, to, { isSure })
   if (verdict.state !== 'ready') return verdict
   // Git would take it for one of its options.
   if (to.startsWith('-')) return say('stays', `${to} isn't a name that Git can check out safely.`)
   const isHere = now.names.includes(to)
-  // They chose the one on the remote. By now, somebody made one here, and that can be about something else.
-  if (isHere && remote) return CHANGED
+  // The one here and the one on the remote can be about something else. They chose one of them, and since then, somebody
+  // made or deleted the one here.
+  if (remote !== undefined && isHere === Boolean(remote)) return CHANGED
   const ref = isHere ? `refs/heads/${to}` : `refs/remotes/${remote ?? now.remote}/${to}`
   const head = await now.look.tipOf(ref)
   if (!head) return say('stays', `There's no ${to} in it.`)
@@ -251,12 +255,18 @@ async function outcome(repo, before, answer, { to, text }) {
     if (!hasSameFiles) return say('unsure', `${text}, but some files aren't as Git has them. Another program can have had them open. Look at it in Source Control.`)
     // Git leaves a repository inside of this one where it is, also when this one wants another commit of it now.
     const left = after.inners.filter((path) => !before.inners.includes(path))
-    const trouble = why ?? (left.length ? `${left.join(', ')} ${left.length > 1 ? 'are repositories' : 'is a repository'} inside of it, and still at another commit. Run git submodule update in it.` : null)
+    const trouble = why ?? (left.length ? `${left.join(', ')} ${left.length > 1 ? 'are repositories' : 'is a repository'} inside of it, and still at another commit. Before you run git submodule update, save the files in there that Git ignores, because it can replace them.` : null)
     return { ...say('done', text), ...(trouble && { trouble }) }
   }
   if (isAt(before) && hasSameFiles) return say('failed', why ?? 'Git said that it worked, but nothing moved.')
-  // Git moves the branch that's checked out, whichever that is by then.
-  if (to.branch === before.branch && isAt({ branch: after.branch, head: to.head })) return say('unsure', `Somebody went to ${after.branch ?? 'a commit'} at the same moment, so that moved, and ${to.branch} didn't. To take it back, run git reset --keep ${before.head.slice(0, 10)} in it.`)
+  if (to.branch === before.branch && after.branch !== to.branch) {
+    const { branch } = after
+    const mine = await after.look.tipOf(`refs/heads/${to.branch}`)
+    if (mine === to.head && !why) return { ...say('done', text), trouble: `Somebody went to ${branch ?? 'a commit'} at the same moment, and that's what's checked out now.` }
+    // Git moves the branch that's checked out by then, as long as it was at the same commit.
+    const was = before.look.branches.find(({ name }) => name === branch)?.head
+    if (mine === before.head && was === mine && isAt({ branch, head: to.head })) return say('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To take it back, run git reset --keep ${was.slice(0, 10)} in it.`)
+  }
   return say('unsure', `It isn't as it was, and not as it should be. Look at it in Source Control.${why ? ` ${why}` : ''}`)
 }
 

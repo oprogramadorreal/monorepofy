@@ -25,6 +25,7 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
   const others = [original, ...original.worktrees].filter((other) => !isSame(other.folder, folder)).map((other) => lookIn(other.folder) ?? other)
   const names = [...new Set([...original.branches.map(({ name }) => name), ...others.map((other) => other.branch), branch].filter(Boolean))]
   const follows = upstream && { remote: upstream.remote, name: upstream.name }
+  const isIts = Boolean(follows) && (await isSameBranch(look, branch, upstream))
   const remote = follows?.remote ?? look.remote
   return {
     repo: repo.name,
@@ -44,9 +45,9 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     /** The branch that Git pulls from. */
     follows,
     /** Whether that's the same work, and not only the branch that this one was made from. */
-    isIts: Boolean(follows) && (await isSameBranch(look, branch, upstream)),
+    isIts,
     /** There can be a branch with the same name on the remote, and Git doesn't know that they belong together. */
-    namesake: !follows && branch && look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${branch}`)) ? { remote: look.remote, name: branch } : null,
+    namesake: !isIts && branch && look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${branch}`)) ? { remote: look.remote, name: branch } : null,
     /** Commits that only this one has, and that only the other one has. Null when nobody here knows. */
     ahead: way?.onlyA ?? null,
     behind: way?.onlyB ?? null,

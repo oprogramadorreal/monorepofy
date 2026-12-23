@@ -284,6 +284,9 @@ export function settingsOf(config, branch, remotes) {
   }
 }
 
+/** The commit of a branch right now. A look keeps the file with all of them as it was, and another Git can write that anew. */
+export const tipNow = async (gitFolder, ref) => (await readText(join(gitFolder, ref)))?.trim() || (await readPacked(join(gitFolder, 'packed-refs'))).get(ref) || null
+
 /** What people call the branch that the others go into. */
 export const USUAL_MAIN = ['main', 'master', 'trunk', 'develop']
 

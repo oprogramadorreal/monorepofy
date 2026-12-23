@@ -138,7 +138,7 @@ const standing = (repo, more = {}) => ({
   repo, folder: `/shop/${repo}`, mark: `mark-${repo}`, branch: 'login', head: 'a', busy: null, isBare: false, isLone: false, changed: 0, added: 0, inner: 0, follows: { remote: 'origin', name: 'login' }, isIts: true,
   namesake: null, ahead: 0, behind: 0, home: 'main', elsewhere: [], names: ['login', 'main'], remotes: ['origin'], remote: 'origin', ...more
 })
-const wanted = (standings, to = 'main') => standings.map((item) => ({ repo: item.repo, to, remote: null, standing: item }))
+const wanted = (standings, to = 'main') => standings.map((item) => ({ repo: item.repo, to, standing: item }))
 const nowhere = { isTask: false, agentsAt: () => null }
 
 test('says what will happen before it sends many of them to another branch', () => {
@@ -171,6 +171,8 @@ test('only asks about one repository when there is a reason, and never twice abo
   assert.deepEqual(one({ added: 1, home: 'login' }, inTask, ['files', 'task']).ask.sure, ['files', 'task', 'agent'])
   const busy = one({}, { ...nowhere, agentsAt: () => 'in' }, ['agent'])
   assert.deepEqual([busy.title, busy.confirm], ['An agent is at work in api', null])
+  // The answer is about the same branch as the question, and there can be one here and one on the remote.
+  for (const about of [{ remote: null }, { remote: 'origin' }, {}]) assert.deepEqual(questionFor({ action: 'switch', isOne: true }, [{ ...wanted([standing('api', { added: 1 })])[0], ...about }], nowhere).ask.repos, [{ repo: 'api', mark: 'mark-api', to: 'main', ...about }])
 })
 
 test('asks before a pull only when an agent is at work, and never before a fetch', () => {

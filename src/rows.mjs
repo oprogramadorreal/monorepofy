@@ -132,12 +132,12 @@ const ask = (tone, title, text, more = {}) => ({ tone, title, text, moves: [], s
  * What to ask before something happens, or why it can't. Null when there's nothing to ask.
  * @param {{ action: string, isOne?: boolean, sure?: string[] }} asked `sure` is what somebody said yes to already. A
  *   doubt that came up since then is a new question.
- * @param {{ repo: string, to: string | null, remote: string | null, standing: object }[]} items
+ * @param {{ repo: string, to: string | null, remote?: string | null, standing: object }[]} items
  * @param {{ isTask: boolean, agentsAt: (folder: string) => 'in' | 'around' | null }} how Whether an agent is at work in
  *   a folder, or in one around it.
  */
 export function questionFor({ action, isOne = false, sure = [] }, items, { isTask, agentsAt }) {
-  const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, mark: standing.mark, ...(to && { to }), ...(remote && { remote }) })) })
+  const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, mark: standing.mark, ...(to && { to }), ...(remote !== undefined && { remote }) })) })
   if (action === 'pull') {
     const hasAgent = items.some(({ standing }) => canPull(standing).state === 'ready' && agentsAt(standing.folder))
     if (!hasAgent || sure.includes('agent')) return null
