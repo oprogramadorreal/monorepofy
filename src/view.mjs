@@ -184,13 +184,15 @@ function mergeLine(change) {
   const turn = nextInOrder(change)
   const others = parts.filter((part) => isOpen(part) && !turn.includes(part))
   const links = onGitHub(turn)
-  if (parts.length === 1) return say('success', `${named(parts[0])} is ready to merge`, '', links)
-  if (!hasOrder) return say('success', `${listed(turn.map(named))} ${are(turn)} ready to merge`, turn.length > 1 ? 'Nobody said which one goes first.' : '', links)
-  if (!others.length) return say('success', `Merge ${listed(turn.map(named))} now`, `${are(turn, "It's", "They're")} the last step.`, links)
+  // GitHub has nothing against it. But when there was a review, and it wasn't for exactly this, nothing is green.
+  const tone = (approvalOf(change)?.tone ?? 'success') === 'success' ? 'success' : 'neutral'
+  if (parts.length === 1) return say(tone, `${named(parts[0])} is ready to merge`, '', links)
+  if (!hasOrder) return say(tone, `${listed(turn.map(named))} ${are(turn)} ready to merge`, turn.length > 1 ? 'Nobody said which one goes first.' : '', links)
+  if (!others.length) return say(tone, `Merge ${listed(turn.map(named))} now`, `${are(turn, "It's", "They're")} the last step.`, links)
   const isFirst = !parts.some(({ isMerged }) => isMerged)
   const needed = turn.filter(({ repo }) => others.some((other) => waitsFor(other, parts).includes(repo)))
   const what = needed.length < turn.length ? listed(needed.map(({ repo }) => repo)) : are(turn, 'it', 'them')
-  return say('success', `Merge ${listed(turn.map(named))} ${isFirst ? 'first' : 'next'}`, `${listed(others.map(({ repo }) => repo))} ${are(others, 'waits', 'wait')} for ${what}.`, links)
+  return say(tone, `Merge ${listed(turn.map(named))} ${isFirst ? 'first' : 'next'}`, `${listed(others.map(({ repo }) => repo))} ${are(others, 'waits', 'wait')} for ${what}.`, links)
 }
 
 /** What the approval of a review is worth now, or that there was none. */

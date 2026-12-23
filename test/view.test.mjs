@@ -146,6 +146,19 @@ test('an approval says what it is still worth', () => {
   assert.equal(approvalOf(changeOf({ api: {} })), null)
 })
 
+test('a green light is only for what the reviewers saw, when there were any', () => {
+  const reviewed = (more) => ({ runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }], ...more })] })
+  const next = (parts, more) => {
+    const { tone, title } = nextOf(changeOf(parts, more))
+    return [tone, title]
+  }
+  assert.deepEqual(next({ api: open(1, { head: 'h' }) }, reviewed()), ['success', 'api #1 is ready to merge'])
+  assert.deepEqual(next({ api: { ...open(1, { head: 'later' }), head: 'later' } }), ['success', 'api #1 is ready to merge'])
+  assert.deepEqual(next({ api: { ...open(1, { head: 'later' }), head: 'later' } }, reviewed()), ['neutral', 'api #1 is ready to merge'])
+  assert.deepEqual(next({ api: open(1, { head: 'h' }), web: { ...open(2), after: ['api'] } }, reviewed()), ['neutral', 'Merge api #1 first'])
+  assert.deepEqual(next({ api: open(1, { head: 'h' }) }, reviewed({ status: 'needs-human' })), ['neutral', 'api #1 is ready to merge'])
+})
+
 test("approved work that's gone never looks approved", () => {
   const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename' }))
   const change = (parts) => changeOf(parts, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })

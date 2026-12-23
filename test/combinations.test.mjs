@@ -50,6 +50,7 @@ const STATES = {
   "into a branch that isn't here": pushed({ into: 'release' }, { isIntoHere: false }),
   'not committed': pushed({}, { uncommitted: 1 }),
   'more commits': pushed({}, { ...later, notInPull: 1 }),
+  'more commits, and pushed': { ...pushed({ head: 'newer' }, later), isReady: true },
   'in the middle of a merge': { ...pushed({}, { busy: 'merge', conflicts: 1, uncommitted: 1 }) },
   'without a pull request': { isApproved: true },
   'without a remote': { github: 'local', isApproved: true },
@@ -96,8 +97,9 @@ function check(states, orderName, { isReviewed = true } = {}) {
     assert.ok(ready.length, about)
     for (const repo of ready) assert.ok(stateOf(repo).isReady && isIts(repo), about)
   }
-  // No false alarm either.
-  if (all(({ isReady }) => isReady)) assert.equal(next.tone, 'success', about)
+  // Green is only for what nobody has a doubt about. But no false alarm either.
+  if (all(({ isReady }) => isReady)) assert.equal(next.tone, isReviewed && !all(({ isApproved }) => isApproved) ? 'neutral' : 'success', about)
+  if (next.tone === 'success' && !change.isFinished) assert.ok(!isReviewed || approval.tone === 'success', about)
   const isOut = (repo) => states[repo] && ['isDone', 'isGone', 'isUnsure'].every((name) => !stateOf(repo)[name])
   const isEarly = every.some(([repo]) => stateOf(repo).isDone && (order[repo] ?? []).some(isOut))
   assert.equal(next.title.includes('too soon'), isEarly && !change.isFinished, about)
