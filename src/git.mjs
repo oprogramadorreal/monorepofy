@@ -202,7 +202,7 @@ async function askRepository(folder, { branch, head }, chosen) {
   const fields = ['refname', 'objectname', 'symref', 'worktreepath', 'committerdate:unix']
   const [refs, settings] = await Promise.all([
     git(folder, ['for-each-ref', `--format=${fields.map((field) => `%(${field})`).join('%00')}`, 'refs/heads', 'refs/remotes']),
-    git(folder, ['config', '-z', '--get-regexp', '^(remote|branch|push)\\.'])
+    git(folder, ['config', '-z', '--get-regexp', '^(remote|branch)\\.'])
   ])
   if (refs === null) return null
   // Each one is its name, a line break, and what it says.
@@ -278,13 +278,26 @@ export const isShared = (look, name) => name === look.mainBranch || LONG_LIVED.i
 /** The newest commits of all shared branches except this one. */
 export const sharedTips = (look, except = null) => tipsOf(look, [look.mainBranch, ...LONG_LIVED].filter((name) => name !== except))
 
+/** What Git said about where it pushes some branches, for each look. */
+const pushes = new WeakMap()
+/**
+ * The remote branch that Git pushes this one to, by all of its settings, also by the ones for every repository. Null when
+ * it wouldn't without somebody who says where to.
+ */
+async function pushRefOf(look, name) {
+  const known = pushes.get(look) ?? new Map()
+  pushes.set(look, known)
+  if (!known.has(name)) known.set(name, git(look.folder, ['for-each-ref', '--format=%(push)', `refs/heads/${name}`]))
+  return (await known.get(name))?.trim() || null
+}
+
 /**
  * Where a branch goes on a remote, and what's there. The settings of Git can say so. Otherwise it's the same name on
  * the usual remote. But people push to more than one, and then the one that has the most of this branch is it.
  *
  * A branch that was made from another one can follow that, which doesn't mean that it goes there. It does when somebody
- * pushed it there already, when the settings say that Git pushes it there, or when Orca or GitHub's command line made it:
- * they only let a branch follow another name to go on with a pull request.
+ * pushed it there already, when Git says that it pushes it there, or when Orca or GitHub's command line made it: they
+ * only let a branch follow another name to go on with a pull request.
  * @param {boolean} [isLoose] Work goes from many branches into this one. In a task folder it can also be the task's own
  *   that's only called like that.
  * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string }, gone?: { remote: string, name: string } | null }>}
@@ -293,7 +306,7 @@ export const sharedTips = (look, except = null) => tipsOf(look, [look.mainBranch
  *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, that's `gone`:
  *   it can have gone there before.
  */
-export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, isPushedThere = false, startedFrom = null }, isLoose = isShared(look, name)) {
+export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name)) {
   const isNamesake = upstream?.name === name
   const tipAt = async ({ remote, name: there }) => (remote && (await look.tipOf(`refs/remotes/${remote}/${there}`))) || null
   if (isLoose) {
@@ -312,7 +325,7 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
   const other = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
   const isRemote = (remote) => look.remotes.some((item) => item.name === remote)
   // GitHub's command line writes down an address instead of the name of a remote.
-  const isOther = Boolean(other) && (isPushedThere || Boolean(startedFrom) || !isRemote(other.remote))
+  const isOther = Boolean(other) && (Boolean(startedFrom) || !isRemote(other.remote) || (await pushRefOf(look, name)) === other.ref)
   const chosen = isOther ? other.remote : pushRemote ?? (isNamesake ? upstream.remote : null)
   const goal = { remote: chosen ?? look.remote, name: isOther ? other.name : name, trust: chosen ? 'set' : 'usual' }
   const isGoal = (place) => place.remote === goal.remote && place.name === goal.name

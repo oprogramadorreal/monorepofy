@@ -235,12 +235,12 @@ test('a branch can have another name on the remote', async () => {
   const head = commit(api, { 'mine.js': 'x\n' })
   const line = 'mine: none, not pushed, Open a pull request for api'
   assert.deepEqual(await seeBoth(folder, [number13]), { theirs: [line], own: [line, "topic: #13, not here, There's more here than in api #13"] })
-  // Unless the settings say that Git pushes it there, whatever its name is.
-  for (const how of ['upstream', 'tracking']) {
-    git(api, 'config', 'push.default', how)
-    assert.deepEqual(await seeBoth(folder, [number13]), { theirs: ['mine: #13, on origin/topic, Push api'], own: ['mine: #13, on origin/topic, Push api'] })
+  // Unless Git pushes it there, whatever its name is. The settings for that can be for every repository.
+  for (const setting of [['push.default', 'upstream'], ['push.default', 'tracking'], ['--global', 'push.default', 'upstream'], ['remote.origin.push', 'refs/heads/mine:refs/heads/topic']]) {
+    git(api, 'config', ...setting)
+    assert.deepEqual(await seeBoth(folder, [number13]), { theirs: ['mine: #13, on origin/topic, Push api'], own: ['mine: #13, on origin/topic, Push api'] }, String(setting))
+    git(api, 'config', '--unset', ...setting.slice(0, -1))
   }
-  git(api, 'config', '--unset', 'push.default')
   setRemote(api, 'origin', 'topic', head)
   assert.deepEqual(await see(folder, [{ ...number13, head }]), ['mine: #13, on origin/topic, api #13 is ready to merge'])
   git(api, 'commit', '-q', '--amend', '-m', 'Say it in another way')
