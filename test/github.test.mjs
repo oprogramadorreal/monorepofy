@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { askPulls, gitHubRepo, hostInSsh, learnHosts } from '../src/github.mjs'
+import { askCommits, askPulls, gitHubRepo, hostInSsh, learnHosts } from '../src/github.mjs'
 import { fakeGitHub } from './helpers.mjs'
 
 test('finds the repository in every kind of address', () => {
@@ -39,10 +39,10 @@ test("asks SSH itself about a name, and never hands it something else", async ()
 const PULL = {
   number: 7, title: 'Rename the seller', url: 'https://github.com/example/api/pull/7', state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
   mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', viewerDidAuthor: true, baseRefName: 'main', baseRefOid: 'b1', baseRef: { target: { oid: 'b2' } }, headRefName: 'feature', headRefOid: 'h1',
-  headRepository: { nameWithOwner: 'example/api' }, additions: 3, deletions: 1, changedFiles: 2, commits: { totalCount: 4 }, mergedAt: null, closedAt: null, updatedAt: '2026-01-02T03:04:05Z',
+  headRepository: { nameWithOwner: 'example/api' }, additions: 3, deletions: 1, changedFiles: 2, createdAt: '2026-01-01T03:04:05Z', mergedAt: null, closedAt: null, updatedAt: '2026-01-02T03:04:05Z', mergeCommit: null,
   statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }] } }
 }
-const repo = (pulls, more = {}) => ({ nameWithOwner: 'example/api', visibility: 'PRIVATE', b0: { nodes: pulls }, ...more })
+const repo = (pulls, more = {}) => ({ nameWithOwner: 'example/api', visibility: 'PRIVATE', defaultBranchRef: { name: 'main' }, b0: { nodes: pulls }, ...more })
 const viewer = (...nodes) => ({ pullRequests: { nodes } })
 const only = async (answer) => (await fakeGitHub(answer), (await askPulls([{ slug: 'example/api', branches: ['feature'] }])))
 
@@ -50,17 +50,53 @@ test('says what GitHub knows about a pull request', async () => {
   const { repos, problem, missing } = await only({ data: { viewer: viewer(), r0: repo([PULL]) } })
   assert.deepEqual([problem, missing], [null, []])
   const { pulls: [found], ...about } = repos.get('example/api')
-  assert.deepEqual(about, { name: 'example/api', visibility: 'private' })
+  assert.deepEqual(about, { name: 'example/api', visibility: 'private', mainBranch: 'main' })
   assert.deepEqual(found, {
     number: 7, title: 'Rename the seller', url: 'https://github.com/example/api/pull/7', state: 'open', checks: { state: 'passed', failed: [] },
-    review: 'approved', hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: 'b2', branch: 'feature', head: 'h1', from: 'example/api', isOwn: true, commits: 4, added: 3, removed: 1, files: 2,
-    endedAt: null, updatedAt: Date.parse('2026-01-02T03:04:05Z')
+    review: 'approved', hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: 'b2', branch: 'feature', head: 'h1', from: 'example/api', isOwn: true, added: 3, removed: 1, files: 2,
+    createdAt: Date.parse('2026-01-01T03:04:05Z'), endedAt: null, mergedAs: null, updatedAt: Date.parse('2026-01-02T03:04:05Z')
   })
+  const { repos: later } = await only({ data: { viewer: viewer(), r0: repo([{ ...PULL, state: 'MERGED', mergedAt: '2026-01-03T03:04:05Z', mergeCommit: { oid: 'm1' } }], { defaultBranchRef: null }) } })
+  const { mainBranch, pulls: [{ state, mergedAs, endedAt }] } = later.get('example/api')
+  assert.deepEqual([mainBranch, state, mergedAs, endedAt], [null, 'merged', 'm1', Date.parse('2026-01-03T03:04:05Z')])
 })
 
 test('a pull request starts where the other branch is now, and once it ended, where that was', async () => {
   const start = async (more) => (await only({ data: { viewer: viewer(), r0: repo([{ ...PULL, ...more }]) } })).repos.get('example/api').pulls[0].baseHead
   assert.deepEqual([await start({}), await start({ state: 'MERGED' }), await start({ state: 'CLOSED' }), await start({ baseRef: null })], ['b2', 'b1', 'b1', 'b1'])
+})
+
+test('takes a list of new commits only when all of it is about the right two commits', async () => {
+  const asks = { repo: 'example/api', number: 7, state: 'open', head: 'h1', baseHead: 'b2' }
+  const compared = (more = {}) => ({ baseTarget: { oid: 'b2' }, headTarget: { oid: 'h1' }, commits: { totalCount: 2, nodes: [{ oid: 'c1' }, { oid: 'h1' }] }, ...more })
+  const open = (compare) => ({ pullRequest: { baseRef: { compare } } })
+  const says = async (answer, about = {}) => (await fakeGitHub({ data: { a0: answer } }), (await askCommits([{ ...asks, ...about }]))[0])
+  assert.deepEqual(await says(open(compared())), ['c1', 'h1'])
+  assert.deepEqual(await says(open(compared({ commits: { totalCount: 0, nodes: [] } }))), [])
+  // Somebody pushed in the meantime, to one or the other.
+  assert.equal(await says(open(compared({ headTarget: { oid: 'h2' } }))), null)
+  assert.equal(await says(open(compared({ baseTarget: { oid: 'b3' } }))), null)
+  // There are more than it lists, or this account can't see all of them.
+  assert.equal(await says(open(compared({ commits: { totalCount: 101, nodes: [{ oid: 'c1' }, { oid: 'h1' }] } }))), null)
+  assert.equal(await says(open(compared({ commits: { totalCount: 2, nodes: [null, { oid: 'h1' }] } }))), null)
+  for (const nothing of [open(null), { pullRequest: { baseRef: null } }, { pullRequest: null }, null]) assert.equal(await says(nothing), null)
+  // What was in it when it ended.
+  const ended = (more = {}) => ({ pullRequest: { headRefOid: 'h1', commits: { totalCount: 1, nodes: [{ commit: { oid: 'h1' } }] }, ...more } })
+  assert.deepEqual(await says(ended(), { state: 'merged' }), ['h1'])
+  assert.equal(await says(ended({ headRefOid: 'h2' }), { state: 'closed' }), null)
+})
+
+test('asks for a few lists at a time, and names only travel as values there too', async () => {
+  const asked = await fakeGitHub({ data: {} })
+  const strange = 'x") { evil'
+  const lists = await askCommits(Array.from({ length: 30 }, (_, index) => ({ repo: `example/${strange}`, number: index, state: index % 2 ? 'open' : 'merged', head: `h${index}`, baseHead: 'b' })))
+  assert.deepEqual(lists, Array(30).fill(null))
+  assert.deepEqual(asked().map(({ query }) => query.match(/pullRequest\(/g).length).sort(), [25, 5])
+  for (const { query, variables } of asked()) {
+    assert.doesNotMatch(query, /evil/)
+    assert.ok(Object.values(variables).includes(strange))
+  }
+  assert.deepEqual(await askCommits([]), [])
 })
 
 test("nothing that GitHub doesn't say for sure looks like a green light", async () => {

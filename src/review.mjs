@@ -3,7 +3,7 @@ import { emptyTree, filesBetween, looseFiles, patchOf, startOfPull } from './git
 import { namesOf } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
-import { authorsOf, cardOf, commitsIn, notesOf, partView } from './view.mjs'
+import { authorsOf, cardOf, commitsIn, nameOf, notesOf, partView } from './view.mjs'
 
 /** The most files on one page. Orca doesn't let an answer have more than ten thousand things in it. */
 const MOST_FILES = 3000
@@ -38,6 +38,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
     const { files: _, moreFiles: __, ...about } = partView(part, change, { names, seen })
     parts.push({
       ...about,
+      name: nameOf(part),
       into: part.into,
       isOnDisk: Boolean(part.isCheckedOut),
       notes: notesOf(part, change.parts),
@@ -86,7 +87,7 @@ async function groupsOf(part, view, session) {
     else if (part.isAway && pull?.files) return onlyOnGitHub()
   } else if (view === 'committed' && part.commits.length) {
     const range = { from: base, to: head }
-    groups.push(group('committed', '', range, await filesBetween(folder, range)))
+    groups.push(group('committed', '', range, await filesBetween(part, range)))
   } else if (view === 'loose' && part.uncommitted) {
     const look = session.lookAt(folder)
     const found = look && (await looseFiles(look))
@@ -104,7 +105,7 @@ async function groupsOf(part, view, session) {
     const start = look && pull.isHere && (await startOfPull(look, pull.head, pull))
     if (!start) return onlyOnGitHub()
     const range = { from: start.base, to: pull.head }
-    groups.push(group('pull', '', range, await filesBetween(folder, range)))
+    groups.push(group('pull', '', range, await filesBetween(part, range)))
   }
   return groups.includes(null) ? { groups: groups.filter(Boolean), problem: `Git can't compare the files in ${part.repo}.` } : { groups }
 }
@@ -123,5 +124,5 @@ export async function findFile(change, { view, part: id, group: groupId, path },
 export async function patchFor(change, asked, session) {
   const { part, group: { range }, file } = await findFile(change, asked, session)
   // When only a commit changes it, what else is on the disk isn't part of the work.
-  return patchOf(part.folder, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, asked.isWhole ? 1_000_000 : 3)
+  return patchOf(part, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, asked.isWhole ? 1_000_000 : 3)
 }

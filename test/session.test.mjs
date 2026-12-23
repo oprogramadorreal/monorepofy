@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { describe } from '../src/descriptions.mjs'
 import { report } from '../src/report.mjs'
-import { nextOf, notesOf, viewOf } from '../src/view.mjs'
-import { commit, git, gitHub, isThere, linesOf, manyRepos, newFolder, newRepo, newTask, openSession, orcaProject, pull, saveRun, write } from './helpers.mjs'
+import { approvalOf, nextOf, notesOf, viewOf } from '../src/view.mjs'
+import { commit, git, gitHub, home, isThere, linesOf, manyRepos, newFolder, newRepo, newTask, openSession, orcaProject, orcaProjects, pull, push, saveRun, write } from './helpers.mjs'
 
 test('shows the work of every task, from the original folder and from any of them', async () => {
   const folder = manyRepos('api', 'web')
@@ -64,6 +65,212 @@ test('two projects can have the same repository, and each keeps its own tasks', 
   assert.deepEqual([one, two, task].map((folder) => fromTask.hasPlace(folder)), [false, true, true])
 })
 
+/** Two projects that both have lib. The second one has a task that nobody in the first one has to know about. */
+function twoProjects() {
+  const [one, two] = [manyRepos('api', 'lib'), manyRepos('hush')]
+  orcaProject(one)
+  const theirs = orcaProject(two, { members: [join(two, 'hush'), join(one, 'lib')] })
+  const task = newTask(two, 'topic', ['lib', 'hush'], { project: theirs.id, from: { lib: join(one, 'lib') } })
+  const commits = ['lib', 'hush'].map((name) => ({ repo: name, id: commit(join(task, name), { [`${name}.js`]: 'x\n' }), branch: 'topic', base: git(join(task, name), 'rev-parse', 'main') }))
+  /** Everything that somebody in the first project can read. */
+  const saidIn = async (session) => {
+    await session.look()
+    await session.askGitHub()
+    const { found } = session
+    const names = { get: (root) => (root === task ? 'Workspace of Hush' : undefined) }
+    return [report(found), ...found.changes.map(({ id }) => JSON.stringify(viewOf(found, { names, open: { id } })))].join('\n').replaceAll('\\\\', '\\')
+  }
+  return { one, two, task, commits, saidIn }
+}
+
+test("what another project works on is its own business, also in a repository that both have", async () => {
+  const { one, two, task, commits, saidIn } = twoProjects()
+  const rounds = [{ number: 1, result: 'approved', commits }]
+  for (const status of ['running', 'approved', 'needs-human', 'stopped']) {
+    for (const [workspace, some] of [[task, commits], [join(task, 'lib'), [{ ...commits[0], repo: '' }]]]) {
+      const run = { workspace, title: 'Hush, nobody knows', status, rounds: status === 'running' ? [] : [{ ...rounds[0], commits: some, result: status === 'approved' ? 'approved' : 'blocked' }] }
+      saveRun({ id: 'secret', ...run })
+      const session = openSession(one, { 'example/api': [], 'example/lib': [] })
+      const said = await saidIn(session)
+      // The branch is in lib, where everybody can see it.
+      assert.deepEqual([status, linesOf(session.found)], [status, [['lib topic task lib.js in task']]])
+      assert.doesNotMatch(said, /hush/i)
+      assert.ok(!said.includes(task))
+      assert.match(said, /topic \(lib; in another project\)/)
+      assert.deepEqual([approvalOf(session.found.changes[0]), nextOf(session.found.changes[0]).title], [null, 'Open a pull request for lib'])
+    }
+  }
+  // In the project itself, all of it is there. And so it is when somebody opens the task.
+  for (const opened of [two, task]) {
+    saveRun({ id: 'secret', workspace: task, title: 'Hush, nobody knows', status: 'approved', rounds })
+    const { changes: [change] } = await openSession(opened).look()
+    assert.deepEqual([change.title, change.parts.map(({ repo }) => repo), approvalOf(change).title], ['Hush, nobody knows', ['hush', 'lib'], 'Approved by Codex'])
+  }
+  // Not even when something is wrong there.
+  rmSync(join(one, 'lib/.git/worktrees/lib/HEAD'))
+  const session = openSession(one)
+  const said = await saidIn(session)
+  assert.match(said, /Git can't read lib in another project\./)
+  assert.ok(!said.includes(task) && !/hush/i.test(said))
+})
+
+test('what somebody in another project has a say in never looks ready here', async () => {
+  const { one, two, task, commits: [lib, hush], saidIn } = twoProjects()
+  const pulls = Object.fromEntries([lib, hush].map(({ repo, id, base }, index) => [`example/${repo}`, [pull({ number: index + 7, branch: 'topic', head: id, baseHead: base, repo: `example/${repo}`, from: `example/${repo}`, url: `https://github.com/example/${repo}/pull/${index + 7}` })]]))
+  const nextIn = async (opened, others) => {
+    const session = openSession(opened, pulls, others)
+    const said = await saidIn(session)
+    if (opened === one) assert.doesNotMatch(said, /hush/i)
+    const [change] = session.found.changes
+    const { tone, title, text } = nextOf(change)
+    return [tone, title, text, ...change.parts.flatMap((part) => notesOf(part, change.parts)).map((note) => note.text).filter((note) => /project/.test(note))]
+  }
+  const elsewhere = (where, ...notes) => ['neutral', `lib #7 is part of another ${where}`, 'Look there before you merge it. Something else can have to go first.', ...notes]
+  const ready = ['success', 'lib #7 is ready to merge', '']
+  // It's in a task folder of the other project.
+  assert.deepEqual(await nextIn(one), elsewhere('project'))
+  assert.deepEqual(await nextIn(one, { projects: async () => null }), elsewhere('workspace'))
+  assert.deepEqual((await nextIn(two)).slice(0, 2), ['success', 'hush #8 and lib #7 are ready to merge'])
+  // An agent described it there. That still counts when the folder is gone.
+  const checkouts = new Map(['hush', 'lib'].map((name) => [name, { branch: 'topic', isLoose: false }]))
+  const { id: projectId } = orcaProject(two)
+  await describe({ title: 'Hush, a description', repositories: [{ name: 'hush' }, { name: 'lib', after: ['hush'] }] }, { folder: two, projectId, task: 'task:x', by: 'Claude', checkouts })
+  for (const [name, from] of [['lib', one], ['hush', two]]) git(join(from, name), 'worktree', 'remove', '--force', join(task, name))
+  rmSync(task, { recursive: true })
+  const also = 'An agent described this in another project too'
+  assert.deepEqual(await nextIn(one), elsewhere('project', also))
+  assert.deepEqual((await nextIn(two)).slice(0, 2), ['success', 'Merge hush #8 first'])
+  // Unless that project isn't in Orca anymore.
+  assert.deepEqual(await nextIn(one, { projects: async () => orcaProjects.filter(({ id }) => id !== projectId) }), ready)
+  rmSync(join(home, '.monorepofy/changes'), { recursive: true })
+  assert.deepEqual(await nextIn(one), ready)
+  // A review there was about it too. What its result was is nobody's business here.
+  const around = join(one, '..')
+  const rounds = [{ number: 1, result: 'approved', commits: [{ ...lib, repo: 'shop/lib' }, { ...hush, repo: 'hush' }] }]
+  for (const status of ['running', 'approved', 'needs-human']) {
+    saveRun({ id: 'secret', workspace: around, title: 'Hush, nobody knows', status, rounds })
+    assert.deepEqual(await nextIn(one), elsewhere('project', 'A task in another project is about this too'))
+  }
+  // Its folder is gone, so nobody can tell whose it was.
+  saveRun({ id: 'secret', workspace: task, title: 'Hush, nobody knows', status: 'approved', rounds })
+  assert.deepEqual(await nextIn(one), ready)
+})
+
+test("without a word from Orca, nobody knows whose task it is, so it keeps its secrets", async () => {
+  const { one, saidIn, task, commits } = twoProjects()
+  saveRun({ id: 'secret', workspace: task, title: 'Hush, nobody knows', status: 'approved', rounds: [{ number: 1, result: 'approved', commits }] })
+  const said = await saidIn(openSession(one, {}, { projects: async () => null }))
+  assert.match(said, /topic \(lib; in another workspace\)/)
+  assert.ok(!said.includes(task) && !/hush/i.test(said))
+})
+
+test("a project in another one's folder keeps its tasks and descriptions too", async () => {
+  const folder = manyRepos('api', 'web')
+  const inner = join(folder, 'hush')
+  mkdirSync(inner)
+  for (const name of ['plans', 'money']) newRepo(join(inner, name))
+  orcaProject(folder, { members: [join(folder, 'api'), join(folder, 'web')] })
+  const hush = orcaProject(inner)
+  // Another project can even have the same folder.
+  const same = { id: 'same-folder', name: 'Hush too', folder, members: [{ name: 'api', folder: join(folder, 'api') }, { name: 'plans', folder: join(inner, 'plans') }] }
+  git(join(folder, 'api'), 'switch', '-qc', 'topic')
+  commit(join(folder, 'api'), { 'x.js': 'x\n' })
+  const checkouts = new Map(['api', 'plans'].map((name) => [name, { branch: 'topic', isLoose: false }]))
+  await describe({ title: 'Hush, a description', repositories: [{ name: 'api' }, { name: 'plans' }] }, { folder, projectId: same.id, task: 'task:x', by: 'Claude', checkouts })
+  for (const [workspace, repos] of [[inner, { plans: { head: 'a', branch: 'main', changes: {} } }], [join(inner, 'plans'), undefined]]) saveRun({ workspace, title: 'Hush, a task', start: repos ? { repos } : { head: 'a', branch: 'main', changes: {} } })
+  const others = { projects: async () => [...orcaProjects, same] }
+  const found = await openSession(folder, {}, others).look()
+  assert.doesNotMatch(report(found), /hush/i)
+  assert.deepEqual([linesOf(found), found.looseRuns], [[['api topic name x.js in original']], []])
+  assert.equal((await openSession(inner, {}, others).look()).project.id, hush.id)
+  assert.equal((await openSession(inner, {}, others).look()).looseRuns.length, 2)
+  // That project isn't in Orca anymore. Then the folder is all that anybody can go by.
+  assert.match(report(await openSession(folder).look()), /Hush, a description/)
+})
+
+test("a task of one repository is there for every project that has it, but not for the ones around it", async () => {
+  const { one, two } = twoProjects()
+  const lib = join(one, 'lib')
+  git(lib, 'switch', '-qc', 'faster')
+  const about = (folder) => [{ number: 1, result: 'approved', commits: [{ repo: '', id: commit(folder, { 'x.js': 'x\n' }), branch: git(folder, 'branch', '--show-current'), base: git(folder, 'rev-parse', 'main') }] }]
+  saveRun({ workspace: lib, title: 'A faster lib', status: 'approved', rounds: about(lib) })
+  // Somebody has another repository in here, and that one isn't in any project.
+  const hidden = newRepo(join(lib, '.cache/hush'))
+  git(hidden, 'switch', '-qc', 'faster')
+  saveRun({ workspace: hidden, title: 'Hush, nobody knows', status: 'approved', rounds: about(hidden) })
+  for (const opened of [one, two]) {
+    const { changes } = await openSession(opened).look()
+    const { title, parts } = changes.find(({ parts: [{ branch }] }) => branch === 'faster')
+    assert.deepEqual([title, parts.map(({ repo }) => repo)], ['A faster lib', ['lib']])
+    assert.deepEqual(changes.filter((change) => change.title === 'Hush, nobody knows'), [])
+  }
+})
+
+test('a worktree that somebody made by hand is where they work, unless that is in the folder of another project', async () => {
+  const { one, two } = twoProjects()
+  const lib = join(one, 'lib')
+  const around = join(one, '..')
+  const placesIn = async (others = []) => {
+    const { changes } = await openSession(one, {}, { projects: async () => [...orcaProjects, ...others] }).look()
+    return changes.map(({ parts: [{ branch, place }] }) => [branch, place.name, place.elsewhere ?? null]).filter(([branch]) => branch !== 'topic').sort()
+  }
+  for (const [branch, folder] of [['a', join(two, 'lib-a')], ['b', join(around, 'lib-b')], ['c', join(one, 'lib-c')]]) {
+    git(lib, 'worktree', 'add', '-qb', branch, folder)
+    commit(folder, { 'x.js': 'x\n' })
+  }
+  assert.deepEqual(await placesIn(), [['a', null, 'another project'], ['b', 'lib-b', null], ['c', 'lib-c', null]])
+  // A project can also be the folder of all the others. Then being in there says nothing.
+  assert.deepEqual(await placesIn([{ id: 'all', name: 'all', folder: around, members: null }]), [['a', null, 'another project'], ['b', 'lib-b', null], ['c', 'lib-c', null]])
+})
+
+test("what Git can't read isn't lost, and nobody says that it's fine", async () => {
+  const folder = manyRepos('api', 'web')
+  const commits = ['api', 'web'].map((name) => {
+    const repo = join(folder, name)
+    const base = git(repo, 'rev-parse', 'main')
+    git(repo, 'switch', '-qc', 'login')
+    return { repo: name, id: commit(repo, { 'x.js': 'x\n' }), branch: 'login', base }
+  })
+  const pulls = { 'example/api': [pull({ branch: 'login', head: commits[0].id, baseHead: commits[0].base })], 'example/web': [] }
+  rmSync(join(folder, 'web/.git/HEAD'))
+  const now = async () => {
+    const session = openSession(folder, pulls)
+    await session.look()
+    await session.askGitHub()
+    const [change] = session.found.changes
+    return [approvalOf(change), nextOf(change)].map((line) => line && `${line.tone}: ${line.title}. ${line.text}`)
+  }
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits }] })
+  assert.deepEqual(await now(), ["neutral: Approved by Codex. Git can't read web, so that can be different now.", "warning: Git can't read web. Run git status in it to see why."])
+})
+
+test("an approval can be for more than this project has, and then it says so", async () => {
+  const folder = manyRepos('api', 'docs', 'web')
+  orcaProject(folder, { members: [join(folder, 'api'), join(folder, 'web')] })
+  const commits = ['api', 'docs', 'web'].map((name) => {
+    const repo = join(folder, name)
+    const base = git(repo, 'rev-parse', 'main')
+    git(repo, 'switch', '-qc', 'login')
+    const id = commit(repo, { 'x.js': 'x\n' })
+    push(repo, 'login')
+    return { repo: name, id, branch: 'login', base }
+  })
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits }] })
+  const pullIn = (name, index) => [pull({ number: index + 1, branch: 'login', head: commits[index].id, baseHead: commits[index].base, from: `example/${name}` })]
+  const session = openSession(folder, { 'example/api': pullIn('api', 0), 'example/web': pullIn('web', 2) })
+  const now = async () => {
+    await session.look()
+    await session.askGitHub()
+    const [change] = session.found.changes
+    const [approval, next] = [approvalOf(change), nextOf(change)]
+    return [change.parts.map(({ repo }) => repo), `${approval.tone}: ${approval.title}. ${approval.text}`, `${next.tone}: ${next.title}`]
+  }
+  assert.deepEqual(await now(), [['api', 'web'], "neutral: Approved by Codex. It was also for docs, which isn't in this project.", 'neutral: api #1 and web #3 are ready to merge'])
+  // One that's gone from the folder is something else: the work can be lost.
+  rmSync(join(folder, 'docs'), { recursive: true })
+  assert.deepEqual((await now())[1], "warning: Changed after the approval. What Codex approved in docs isn't here anymore.")
+})
+
 test('in a folder that Orca knows nothing about, the same branch name holds a change together', async () => {
   const folder = manyRepos('api', 'web', 'docs')
   for (const name of ['api', 'web']) {
@@ -120,6 +327,9 @@ test('commits that are only here stay in sight, whatever is checked out', async 
   // Once they're on a branch of their own, they aren't loose anymore.
   git(api, 'switch', '-qc', 'export', 'main')
   assert.deepEqual([await looseNow(), linesOf(session.found)], [['api staging try.js'], [['api export name forgotten.js in original']]])
+  // A new branch that only starts there has nothing of its own yet.
+  git(api, 'switch', '-qc', 'next', 'staging')
+  assert.deepEqual(await looseNow(), ['api staging try.js'])
 })
 
 test('in a task folder, the branch belongs to the task, whatever its name is', async () => {
@@ -206,6 +416,19 @@ test('only reads again what changed, and always notices a branch', async () => {
   const task = newTask(folder, 'export', ['api'])
   write(join(task, 'api'), 'export.js', 'x\n')
   assert.equal((await session.look({ isWatched: true })).changes.length, 2)
+})
+
+test('notices a fetch, because what a pull request has can be here since', async () => {
+  const [folder, elsewhere] = [manyRepos('api', 'web'), manyRepos('api')]
+  const [api, theirs] = [folder, elsewhere].map((parent) => join(parent, 'api'))
+  git(theirs, 'switch', '-qc', 'export')
+  const head = commit(theirs, { 'export.js': 'x\n' })
+  const session = openSession(folder, { 'example/api': [pull({ branch: 'export', head })], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  assert.deepEqual(linesOf(session.found), [['api export name ']])
+  git(api, 'fetch', '-q', theirs, 'export')
+  assert.deepEqual(linesOf(await session.look({ isWatched: true })), [['api export name export.js']])
 })
 
 test('as long as nothing changes, another look starts no program', async (t) => {

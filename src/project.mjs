@@ -17,24 +17,27 @@ const MANIFEST = '.orca-task-folder.json'
  */
 export async function projectAt(opened, known = []) {
   const real = await realpath(opened)
-  const task = (await readTask(real)) ?? (await taskAround(real))
+  const around = await taskAround(real)
+  const task = (await readTask(real)) ?? (around?.isPart ? around : null)
   const here = task?.root ?? real
   const inside = await repositoriesIn(here)
   // Somebody can also open only one repository of a project, or a worktree of it.
   const alone = !inside.length && isRepository(here) ? ((await originalOf(here)) ?? here) : null
-  const project = known.find(({ id, folder, members }) => {
+  const fitting = known.filter(({ id, folder, members }) => {
     // Orca writes into a task folder which project it's for. Its repositories can all be from somewhere else.
     if (task) return id === task.project
     if (alone) return members?.some((member) => isSame(member.folder, alone))
     // Worktrees that somebody made by hand are in the same places as their originals.
     return isSame(folder, here) || inside.some((repo) => isSame(join(folder, repo.way), repo.folder))
   })
+  // Several projects can have the same repository. Then it's most likely the one that this folder is in.
+  const project = fitting.find(({ id, folder }) => id === around?.project || isInside(here, folder)) ?? fitting[0]
   const isTask = Boolean(task) || (alone ? !isSame(alone, here) : inside.length > 0 && !inside.some((repo) => isInside(repo.folder, here)))
   // Without a word from Orca, it's only what's here. The originals can be in a folder with all kinds of others.
   const folder = project?.folder ?? here
   const scanned = isSame(folder, here) ? inside : await repositoriesIn(folder)
   // What somebody chose in Orca's project settings wins over what happens to be in the folder.
-  const chosen = project?.members?.map((member) => ({ ...member, name: isInside(member.folder, folder) ? nameOf(member.folder, folder) : member.name })) ?? scanned
+  const chosen = project?.members ? membersOf(project) : scanned
   // A task can still have a repository that isn't in the project anymore.
   const repos = withoutDoubles(isTask ? [...chosen, ...inside] : chosen)
   return {
@@ -48,6 +51,9 @@ export async function projectAt(opened, known = []) {
     leftOut: project?.members ? scanned.filter((repo) => !repos.some((item) => isSame(item.folder, repo.folder))).map(({ name }) => name) : []
   }
 }
+
+/** The repositories of one of Orca's projects, with the names that they have there. In a plain folder, nobody chose any. */
+export const membersOf = ({ folder, members }) => withoutDoubles((members ?? []).map((member) => ({ ...member, name: isInside(member.folder, folder) ? nameOf(member.folder, folder) : member.name })))
 
 /** A folder that is a repository can still hold others. Then it's one of them, under its own name. */
 async function repositoriesIn(folder) {
@@ -90,8 +96,8 @@ export async function readTask(root) {
 const LEVELS = 4
 
 /**
- * The task that a worktree is part of, or null. The task folder has to name it too: a folder that happens to
- * be inside one isn't part of that task.
+ * The task whose folder a worktree is in, or null. It's only `isPart` of the task when that one names it too: it can
+ * also just happen to be in there.
  */
 async function taskAround(worktree) {
   let root = dirname(worktree)
@@ -99,7 +105,7 @@ async function taskAround(worktree) {
     const task = await readTask(root)
     if (task) {
       const paths = await Promise.all(task.checkouts.map((path) => realpath(path).catch(() => path)))
-      return paths.some((path) => isSame(path, worktree)) ? task : null
+      return { ...task, isPart: paths.some((path) => isSame(path, worktree)) }
     }
     root = dirname(root)
   }
@@ -109,6 +115,7 @@ async function taskAround(worktree) {
 /** Where a worktree belongs. One that Orca's task folders know nothing about can have been made by hand. */
 export async function placeOf(worktree) {
   const task = await taskAround(worktree)
-  if (task) return { kind: 'task', id: `task:${task.id}`, root: task.root, name: basename(task.root), project: task.project }
-  return { kind: 'worktree', id: `worktree:${worktree}`, root: worktree, name: basename(worktree), project: null }
+  const project = task?.project ?? null
+  if (task?.isPart) return { kind: 'task', id: `task:${task.id}`, root: task.root, name: basename(task.root), project }
+  return { kind: 'worktree', id: `worktree:${worktree}`, root: worktree, name: basename(worktree), project }
 }

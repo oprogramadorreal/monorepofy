@@ -6,7 +6,7 @@ import { existsSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { looseFiles, patchOf } from '../src/git.mjs'
-import { commit, git, newFeature, seen, write } from './helpers.mjs'
+import { asSeen, commit, git, newFeature, seen, write } from './helpers.mjs'
 
 const sha256 = (content) => createHash('sha256').update(content).digest('hex')
 const image = (letter) => Buffer.from(`\0PNG ${letter.repeat(3000)}`)
@@ -45,7 +45,7 @@ test('a file in LFS only changed when its content did, and nobody asks LFS', asy
   assert.deepEqual(changed, { loose: ['.M logo.png', '? new.png'], staged: [], unstaged: ['logo.png', 'new.png'] })
   // Committing them changes nothing about them.
   assert.deepEqual([files['logo.png'].before, files['logo.png'].after, files['new.png'].after], [idOf(OLD), idOf(NEW), idOf(NEW)])
-  assert.deepEqual(await patchOf(folder, { from: base, to: null }, files['logo.png']), { text: '', isBinary: true })
+  assert.deepEqual(await patchOf(asSeen(folder), { from: base, to: null }, files['logo.png']), { text: '', isBinary: true })
 
   stage('logo.png', NEW)
   assert.deepEqual({ ...(await now()), files: null }, { files: null, loose: ['M. logo.png', '? new.png'], staged: ['logo.png'], unstaged: ['new.png'] })

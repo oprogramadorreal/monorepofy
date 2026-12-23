@@ -21,7 +21,9 @@ async function swapIn(file, text) {
   mkdirSync(dirname(file), { recursive: true })
   const next = `${file}.${process.pid}`
   try {
-    writeFileSync(next, text)
+    // When there's a link with that name, this must not write to where it leads.
+    rmSync(next, { force: true })
+    writeFileSync(next, text, { flag: 'wx' })
     for (let triesLeft = 20; ; triesLeft--) {
       try {
         return renameSync(next, file)

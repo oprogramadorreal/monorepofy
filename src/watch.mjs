@@ -1,6 +1,8 @@
 // Notices when something in a project changes, so nobody has to press a button.
 import { watch } from 'node:fs'
 import { join } from 'node:path'
+import { whereIs } from './disk.mjs'
+import { isInside, keyOf } from './paths.mjs'
 
 /** Linux can only watch one folder at a time, and a project has thousands. There, somebody has to look again. */
 export const canWatch = process.platform !== 'linux'
@@ -12,6 +14,12 @@ const QUIET_MS = 250
 const LONGEST_WAIT_MS = 1500
 /** With more than this, it's quicker to look at everything. */
 const MOST_PATHS = 2000
+
+/** Whoever watches a folder hears about everything in it, but not about what's behind a link. */
+function outermost(folders) {
+  const all = [...new Map(folders.map((folder) => [keyOf(folder), { folder, real: whereIs(folder) ?? folder }])).values()]
+  return all.filter((item) => !all.some((other) => other !== item && isInside(item.folder, other.folder) && isInside(item.real, other.real))).map(({ folder }) => folder)
+}
 
 /** @param {(paths: string[] | null) => void} onChange Null when something changed and nobody knows what. */
 export function watchFolders(onChange) {
@@ -43,12 +51,13 @@ export function watchFolders(onChange) {
 
   return {
     /**
-     * Watches these folders from now on, and no others.
+     * Watches these folders from now on, with everything in them, and no others.
      * @returns {string[]} The ones that it didn't watch before.
      */
-    set(folders) {
+    set(wanted) {
       // Somebody can still be busy when it's closed.
       if (isOver) return []
+      const folders = outermost(wanted)
       for (const folder of watchers.keys()) if (!folders.includes(folder)) stop(folder)
       const added = folders.filter((folder) => !watchers.has(folder))
       for (const folder of added) {

@@ -128,7 +128,7 @@ function show(next) {
 const worst = (notes) => ['danger', 'warning', 'accent'].find((tone) => notes.some((note) => note.tone === tone)) ?? 'muted'
 
 const chip = (part) => el('button', { type: 'button', title: part.notes.map((note) => note.text).join('\n'), on: { click: () => goTo(partElements.get(part.id)) } },
-  part.step ? el('span', { className: 'muted' }, part.step) : '', part.repo,
+  part.step ? el('span', { className: 'muted' }, part.step) : '', part.name,
   part.pull ? el('span', { className: part.pull.tone === 'success' ? 'success' : worst(part.notes) }, `#${part.pull.number} ${part.pull.label.toLowerCase()}`) : el('span', { className: worst(part.notes) }, 'no pull request'))
 
 function setView(id) {
@@ -465,7 +465,7 @@ function showTree() {
       return [...title, button]
     })
     const viewed = known.filter(({ file }) => file.seen === 'viewed').length
-    return el('section', {}, el('h2', {}, part.repo, el('span', { className: 'muted' }, `${viewed}/${known.length}`)), ...rows)
+    return el('section', {}, el('h2', {}, part.name, el('span', { className: 'muted' }, `${viewed}/${known.length}`)), ...rows)
   }).filter(Boolean)
   find('tree').replaceChildren(...(parts.length ? parts : [el('p', { className: 'file-note' }, wanted ? 'No file with this name.' : 'No files.')]))
 }

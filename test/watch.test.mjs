@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { canWatch, watchFolders } from '../src/watch.mjs'
@@ -38,6 +38,17 @@ test('tells once about many files, and never about the ones that nobody works on
   // Whoever is still busy with it can't start it again.
   watcher.close()
   assert.deepEqual(watcher.set([folder]), [])
+})
+
+test('one for a folder and everything in it is enough, except behind a link', { skip }, async (t) => {
+  const [folder, elsewhere] = [newFolder(), newFolder()]
+  const [inside, linked] = ['api', 'web'].map((name) => join(folder, name))
+  mkdirSync(inside)
+  symlinkSync(elsewhere, linked, 'junction')
+  const watcher = watchFolders(() => {})
+  t.after(() => watcher.close())
+  assert.deepEqual(watcher.set([inside, folder, linked, folder]), [folder, linked])
+  assert.deepEqual(watcher.set([inside]), [inside])
 })
 
 test('a deleted folder can be made again, and is watched again', { skip }, async (t) => {

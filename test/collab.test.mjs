@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { statSync, symlinkSync } from 'node:fs'
+import { renameSync, statSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { approvedRound, filesFromBefore, isRunning, runsIn, spansOf } from '../src/collab.mjs'
-import { newFolder, saveRun, write } from './helpers.mjs'
+import { approvedRound, filesFromBefore, isRunning, runsWhere, spansOf } from '../src/collab.mjs'
+import { isInside } from '../src/paths.mjs'
+import { asSeen, newFolder, saveRun, write } from './helpers.mjs'
 
-test('reads the tasks in these folders, the newest first', async () => {
+const runsIn = (folder) => runsWhere((run) => isInside(run.folder, folder))
+
+test('reads the tasks that somebody asks for, the newest first', async () => {
   const [folder, other] = [newFolder('shop'), newFolder('other')]
   saveRun({ id: 'old', workspace: folder, createdAt: 1 })
   saveRun({ id: 'inside', workspace: join(folder, 'api'), createdAt: 2 })
@@ -15,7 +18,8 @@ test('reads the tasks in these folders, the newest first', async () => {
   saveRun({ id: 'plan', workspace: folder, goal: 'plan' })
   write(process.env.HOME, '.adversarial-collab/runs/broken/run.json', '{"id": "broken", "workspace":')
   write(process.env.HOME, '.adversarial-collab/runs/strange/run.json', '{"workspace": 7}')
-  const runs = await runsIn([folder])
+  write(process.env.HOME, '.adversarial-collab/runs/nowhere/run.json', '{"workspace": "shop"}')
+  const runs = await runsIn(folder)
   assert.deepEqual(runs.map(({ id, lead, reviewers }) => [id, lead, reviewers]), [['inside', 'Claude', ['Codex']], ['old', 'Claude', ['Codex']]])
 })
 
@@ -24,7 +28,7 @@ test('knows the commits of a round in the old format and in the new one', async 
   saveRun({ id: 'one', workspace: join(folder, 'api'), createdAt: 2, status: 'approved', rounds: [{ number: 1, result: 'approved', target: 'abc', branch: 'login', base: 'def' }] })
   const commits = [{ repo: 'api', id: 'abc', branch: 'login', base: 'def', isPushed: true }, { repo: 'web', id: 7, branch: 'login' }]
   saveRun({ id: 'many', workspace: folder, createdAt: 1, status: 'running', rounds: [{ number: 1, result: 'blocked', commits }] })
-  const [one, many] = await runsIn([folder])
+  const [one, many] = await runsIn(folder)
   assert.deepEqual(approvedRound(one).commits, [{ repo: '', id: 'abc', branch: 'login', base: 'def' }])
   assert.deepEqual(many.rounds[0].commits, [{ repo: 'api', id: 'abc', branch: 'login', base: 'def' }])
   assert.equal(approvedRound(many), undefined)
@@ -34,7 +38,7 @@ test('knows what belongs to a task that stays on the branch that is there', asyn
   const folder = newFolder('shop')
   const start = { repos: { api: { head: 'a1', branch: 'main', changes: {} }, docs: null, shared: { head: 's1', branch: null, changes: {} }, web: { head: 'w1', branch: 'main', changes: {} } } }
   saveRun({ id: 'stays', workspace: folder, goal: 'current-branch', createdAt: 7, start, lead: { agent: 'claude', sessionId: 'chat-1' } })
-  const [run] = await runsIn([folder])
+  const [run] = await runsIn(folder)
   assert.deepEqual([run.staysOnBranch, run.chat], [true, 'chat-1'])
   const span = (repo, base, until) => ({ task: 'stays', at: 7, folder: join(folder, repo), branch: 'main', base, until })
   // While it runs, that's everything since it started.
@@ -63,7 +67,7 @@ test('knows which files were there before the task, as long as nobody touched th
     { id: 'strange', folder, start: { head: 'x', changes: 'another format' } },
     { id: 'elsewhere', folder: join(parent, 'web'), start: { head: 'x', changes } }
   ]
-  const found = Object.entries(await filesFromBefore(runs, folder, files)).map(([id, these]) => [id, these.map(({ path }) => path)])
+  const found = Object.entries(await filesFromBefore(runs, { ...asSeen(folder), files })).map(([id, these]) => [id, these.map(({ path }) => path)])
   assert.deepEqual(Object.fromEntries(found), { many: ['same.js'], one: ['same.js'], unread: [], old: [], strange: [] })
 })
 
@@ -82,6 +86,12 @@ test('a large file from before the task has another mark, and nobody follows a l
   const { size, mtimeMs } = statSync(join(folder, 'large.bin'))
   const mine = `? ${createHash('sha1').update('mine').digest('hex')}`
   const changes = { 'large.bin': `? ${size}-${mtimeMs}`, 'near/notes.txt': mine, 'far/notes.txt': mine }
-  const { one } = await filesFromBefore([{ id: 'one', folder, start: { head: 'x', changes } }], folder, Object.keys(changes).map((path) => ({ path, state: '?' })))
-  assert.deepEqual(one.map(({ path }) => path), ['large.bin', 'near/notes.txt'])
+  const look = { ...asSeen(folder), files: Object.keys(changes).map((path) => ({ path, state: '?' })) }
+  const fromBefore = async () => (await filesFromBefore([{ id: 'one', folder, start: { head: 'x', changes } }], look)).one.map(({ path }) => path)
+  assert.deepEqual(await fromBefore(), ['large.bin', 'near/notes.txt'])
+  // The folder itself can be a link by now.
+  const moved = join(newFolder(), 'moved')
+  renameSync(folder, moved)
+  symlinkSync(moved, folder, 'junction')
+  assert.deepEqual(await fromBefore(), [])
 })

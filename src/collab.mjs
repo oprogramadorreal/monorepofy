@@ -3,7 +3,8 @@
 import { createHash } from 'node:crypto'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
+import { isMoved } from './disk.mjs'
 import { isInside, wayTo } from './paths.mjs'
 
 export const runsFolder = () => join(homedir(), '.adversarial-collab', 'runs')
@@ -11,13 +12,11 @@ export const runsFolder = () => join(homedir(), '.adversarial-collab', 'runs')
 const NAMES = { claude: 'Claude', codex: 'Codex' }
 const text = (value) => (typeof value === 'string' ? value : null)
 
-/** Every task in one of these folders, the newest first. Plans change no files, so they don't count. */
-export async function runsIn(folders, from = runsFolder()) {
+/** Every task, or only the ones that this says yes to, the newest first. Plans change no files, so they don't count. */
+export async function runsWhere(isIts = () => true, from = runsFolder()) {
   const ids = await readdir(from).catch(() => [])
   const runs = await Promise.all(ids.map((id) => readRun(join(from, id, 'run.json'))))
-  return runs
-    .filter((run) => run && folders.some((folder) => isInside(run.folder, folder)))
-    .sort((a, b) => b.createdAt - a.createdAt)
+  return runs.filter((run) => run && isIts(run)).sort((a, b) => b.createdAt - a.createdAt)
 }
 
 /** What each file said the last time. They have whole conversations in them, and most tasks are long over. */
@@ -33,12 +32,12 @@ function readText(said, mtimeMs) {
   try {
     const run = JSON.parse(said)
     const folder = text(run.workspace)
-    if (!folder || run.goal === 'plan') return null
+    if (!folder || !isAbsolute(folder) || run.goal === 'plan') return null
     const rounds = (run.rounds ?? []).map((round) => ({ number: round.number, result: text(round.result), commits: commitsOf(run, round) }))
     return {
       id: text(run.id),
       title: text(run.title) ?? 'A task without a name',
-      folder,
+      folder: resolve(folder),
       status: text(run.status),
       createdAt: Number(run.createdAt) || 0,
       updatedAt: mtimeMs,
@@ -75,6 +74,9 @@ export const isRunning = (run, now = Date.now()) => ['starting', 'running'].incl
 
 /** What each repository was like when the task started, by its path in the folder of the task. Null when nobody could read it. */
 const startsOf = ({ start }) => start?.repos ?? (start ? { '': start } : {})
+
+/** Every repository that a task says something about, by its path in the folder of the task. */
+export const reposOf = (run) => [...new Set([...Object.keys(startsOf(run)), ...run.rounds.flatMap(({ commits }) => commits.map(({ repo }) => repo))])]
 
 /**
  * What isn't as it was when the task started, in the folder where it runs. That's most likely the task's
@@ -114,10 +116,10 @@ export function spansOf(run, now = Date.now()) {
  * The files in one checkout that somebody had already changed before a task started, and that are still the
  * same, by the ID of each task that runs there. They're not part of it.
  */
-export async function filesFromBefore(runs, folder, files) {
+export async function filesFromBefore(runs, { folder, real, files }) {
   const befores = runs.filter((run) => isInside(folder, run.folder)).map((run) => [run.id, startsOf(run)[wayTo(folder, run.folder)]?.changes ?? {}])
   const known = files.filter(({ path }) => befores.some(([, before]) => typeof before[path] === 'string'))
-  const marks = await Promise.all(known.map(async (file) => [file, `${file.state} ${await contentMark(join(folder, file.path), folder)}`]))
+  const marks = await Promise.all(known.map(async (file) => [file, `${file.state} ${await contentMark({ folder, real }, file.path)}`]))
   return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([{ path }, mark]) => before[path] === mark).map(([file]) => file)]))
 }
 
@@ -127,12 +129,13 @@ const MOST_BYTES_MARKED = 20_000_000
  * The same mark that the other plugin makes. That one reads through links, but nobody has to read what's outside
  * of the checkout for this.
  */
-async function contentMark(file, folder) {
+async function contentMark(at, path) {
+  if (isMoved(at)) return null
   try {
-    const [real, realFolder] = await Promise.all([realpath(file), realpath(folder)])
-    if (!isInside(real, realFolder)) return null
-    const { size, mtimeMs } = await stat(real)
-    return size > MOST_BYTES_MARKED ? `${size}-${mtimeMs}` : createHash('sha1').update(await readFile(real)).digest('hex')
+    const [file, folder] = await Promise.all([realpath(join(at.folder, path)), realpath(at.folder)])
+    if (!isInside(file, folder)) return null
+    const { size, mtimeMs } = await stat(file)
+    return size > MOST_BYTES_MARKED ? `${size}-${mtimeMs}` : createHash('sha1').update(await readFile(file)).digest('hex')
   } catch {
     return ''
   }

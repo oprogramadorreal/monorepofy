@@ -15,7 +15,7 @@ const note = (tone: Note['tone'], text: string): Note => ({ tone, text })
 
 const card = (more: Partial<Card>): Card => ({
   id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], way: 'shared → api → web', hasOrder: true, size: size(18, 412, 98),
-  pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
+  pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, elsewhere: null, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
 })
 const part = (repo: string, more: Partial<Part>): Part => ({
   id: `${repo}\norder-again\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'order-again', where: '', size: size(4, 30, 2), commits: 2, pull: null, notes: [],
@@ -42,6 +42,15 @@ const early: Detail = {
     part('api', { branch: 'export-csv', purpose: 'Add an export endpoint', where: 'In the original folder', notes: [note('neutral', 'Not pushed')] }),
     part('web', { branch: 'export-csv', purpose: 'Add an export button', where: 'In the original folder', size: size(3, 40, 2), notes: [note('warning', '2 files not committed'), note('danger', 'Checks failed: test, lint')] })
   ]
+}
+
+/** The same repository can be in two projects. This one only sees what the other one does in it. */
+const foreign: Detail = {
+  ...card({ id: 'six', title: 'stores', branch: 'stores', repos: ['shared'], way: 'shared', hasOrder: false, size: size(4, 30, 2), pulls: { all: 1, merged: 0 }, place: null, elsewhere: 'another project', isHere: false, next: next('neutral', 'shared #52 is part of another project', 'Look there before you merge it. Something else can have to go first.') }),
+  why: '',
+  reason: '',
+  untouched: [],
+  parts: [part('shared', { branch: 'stores', where: 'In another project', pull: pull(52, 'shared'), notes: [note('success', 'Checks passed')] })]
 }
 
 const found: View = {
@@ -73,10 +82,11 @@ const opened = (detail: Detail) => ({ ...seeing({ ...found, detail }), persisted
 
 export default defineCheck({
   list: seeing(found),
-  'list with problems': seeing({ ...found, problems: ["Git can't read web. Run git status in it to see why."], github: { at: null, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal.", missing: ['example/infra'], isUsed: true } }),
+  'list with problems': seeing({ ...found, changes: [...found.changes, foreign], problems: ["Git can't read web. Run git status in it to see why."], github: { at: null, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal.", missing: ['example/infra'], isUsed: true } }),
   empty: seeing(empty),
   'ready to merge': opened(ready),
   'still going': opened(early),
+  'in another project': opened(foreign),
   'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], way: '', parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
   'one repository': seeing({ ...empty, project: { ...found.project, repos: 1 } }),
   'another computer': seeing(null, { look: { workspace: { ...workspace, isOnThisComputer: false }, view: null, againInMs: 30_000 } }),

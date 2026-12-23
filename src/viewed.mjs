@@ -7,7 +7,8 @@ const file = () => join(homeFolder(), 'viewed.json')
 /** Older marks go when there are more than this. */
 const MOST_MARKS = 10_000
 
-const keyOf = ({ source, branch, apart }, { path }) => [source, branch ?? '', path, ...(apart ? [apart] : [])].join('\n')
+/** A pull request can have another branch in every workspace. It's the same to read. */
+const keyOf = ({ source, branch, pull, apart }, { path }) => [source, pull?.branch ?? branch ?? '', path, ...(apart ? [apart] : [])].join('\n')
 const markOf = ({ before, after }) => `${before ?? ''}..${after ?? ''}`
 
 let marks

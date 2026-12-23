@@ -13,30 +13,35 @@ export const changesFolder = () => join(homeFolder(), 'changes')
 
 const LONGEST = { title: 120, why: 2000, what: 300 }
 const MOST_REPOSITORIES = 60
+/** How many times somebody can go on with other branches before the first ones are forgotten. */
+const MOST_EARLIER = 10
 /** A description that nobody touched for half a year goes when somebody writes another one. */
 const KEPT_FOR_MS = 180 * 24 * 60 * 60_000
 
 const files = () => readdirSync(changesFolder()).filter((name) => name.endsWith('.json')).map((name) => join(changesFolder(), name))
 
-/**
- * Every description for a project, whoever wrote it. Somebody in a task folder knows the project's ID even when
- * Orca doesn't say where it is. A file that nobody can read is as good as none.
- */
-export function descriptionsFor(folder, id = null) {
+/** Every description, whoever wrote it and whatever project it's for. A file that nobody can read is as good as none. */
+export function allDescriptions() {
   try {
-    return files().map(read).filter((item) => item && (isSame(item.project, folder) || (id !== null && item.projectId === id)))
+    return files().map(read).filter(Boolean)
   } catch {
     return []
   }
 }
 
+/**
+ * Whether a description is for a project. Somebody in a task folder knows the project's ID even when Orca doesn't say
+ * where it is.
+ * @param {string[]} [others] The IDs of the other projects in Orca. One of them can have the same folder.
+ */
+export const isFor = (folder, id = null, others = []) => ({ project, projectId }) => (id !== null && projectId === id) || (isSame(project, folder) && !others.includes(projectId))
+
+export const descriptionsFor = (...where) => allDescriptions().filter(isFor(...where))
+
 function read(file) {
   try {
-    const { id, project, projectId, task, title, why, by, chats, createdAt, updatedAt, repositories, without } = JSON.parse(readIfThere(file))
+    const { id, project, projectId, task, title, why, by, chats, createdAt, updatedAt, repositories, without, earlier } = JSON.parse(readIfThere(file))
     if (typeof id !== 'string' || typeof project !== 'string' || typeof title !== 'string' || !Array.isArray(repositories)) return null
-    const parts = repositories
-      .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
-      .map(({ name, branch, what, after }) => ({ name, branch, what: what ?? '', after: Array.isArray(after) ? after : [] }))
     return {
       id,
       project,
@@ -48,13 +53,22 @@ function read(file) {
       chats: Array.isArray(chats) ? chats : [],
       createdAt: Number(createdAt) || 0,
       updatedAt: Number(updatedAt) || 0,
-      repositories: isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] })),
+      repositories: partsIn(repositories),
       /** What somebody took out again. A review can still have been about it. */
-      without: Array.isArray(without) ? without : []
+      without: Array.isArray(without) ? without : [],
+      /** What it said before somebody went on with other branches, see `earlierOf`. */
+      earlier: (Array.isArray(earlier) ? earlier : []).filter((item) => Array.isArray(item?.repositories)).map((item) => ({ updatedAt: Number(item.updatedAt) || 0, repositories: partsIn(item.repositories) }))
     }
   } catch {
     return null
   }
+}
+
+function partsIn(repositories) {
+  const parts = repositories
+    .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
+    .map(({ name, branch, what, after }) => ({ name, branch, what: what ?? '', after: Array.isArray(after) ? after : [] }))
+  return isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] }))
 }
 
 /** Nobody can describe an order without a first one, but anybody can change the file. */
@@ -72,20 +86,19 @@ function isOrder(parts) {
  * of them can each describe their own part.
  *
  * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
- * @param {{ folder: string, projectId?: string | null, task: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
- *   `folder` is the one of the project. `checkouts` is what's checked out where the agent works, by the name
- *   of the repository. `chat` is Orca's ID of the chat it works in, when somebody knows it.
+ * @param {{ folder: string, projectId?: string | null, others?: string[], task: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
+ *   `folder` is the one of the project, and `others` are as in `isFor`. `checkouts` is what's checked
+ *   out where the agent works, by the name of the repository. `chat` is Orca's ID of the chat it works in, when
+ *   somebody knows it.
  */
-export async function describe(said, { folder, projectId = null, task, by, chat = null, checkouts, now = Date.now() }) {
+export async function describe(said, { folder, projectId = null, others = [], task, by, chat = null, checkouts, now = Date.now() }) {
   if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
   const parts = (said.repositories ?? []).map((part) => checkPart(part ?? {}, checkouts, task))
   const title = oneLine(said.title, 'title')
   const why = long(said.why, 'why')
   return withLock(async () => {
-    const known = descriptionsFor(folder, projectId).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
-    const isAbout = (isIts) => ({ repositories }) => repositories.some((mine) => parts.some((part) => part.name === mine.name && isIts(part, mine)))
-    // One that's taken out can be on any branch by now.
-    const old = task ? known[0] : (known.find(isAbout((part, { branch }) => part.branch === branch)) ?? known.find(isAbout(({ what }) => what === '')))
+    const known = descriptionsFor(folder, projectId, others).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
+    const old = task ? changeInTask(known, parts, title) : changeInFolder(known, parts, chat)
     const stranger = parts.find(({ name, what }) => what === '' && !checkouts.has(name) && !old?.repositories.some((part) => part.name === name))
     if (stranger) throw noSuchRepository(stranger.name, checkouts)
     if (!old && !title) throw new Problem('Give the change a title: a few words that say what it does for the people who use it.')
@@ -114,12 +127,49 @@ export async function describe(said, { folder, projectId = null, task, by, chat 
       createdAt: old?.createdAt ?? now,
       updatedAt: now,
       repositories: [...repositories.values()],
-      without: [...without]
+      without: [...without],
+      earlier: earlierOf(old, [...repositories.values()])
     }
     await replaceFile(join(changesFolder(), `${next.id}.json`), `${JSON.stringify(next, null, 2)}\n`)
     for (const file of files()) if (now - (read(file)?.updatedAt ?? now) > KEPT_FOR_MS) rmSync(file, { force: true })
     return next
   })
+}
+
+const isOut = ({ what }) => what === ''
+/** Whether a description has one of these repositories, and this says yes to it. */
+const isAbout = (parts, isIts = () => true) => ({ repositories }) => repositories.some((mine) => parts.some((part) => part.name === mine.name && isIts(part, mine)))
+const isOnBranch = (part, { branch }) => part.branch === branch
+
+/**
+ * Which change an agent describes in the original folder: the one with these branches. A repository that it takes out
+ * can be on any branch by now. Then it's from what this agent described, when somebody knows that. An older description
+ * can also be why it's there.
+ */
+function changeInFolder(known, parts, chat) {
+  const mine = known.filter(({ chats }) => chats.includes(chat))
+  return known.find(isAbout(parts, isOnBranch)) ?? (mine.length ? mine : known).find(isAbout(parts, isOut)) ?? (parts.length && parts.every(isOut) ? mine[0] : undefined)
+}
+
+/**
+ * And in a task folder, where everybody works on the same change, whatever the branches are called. Only another title
+ * for the same repositories on other branches starts the next one.
+ */
+function changeInTask(known, parts, title) {
+  const hasBranch = ({ repositories }) => repositories.some((mine) => parts.some((part) => isOnBranch(part, mine)))
+  return known.find((item) => item.title === title) ?? known.find(isAbout(parts, isOnBranch)) ?? known.find(isAbout(parts, isOut)) ?? known.find(hasBranch) ?? (title && known.some(isAbout(parts)) ? undefined : known[0])
+}
+
+/**
+ * What a description said before somebody went on with other branches, the newest first: their pull requests can still
+ * be open, and wait for each other. What a newer one says about the same branches replaces it.
+ */
+function earlierOf(old, now) {
+  if (!old) return []
+  const isLeft = old.repositories.some(({ name, branch }) => now.some((part) => part.name === name && part.branch !== branch))
+  const all = [...(isLeft ? [{ updatedAt: old.updatedAt, repositories: old.repositories }] : []), ...old.earlier]
+  const isIn = (some) => ({ name, branch }) => some.some((part) => part.name === name && part.branch === branch)
+  return all.filter(({ repositories }, index) => ![now, ...all.slice(0, index).map((newer) => newer.repositories)].some((some) => repositories.every(isIn(some)))).slice(0, MOST_EARLIER)
 }
 
 function checkPart({ name, what, after }, checkouts, task) {

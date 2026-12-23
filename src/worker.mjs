@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
+import { filesIn } from './disk.mjs'
 import { homeFolder, installServer } from './home.mjs'
 import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
@@ -47,12 +48,12 @@ export const workerWith = (cli, others = {}) => (orca) => {
   stop = () => watcher.close()
 
   /** Watches every project that somebody looked at, and what agents write down about the work. */
-  function follow(session, places = session.places()) {
+  function follow(session, folders = session.folders()) {
     if (!canWatch) return
-    const others = sessions.filter((item) => item !== session && item.project).flatMap((item) => item.places())
-    const added = watcher.set([...new Set([...others, ...places, changesFolder(), runsFolder()])].filter((folder) => existsSync(folder)))
+    const others = sessions.filter((item) => item !== session && item.project).flatMap((item) => item.folders())
+    const added = watcher.set([...others, ...folders, changesFolder(), runsFolder()].filter((folder) => existsSync(folder)))
     // Something can have happened there between the look and now.
-    const isNew = session.found && added.filter((folder) => places.includes(folder))
+    const isNew = session.found && added.filter((folder) => folders.includes(folder))
     if (isNew?.length) for (const repo of session.reposIn(isNew)) session.touch(repo)
     if (isNew?.length) setTimeout(() => void refresh(session), 1000).unref()
   }
@@ -65,7 +66,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
       sessions.unshift(session)
       sessions.splice(MOST_SESSIONS)
       // Before the first look, so nothing gets lost in between.
-      follow(session, await session.findPlaces())
+      follow(session, await session.findFolders())
     }
     if (isRefresh) session.touchAll()
     const found = await session.look({ from: folder, isWatched: canWatch })
@@ -73,6 +74,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
     follow(session)
     return { session, found }
   }
+
+  /** A folder as somebody saw it last. What they press is about that. */
+  const seenFrom = async (folder) => sessions.map((session) => session.seenFrom(folder)).find(Boolean) ?? (await lookFrom(folder)).session.seenFrom(folder)
 
   async function refresh(session) {
     try {
@@ -138,7 +142,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
     const { front } = await localWorkspace(workspaceId)
-    const file = await writeTab(front.path, { id, parts, part, path })
+    const file = await writeTab(await seenFrom(front.path), { id, parts, part, path })
     await orca.host.call('editor.open', { workspaceId: front.id, path: wayTo(file, front.path) })
     return null
   })
@@ -195,8 +199,8 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('review.open', async ({ text, ...asked }) => {
     const { change, session, tab } = await changeOf(text)
     const { part, file } = await findFile(change, asked, session)
-    const path = part.isCheckedOut ? join(part.folder, file.path) : null
-    if (!path || !existsSync(path)) throw new Problem("This file isn't on this computer the way the change has it.")
+    const path = part.isCheckedOut && filesIn(part).stat(file.path) ? join(part.folder, file.path) : null
+    if (!path) throw new Problem("This file isn't on this computer the way the change has it.")
     const { all } = await workspaces()
     const holders = all.filter((item) => isInside(path, item.path)).sort((a, b) => b.path.length - a.path.length)
     const workspace = holders.find((item) => isSame(item.path, tab.workspace)) ?? holders[0]

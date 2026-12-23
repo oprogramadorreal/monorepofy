@@ -27,9 +27,11 @@ test('a description finds its work after somebody renamed the branch or deleted 
   assert.deepEqual(renamed.changes.map(names), [['api described']])
   const gone = groupWork({ pieces: [piece('api', 'login', { isAway: true, pull: pull() })], project, descriptions })
   assert.deepEqual(gone.changes.map(names), [['api described']])
-  // Another task that happens to use the same name isn't it.
-  const other = groupWork({ pieces: [piece('api', 'login', { place: task('other') })], project, descriptions })
-  assert.deepEqual(other.changes.map(names), [['api task']])
+  // It can also go on in another workspace. But a branch that somebody made later only has the same name.
+  for (const [startedAt, how] of [[null, 'described'], [1, 'described'], [2, 'task']]) {
+    const other = groupWork({ pieces: [piece('api', 'login', { place: task('other'), startedAt })], project, descriptions })
+    assert.deepEqual(other.changes.map(names), [[`api ${how}`]])
+  }
 })
 
 test('what somebody named or approved stays in the change, also when nobody finds it', () => {
@@ -65,7 +67,7 @@ test('puts together what was reviewed together, whatever the branches are called
   const pieces = [piece('api', 'login', { place: original }), piece('web', 'sign-in', { place: original })]
   const { changes: [change] } = groupWork({ pieces, project, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
   assert.deepEqual([change.title, names(change)], ['Fix the login', ['api run', 'web run']])
-  const approval = { state: 'current', commit: 'h', isPartial: false, isInPull: true }
+  const approval = { state: 'current', commit: 'h', isPartial: false, isUnsure: false, isInPull: true }
   assert.deepEqual(change.parts.map((part) => part.approval), [approval, approval])
 })
 
@@ -167,7 +169,7 @@ test('a run in a task folder belongs to that task, even before the first round',
   assert.deepEqual([change.id, change.run?.id], ['task:login', 'login-1a2b'])
 })
 
-const parts = (...list) => list.map(([repo, after = [], more = {}]) => ({ repo, after, isMerged: false, isClosed: false, github: 'known', ...more }))
+const parts = (...list) => list.map(([repo, after = [], more = {}]) => ({ id: repo, repo, after, before: [], isMerged: false, isClosed: false, github: 'known', ...more }))
 
 test('counts who goes first', () => {
   const steps = (list) => Object.fromEntries(stepsOf(list))
@@ -178,7 +180,7 @@ test('counts who goes first', () => {
 test('knows whose turn it is, and what was merged too soon', () => {
   const list = parts(['shared', [], { isMerged: true }], ['api', ['shared']], ['web', ['api']])
   assert.deepEqual(nextInOrder({ parts: list, hasOrder: true }).map(({ repo }) => repo), ['api'])
-  assert.deepEqual(waitsFor(list[2], list), ['api'])
+  assert.deepEqual(waitsFor(list[2], list).map(({ repo }) => repo), ['api'])
   assert.deepEqual(mergedTooSoon({ parts: list }), [])
   const wrong = parts(['shared'], ['api', ['shared'], { isMerged: true }])
   assert.deepEqual(mergedTooSoon({ parts: wrong }).map(({ repo }) => repo), ['api'])
@@ -198,6 +200,7 @@ test('says what keeps a pull request from being merged', () => {
   assert.deepEqual(obstacles(part({}, { checks: { state: 'waiting', failed: [] } })), ['unknown'])
   assert.deepEqual(obstacles(part({ notInPull: null, onlyInPull: null })), ['not-here'])
   assert.deepEqual(obstacles(part({ isIntoHere: false })), ['into-not-here'])
+  assert.deepEqual(obstacles(part({ isIntoHere: false, isMixed: true })), ['mixed'])
   // A repository without checks has nothing to wait for.
   assert.deepEqual(obstacles(part({}, { checks: { state: 'none', failed: [] } })), [])
   // What a task did on main only has to be pushed.

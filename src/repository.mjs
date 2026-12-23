@@ -16,11 +16,12 @@ export const LONG_LIVED = ['main', 'master', 'trunk', 'develop', 'development', 
  */
 export async function readRepository(folder, chosen = {}) {
   const { own, shared, isLinked } = await gitFolders(folder)
-  const [headText, configText, packed, inside] = await Promise.all([
+  const [headText, configText, packed, inside, fetchedAt] = await Promise.all([
     readText(join(own, 'HEAD')),
     readText(join(shared, 'config')),
     readPacked(join(shared, 'packed-refs')),
-    readdir(own).catch(() => [])
+    readdir(own).catch(() => []),
+    timeOf(join(own, 'FETCH_HEAD'))
   ])
   const config = readConfig(configText ?? '')
   const isOtherFormat = config.some(({ section, key, value }) => section === 'extensions' && key === 'refstorage' && value !== 'files')
@@ -34,12 +35,21 @@ export async function readRepository(folder, chosen = {}) {
     if (!steps.has(name)) steps.set(name, readText(join(shared, 'logs/refs/heads', name)).then(readSteps))
     return steps.get(name)
   }
-  /** The newest commit that somebody made on a branch, as far as Git remembers. What only came from another branch isn't one. */
+  /**
+   * The commits that somebody made on a branch, the newest last, as far as Git remembers. What only came from another
+   * branch isn't one. A rebase makes new ones out of them, or finds that all of them are in the other branch already.
+   */
   const madeOn = async (name) => {
-    const steps = await stepsOn(name)
     const isCommit = ({ what }) => /^(commit|cherry-pick|revert|am)\b/.test(what)
-    // A rebase makes new ones out of them.
-    return steps.some(isCommit) ? steps.findLast((step) => isCommit(step) || /^rebase\b/.test(step.what)).after : null
+    const steps = await stepsOn(name)
+    const first = steps.findIndex(isCommit)
+    const made = first < 0 ? [] : steps.slice(first).filter((step) => isCommit(step) || /^(rebase|pull)\b.* onto /.test(step.what))
+    return made.map((step) => ({ id: step.after, isNew: isCommit(step) || !step.what.endsWith(` ${step.after}`) }))
+  }
+  /** When somebody made a branch here and with which commit, or null when Git doesn't remember that. */
+  const madeFrom = async (name) => {
+    const [first] = await stepsOn(name)
+    return first && /^0+$/.test(first.before) ? { at: first.at, id: first.after } : null
   }
   /** Where a branch was before and after somebody merged another one into it here, or null. That can be gone since. */
   const mergedInto = async (name, other, since) => {
@@ -56,13 +66,7 @@ export async function readRepository(folder, chosen = {}) {
   const rebased = busy === 'rebase' ? await rebasedBranch(own) : null
   const branch = target ?? rebased
   const head = target ? await tipOf(`refs/heads/${target}`) : headText.trim()
-  const remotes = config
-    .filter(({ section, key }) => section === 'remote' && key === 'url')
-    .map(({ name, value }) => ({ name, url: value }))
-    .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
-  const remote = (remotes.find(({ name }) => name === chosen.remote) ?? remotes[0])?.name ?? null
-  // Without this setting, Git doesn't remember what's on the remote. A clone made with --bare doesn't have it.
-  const isFollowed = config.some(({ section, name, key }) => section === 'remote' && name === remote && key === 'fetch')
+  const { remotes, remote, isFollowed } = remotesIn(config, chosen)
   const worktrees = isLinked ? [] : await worktreesOf(shared)
   const elsewhere = new Set(worktrees.map((worktree) => worktree.branch))
   // A worktree only answers for its own branch. The others are the original's.
@@ -72,11 +76,11 @@ export async function readRepository(folder, chosen = {}) {
     head: name === branch ? head : await tipOf(`refs/heads/${name}`),
     // Git writes down every time a branch moves. Without that, the file of the branch itself is as good.
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
-    upstream: upstreamOf(config, name)
+    ...settingsOf(config, name, remotes)
   })))
   // Then there are no files in it, only in its worktrees.
   const isBare = !isLinked && config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
-  const look = { folder, gitFolder: shared, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, tipOf, madeOn, mergedInto }
+  const look = { folder, gitFolder: shared, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, fetchedAt, tipOf, madeOn, madeFrom, mergedInto }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isLinked ? await branchNames(shared, packed) : names)) }
 }
 
@@ -185,12 +189,37 @@ function plain(text) {
   return value.trim()
 }
 
-/** The remote branch that a branch follows. */
-function upstreamOf(config, branch) {
-  const of = (key) => config.findLast((item) => item.section === 'branch' && item.name === branch && item.key === key)?.value
-  const remote = of('remote')
+const valueOf = (config, section, name, key) => config.findLast((item) => item.section === section && item.name === name && item.key === key)?.value || null
+
+/**
+ * The remotes in a Git configuration, and which one is the usual one.
+ * @param {{ section: string, name: string | null, key: string, value: string }[]} config
+ */
+export function remotesIn(config, chosen) {
+  const remotes = config
+    .filter(({ section, key }) => section === 'remote' && key === 'url')
+    .map(({ name, value }) => ({ name, url: value, pushUrl: valueOf(config, 'remote', name, 'pushurl') ?? value }))
+    .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
+  const remote = (remotes.find(({ name }) => name === chosen.remote) ?? remotes[0])?.name ?? null
+  // Without this setting, Git doesn't remember what's on the remote. A clone made with --bare doesn't have it.
+  return { remotes, remote, isFollowed: Boolean(valueOf(config, 'remote', remote, 'fetch')) }
+}
+
+/**
+ * What the settings say about a branch: the remote branch that it follows, the remote that it goes to when somebody
+ * chose one for that, and what it started from. Orca writes down the last one.
+ */
+export function settingsOf(config, branch, remotes) {
+  const of = (key) => valueOf(config, 'branch', branch, key)
+  // It can be an address too.
+  const named = (remote) => remotes.find(({ url }) => url === remote)?.name ?? remote
+  const remote = named(of('remote'))
   const name = of('merge')?.match(/^refs\/heads\/(.+)$/)?.[1]
-  return remote && remote !== '.' && name ? { remote, name, ref: `refs/remotes/${remote}/${name}` } : null
+  return {
+    upstream: remote && remote !== '.' && name ? { remote, name, ref: `refs/remotes/${remote}/${name}` } : null,
+    pushRemote: named(of('pushremote') ?? valueOf(config, 'remote', null, 'pushdefault')),
+    startedFrom: of('base')
+  }
 }
 
 /** The branch that the others go into. The remote says which one, when somebody cloned it. */

@@ -49,7 +49,7 @@ test("a pull request from somebody's own copy is theirs, and one from a stranger
   session.others.ask = (wanted) => ask((asked = wanted))
   await session.look()
   await session.askGitHub()
-  assert.deepEqual(asked.find(({ slug }) => slug === 'example/api').branches, ['main', 'me/login'])
+  assert.deepEqual(asked.find(({ slug }) => slug === 'example/api').branches, ['login', 'main', 'me/login'])
   assert.deepEqual(session.found.changes[0].parts.map(({ pull }) => pull?.number), [5])
 })
 
@@ -176,7 +176,14 @@ test('a merged pull request keeps showing what it changed, and does not count fo
   git(api, 'switch', '-qc', 'login')
   commit(api, { 'other.js': 'x\n' })
   await session.look()
-  assert.deepEqual(session.found.changes.map(({ isFinished, parts: [part] }) => [isFinished, part.pull, part.files.map(({ path }) => path)]), [[false, null, ['other.js']]])
+  const isNew = () => assert.deepEqual(session.found.changes.map(({ isFinished, parts: [part] }) => [isFinished, part.pull, part.files.map(({ path }) => path)]), [[false, null, ['other.js']]])
+  isNew()
+  // Somewhere else, all work goes into develop first, and main has nothing of it yet.
+  git(api, 'branch', '-qm', 'main', 'develop')
+  git(api, 'branch', '-q', 'main', start)
+  for (const branch of ['main', 'develop']) push(api, branch)
+  await session.look()
+  isNew()
 })
 
 test('goes on with a branch after its pull request was merged, and starts over with a new one', async () => {

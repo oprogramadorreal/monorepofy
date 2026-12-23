@@ -9,7 +9,7 @@ const size = { files: 2, added: 5, removed: 1, viewed: 0, changedAgain: 0 }
 
 const card = (id: string, more: Partial<Card> = {}): Card => ({
   id, title: `Change ${id}`, branch: 'stores', authors: ['Claude'], repos: ['api', 'web'], way: 'api → web', hasOrder: true, size, pulls: { all: 0, merged: 0 },
-  next: { tone: 'warning', title: "Commit what's left in web", text: "1 file isn't in a commit yet.", inSourceControl: true, links: [] }, approval: null, place: { root: '/tasks/stores', name: 'stores' }, isHere: true, isFinished: false, changedAt: 1, ...more
+  next: { tone: 'warning', title: "Commit what's left in web", text: "1 file isn't in a commit yet.", inSourceControl: true, links: [] }, approval: null, place: { root: '/tasks/stores', name: 'stores' }, elsewhere: null, isHere: true, isFinished: false, changedAt: 1, ...more
 })
 const part = (repo: string, more: Partial<Part> = {}): Part => ({
   id: `${repo}\nstores\ntask:1`, repo, about: null, step: 1, purpose: `What ${repo} adds`, branch: 'stores', where: '', size, commits: 1, pull: null, notes: [{ tone: 'warning', text: `Something about ${repo}` }],

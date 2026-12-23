@@ -10,13 +10,16 @@ import { described, original, piece, project, run } from './pieces.mjs'
 const pushed = (about, more = {}) => ({ pull: pull({ head: 'h', ...about }), notInPull: 0, onlyInPull: 0, ...more })
 const checks = (state, failed = []) => pushed({ checks: { state, failed } })
 const later = { head: 'newer' }
+/** One that goes into the branch of another one, see `onwardFrom`. */
+const into = (state, its = null) => ({ into: 'topic', onward: { name: 'topic', goal: 'main', pull: its && pull({ number: 2, branch: 'topic', state: its }), state } })
 
 const nothing = { isEmpty: true, commits: [], files: [] }
 const away = { ...nothing, isAway: true, head: null }
 
 /**
  * Only `ready` can be merged, and what's `approved` is exactly the commit that the reviewers looked at. It's
- * `unsure` when it can be in already, as far as anybody can tell from here, and `gone` when nobody finds it.
+ * `unsure` when it can be in already, as far as anybody can tell from here, and `gone` when nobody finds it. With
+ * `isIntoAnother`, it goes somewhere else than work usually does, so nothing about it is green.
  */
 const STATES = {
   'not started': { ...nothing, isApproved: true },
@@ -29,6 +32,12 @@ const STATES = {
   merged: { ...pushed({ state: 'merged' }), isDone: true, isApproved: true },
   'merged, with an old answer': { ...pushed({ state: 'merged', isOld: true }), isDone: true, isApproved: true },
   'merged, and then more': pushed({ state: 'merged' }, { ...later, notInPull: 1, isUnsure: true }),
+  'merged into an open one': { ...pushed({ state: 'merged', ...into('open', 'open') }), isApproved: true, isIntoAnother: true },
+  'merged into one that was merged before': { ...pushed({ state: 'merged', ...into('over', 'merged') }), isApproved: true, isIntoAnother: true },
+  'merged into a branch that nobody knows': { ...pushed({ state: 'merged', ...into('unknown') }), isDone: true, isApproved: true, isIntoAnother: true },
+  'into an open one': { ...pushed(into('open', 'draft')), isApproved: true, isIntoAnother: true },
+  'into a closed one': { ...pushed(into('over', 'closed')), isApproved: true, isIntoAnother: true },
+  'into a branch that nobody knows': { ...pushed(into('unknown')), isApproved: true, isIntoAnother: true },
   closed: { ...pushed({ state: 'closed' }), isClosed: true, isApproved: true },
   'closed, and then more': pushed({ state: 'closed' }, { ...later, notInPull: 1 }),
   draft: { ...pushed({ state: 'draft' }), isApproved: true },
@@ -48,6 +57,7 @@ const STATES = {
   'more on GitHub': pushed({ head: 'newer' }, { onlyInPull: 1 }),
   'something unknown on GitHub': pushed({ head: 'newer' }, { notInPull: null, onlyInPull: null }),
   "into a branch that isn't here": pushed({ into: 'release' }, { isIntoHere: false }),
+  'merged with the other branch in both directions': pushed({}, { isIntoHere: false, isMixed: true }),
   'not committed': pushed({}, { uncommitted: 1 }),
   'more commits': pushed({}, { ...later, notInPull: 1 }),
   'more commits, and pushed': { ...pushed({ head: 'newer' }, later), isReady: true },
@@ -60,7 +70,7 @@ const STATES = {
 }
 const names = Object.keys(STATES)
 /** Enough of them for three at a time. */
-const SOME = ['ready', 'merged', 'closed', 'not started', 'merged by hand', 'thrown away', 'failed checks', 'an old answer', 'not pushed', 'without a pull request', 'on another server']
+const SOME = ['ready', 'merged', 'merged into an open one', 'merged into a branch that nobody knows', 'closed', 'not started', 'merged by hand', 'thrown away', 'failed checks', 'an old answer', 'not pushed', 'without a pull request', 'on another server']
 
 /** What waits for what. */
 const ORDERS = { none: {}, one: { web: ['api'] }, chain: { web: ['api'], docs: ['web'] }, fork: { web: ['api'], docs: ['api'] }, join: { docs: ['api', 'web'] } }
@@ -91,7 +101,7 @@ function check(states, orderName, { isReviewed = true } = {}) {
   const isNeeded = (repo) => !all(isOver) && (orderName === 'none' || every.some(([other]) => order[other]?.includes(repo)))
   const isMissed = every.some(([repo]) => stateOf(repo).isGone && (isReviewed || isNeeded(repo)))
   assert.equal(change.isFinished, all(isOver) && !isMissed, about)
-  if (next.tone === 'success') assert.ok(!isMissed, about)
+  if (next.tone === 'success') assert.ok(!isMissed && !every.some(([repo]) => stateOf(repo).isIntoAnother && (stateOf(repo).isDone || isIts(repo))), about)
   if (next.tone === 'success' && !all(({ isDone }) => isDone)) {
     const ready = every.map(([repo]) => repo).filter((repo) => next.title.includes(`${repo} #1`))
     assert.ok(ready.length, about)
@@ -106,11 +116,31 @@ function check(states, orderName, { isReviewed = true } = {}) {
   assert.equal(approval.tone === 'success', isReviewed && all(({ isApproved }) => isApproved), about)
 }
 
+/** The same when a newer description has one of two, and web waits for api. */
+function checkApart(states, taken) {
+  const every = Object.entries(states)
+  const pieces = every.map(([repo, state]) => piece(repo, 'login', { place: STATES[state].isAway ? null : original, ...STATES[state] }))
+  const [older, newer] = [{ api: [], web: ['api'] }, { [taken]: [] }].map((order, index) => described({ id: ['older', 'newer'][index], title: ['Older', 'Newer'][index], updatedAt: index, repositories: Object.entries(order).map(([name, after]) => ({ name, branch: 'login', what: '', after })) }))
+  const { changes } = groupWork({ pieces, project, descriptions: [older, newer] })
+  const stateOf = (repo) => STATES[states[repo]]
+  for (const change of changes) {
+    const next = nextOf(change)
+    const about = `${every.map(([repo, state]) => `${repo}: ${state}`).join(', ')}, ${taken} is in a newer one\n${change.title}: ${next.title} | ${next.text}`
+    for (const { text } of [next, { text: next.title }, ...change.parts.flatMap((part) => notesOf(part, change.parts))]) assert.doesNotMatch(text, /undefined|null|NaN|\[object|\s\s|^\s|\s$|\s[.,]/, about)
+    const [{ repo }] = change.parts.filter(({ isLost }) => !isLost)
+    const isIts = repo === 'api' || (stateOf('api').isDone && !stateOf('api').isIntoAnother)
+    // Green is only for what's ready and doesn't wait for anything, and then it's always green.
+    if (!change.isFinished) assert.equal(next.tone === 'success', Boolean(stateOf(repo).isReady && isIts), about)
+    assert.equal(next.title.includes('too soon'), repo === 'web' && Boolean(stateOf('web').isDone) && !['isDone', 'isGone', 'isUnsure', 'isClosed'].some((name) => stateOf('api')[name]), about)
+  }
+}
+
 test('nothing looks finished, approved or ready when it is not, whatever comes together', () => {
   for (const how of [{ isReviewed: true }, { isReviewed: false }]) {
     for (const api of names) {
       check({ api }, 'none', how)
       for (const web of names) for (const order of ['none', 'one']) check({ api, web }, order, how)
+      for (const web of names) for (const taken of ['api', 'web']) checkApart({ api, web }, taken)
     }
     for (const api of SOME) for (const web of SOME) for (const docs of SOME) for (const order of Object.keys(ORDERS)) check({ api, web, docs }, order, how)
   }

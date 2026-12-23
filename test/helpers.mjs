@@ -1,10 +1,11 @@
 // Real Git repositories in a temporary folder, the way that people, agents and Orca leave them.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { after } from 'node:test'
+import { whereIs } from '../src/disk.mjs'
 import { lookAt, workOn } from '../src/git.mjs'
 import { Session } from '../src/session.mjs'
 
@@ -97,6 +98,9 @@ export function newFeature() {
   return { folder, base: git(folder, 'rev-parse', 'main') }
 }
 
+/** A folder as right after a look at it. */
+export const asSeen = (folder) => ({ folder, real: whereIs(folder) })
+
 /** What's different now, by path. */
 export async function seen(folder, base, more = {}) {
   const look = await lookAt(folder)
@@ -121,11 +125,15 @@ export function orcaProject(folder, { members = readdirSync(folder).map((name) =
   return project
 }
 
-/** What Orca does for a new workspace in a multi-repo project: a worktree of each one, on the same branch. */
-export function newTask(folder, branch, names, { id = `task-${folders}`, project = orcaProject(folder).id } = {}) {
+/**
+ * What Orca does for a new workspace in a multi-repo project: a worktree of each one, on the same branch. `from` is
+ * where the original of one is that isn't in the folder.
+ */
+export function newTask(folder, branch, names, { id = `task-${folders}`, project = orcaProject(folder).id, from = {} } = {}) {
   const task = newFolder(branch.replaceAll('/', '-'))
-  for (const name of names) git(join(folder, name), 'worktree', 'add', '-qb', branch, join(task, name), 'main')
-  const members = names.map((name) => ({ memberId: name, displayName: name, kind: 'git', sourcePath: join(folder, name), checkoutPath: join(task, name), relativePath: name, branch }))
+  const sourceOf = (name) => from[name] ?? join(folder, name)
+  for (const name of names) git(sourceOf(name), 'worktree', 'add', '-qb', branch, join(task, name), 'main')
+  const members = names.map((name) => ({ memberId: name, displayName: name, kind: 'git', sourcePath: sourceOf(name), checkoutPath: join(task, name), relativePath: name, branch }))
   writeFileSync(join(task, '.orca-task-folder.json'), JSON.stringify({ id, projectId: project, taskRootPath: task, branchName: branch, members, extraRoots: [] }))
   return task
 }
@@ -134,8 +142,8 @@ export function newTask(folder, branch, names, { id = `task-${folders}`, project
 export const pull = (more = {}) => ({
   number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', state: 'open',
   checks: { state: 'passed', failed: [] }, review: 'none', hasConflicts: false, canMerge: 'yes',
-  into: 'main', baseHead: null, branch: 'feature', head: null, repo: 'example/api', from: 'example/api', isOwn: true, commits: 1, added: 1, removed: 0, files: 1,
-  endedAt: null, updatedAt: 1000, ...more
+  into: 'main', baseHead: null, branch: 'feature', head: null, repo: 'example/api', from: 'example/api', isOwn: true, added: 1, removed: 0, files: 1,
+  createdAt: 1000, endedAt: null, mergedAs: null, updatedAt: 1000, ...more
 })
 
 /** Answers for GitHub. `pulls` has a list for each repository, by its name there. */
@@ -145,8 +153,8 @@ export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted)
   problem: null
 })
 
-/** A session that asks nobody: GitHub says this, and Orca only has the projects from above. */
-export const openSession = (folder, pulls = {}, more = {}) => new Session(folder, { ask: gitHub(pulls), projects: async () => orcaProjects, ...more })
+/** A session that asks nobody: GitHub says this, and Orca only has the projects from above. GitHub doesn't say which commits are new. */
+export const openSession = (folder, pulls = {}, more = {}) => new Session(folder, { ask: gitHub(pulls), askCommits: async (some) => some.map(() => null), projects: async () => orcaProjects, ...more })
 
 /** Every change as one line for each of its parts. */
 export const linesOf = ({ changes }) => changes.map(({ parts }) => parts.map(({ repo, branch, how, files, place }) => `${repo} ${branch} ${how} ${files.map(({ path }) => path)}${place ? ` in ${place.kind}` : ''}`))
@@ -162,6 +170,12 @@ export function saveRun({ id = `run-${++folders}`, workspace, ...more }) {
 export const markOf = (text, state = '?') => `${state} ${createHash('sha1').update(text).digest('hex')}`
 
 export const isThere = existsSync
+
+/** Puts a link to another folder where a folder was. This kind works for everybody on Windows, and is a plain link everywhere else. */
+export function leadElsewhere(folder, to) {
+  renameSync(folder, `${folder}-${++folders}`)
+  symlinkSync(to, folder, 'junction')
+}
 
 /**
  * From now on, Node stands in for GitHub's command line, and always says this: an answer, or a text for

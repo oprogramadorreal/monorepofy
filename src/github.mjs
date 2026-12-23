@@ -56,7 +56,7 @@ const nodesOf = (list) => (list?.nodes ?? []).filter(Boolean)
 const PULL = `fragment pull on PullRequest {
   number title url state isDraft mergeable mergeStateStatus reviewDecision viewerDidAuthor
   baseRefName baseRefOid baseRef { target { oid } } headRefName headRefOid headRepository { nameWithOwner }
-  additions deletions changedFiles commits { totalCount } mergedAt closedAt updatedAt
+  additions deletions changedFiles createdAt mergedAt closedAt updatedAt mergeCommit { oid }
   statusCheckRollup { state contexts(first: 60) { nodes {
     __typename
     ... on CheckRun { name conclusion }
@@ -67,12 +67,13 @@ const PULL = `fragment pull on PullRequest {
 /**
  * Asks about these branches, and which other pull requests the person has open.
  * @param {{ slug: string, branches: string[] }[]} wanted Repositories on GitHub, and the branches to look for.
- * @returns {Promise<{ repos: Map<string, { name: string, visibility: string, pulls: object[] }>, missing: string[], problem: string | null }>}
+ * @param {{ withOwn?: boolean }} [how] Without `withOwn`, it's only about the branches.
+ * @returns {Promise<{ repos: Map<string, { name: string, visibility: string, mainBranch: string | null, pulls: object[] }>, missing: string[], problem: string | null }>}
  */
-export async function askPulls(wanted) {
+export async function askPulls(wanted, { withOwn = true } = {}) {
   const groups = []
   for (let i = 0; i < wanted.length; i += REPOS_AT_ONCE) groups.push(wanted.slice(i, i + REPOS_AT_ONCE))
-  const answers = await Promise.all(groups.map((group, index) => ask(questionFor(group, index === 0))))
+  const answers = await Promise.all(groups.map((group, index) => ask(questionFor(group, withOwn && index === 0))))
   const found = { repos: new Map(), missing: [], problem: answers.find(({ problem }) => problem)?.problem ?? null }
   const own = nodesOf(answers[0]?.data?.viewer?.pullRequests)
   const rest = new Map()
@@ -83,7 +84,7 @@ export async function askPulls(wanted) {
       const repo = data[`r${r}`]
       if (!repo) return found.missing.push(slug)
       const pulls = branches.flatMap((_, b) => nodesOf(repo[`b${b}`]))
-      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), pulls: pulls.map((pull) => readPull(pull, problem)) })
+      found.repos.set(slug, { name: repo.nameWithOwner, visibility: repo.visibility.toLowerCase(), mainBranch: repo.defaultBranchRef?.name ?? null, pulls: pulls.map((pull) => readPull(pull, problem)) })
       // Theirs without a branch here: from another computer, or the branch is gone.
       const others = own.filter((pull) => pull.repository.nameWithOwner === repo.nameWithOwner && !pulls.some(({ number }) => number === pull.number))
       if (others.length) rest.set(slug, others.map(({ number }) => number))
@@ -93,7 +94,7 @@ export async function askPulls(wanted) {
   return found
 }
 
-function questionFor(group, isFirst) {
+function questionFor(group, withOwn) {
   const variables = {}
   const parts = group.map(({ slug, branches }, r) => {
     const [owner, name] = slug.split('/')
@@ -102,9 +103,9 @@ function questionFor(group, isFirst) {
       variables[`r${r}b${b}`] = branch
       return `b${b}: pullRequests(headRefName: $r${r}b${b}, first: ${PULLS_PER_BRANCH}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ...pull } }`
     })
-    return `r${r}: repository(owner: $o${r}, name: $n${r}) { nameWithOwner visibility ${pulls.join(' ')} }`
+    return `r${r}: repository(owner: $o${r}, name: $n${r}) { nameWithOwner visibility defaultBranchRef { name } ${pulls.join(' ')} }`
   })
-  if (isFirst) parts.unshift('viewer { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number repository { nameWithOwner } } } }')
+  if (withOwn) parts.unshift('viewer { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number repository { nameWithOwner } } } }')
   return write(parts, variables)
 }
 
@@ -130,6 +131,45 @@ async function addByNumber(found, rest) {
   const { data, problem } = await ask(write(parts, variables))
   found.problem ??= problem
   slugs.forEach((slug, r) => found.repos.get(slug).pulls.push(...Object.values(data?.[`r${r}`] ?? {}).filter(Boolean).map((pull) => readPull(pull, problem))))
+}
+
+/** The most commits that GitHub lists at once. */
+const MOST_COMMITS = 100
+/** GitHub needs some time to compare, so only this many go in one question. */
+const LISTS_AT_ONCE = 25
+
+/**
+ * Asks which commits these pull requests add. For an open one that's everything that the other branch doesn't have, and
+ * GitHub says which two commits it compared: somebody can push to one of them in the meantime.
+ * @param {{ repo: string, number: number, state: string, head: string, baseHead: string }[]} pulls
+ * @returns {Promise<(string[] | null)[]>} Their IDs, in the same order as `pulls`. Null when GitHub doesn't list all of
+ *   them, or compared something else.
+ */
+export async function askCommits(pulls) {
+  const groups = []
+  for (let i = 0; i < pulls.length; i += LISTS_AT_ONCE) groups.push(pulls.slice(i, i + LISTS_AT_ONCE))
+  return (await Promise.all(groups.map(async (group) => {
+    const variables = {}
+    const parts = group.map(({ repo, number, state, head }, p) => {
+      const [owner, name] = repo.split('/')
+      Object.assign(variables, { [`o${p}`]: owner, [`n${p}`]: name, [`p${p}`]: number })
+      const isEnded = state !== 'open' && state !== 'draft'
+      if (!isEnded) variables[`h${p}`] = head
+      const list = isEnded
+        ? `headRefOid commits(first: ${MOST_COMMITS}) { totalCount nodes { commit { oid } } }`
+        : `baseRef { compare(headRef: $h${p}) { baseTarget { oid } headTarget { oid } commits(first: ${MOST_COMMITS}) { totalCount nodes { oid } } } }`
+      return `a${p}: repository(owner: $o${p}, name: $n${p}) { pullRequest(number: $p${p}) { ${list} } }`
+    })
+    const { data } = await ask(write(parts, variables))
+    return group.map((pull, p) => readCommits(data?.[`a${p}`]?.pullRequest, pull))
+  }))).flat()
+}
+
+function readCommits(answer, { head, baseHead }) {
+  const { baseTarget, headTarget, commits } = answer?.baseRef?.compare ?? { headTarget: { oid: answer?.headRefOid }, commits: answer?.commits }
+  if (!commits || headTarget?.oid !== head || (baseTarget && baseTarget.oid !== baseHead)) return null
+  const ids = nodesOf(commits).map((node) => node.oid ?? node.commit?.oid).filter(Boolean)
+  return ids.length === commits.totalCount ? ids : null
 }
 
 const NOT_SIGNED_IN = /gh auth login|authentication|HTTP 401|Bad credentials/i
@@ -193,11 +233,13 @@ function readPull(pull, problem) {
     head: pull.headRefOid,
     from: pull.headRepository?.nameWithOwner ?? null,
     isOwn: pull.viewerDidAuthor,
-    commits: pull.commits.totalCount,
     added: pull.additions,
     removed: pull.deletions,
     files: pull.changedFiles,
+    createdAt: Date.parse(pull.createdAt),
     endedAt: Date.parse(pull.mergedAt ?? pull.closedAt ?? '') || null,
+    /** The newest commit that the merge made in the other branch. */
+    mergedAs: pull.mergeCommit?.oid ?? null,
     updatedAt: Date.parse(pull.updatedAt)
   }
 }

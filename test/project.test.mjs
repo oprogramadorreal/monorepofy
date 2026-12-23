@@ -79,6 +79,18 @@ test('a repository that is opened on its own belongs to the project that has it'
   assert.deepEqual((await projectAt(join(folder, 'api'))).repos, [])
 })
 
+test('a repository that several projects have belongs to the one that it is in the folder of', async () => {
+  const folder = manyRepos('api', 'web')
+  const other = orcaProject(manyRepos('docs'))
+  const known = [{ ...other, members: [...other.members, { name: 'api', folder: join(folder, 'api') }] }, orcaProject(folder)]
+  assert.equal((await projectAt(join(folder, 'api'), known)).name, known[1].name)
+  assert.equal((await projectAt(join(folder, 'api'), known.toReversed())).id, known[1].id)
+  // Somebody made this one by hand in a task folder.
+  const task = newTask(folder, 'fix-login', ['web'], { project: other.id })
+  git(join(folder, 'api'), 'worktree', 'add', '-qb', 'other', join(task, 'api'))
+  for (const all of [known, known.toReversed()]) assert.equal((await projectAt(join(task, 'api'), all)).id, other.id)
+})
+
 test('a folder that is a repository can hold others', async () => {
   const folder = newRepo(join(newFolder(), 'shop'))
   newRepo(join(folder, 'client/web'))
@@ -92,7 +104,7 @@ test('knows which task a worktree belongs to', async () => {
   // Somebody put this one there. Orca knows nothing about it.
   const stranger = join(task, 'stranger')
   git(join(folder, 'api'), 'worktree', 'add', '-qb', 'other', stranger)
-  assert.equal((await placeOf(stranger)).kind, 'worktree')
+  assert.deepEqual(await placeOf(stranger), { kind: 'worktree', id: `worktree:${stranger}`, root: stranger, name: 'stranger', project: orcaProject(folder).id })
 })
 
 test('a broken task file is as good as none', async () => {

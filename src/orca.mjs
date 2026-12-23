@@ -1,7 +1,7 @@
 // Every call to Orca's command line goes through this file, so an Orca update has one place to break.
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { run } from './run.mjs'
 
 /** As Orca names it: the owner of the repository it was installed from, or `local` for a folder. */
@@ -50,12 +50,13 @@ export async function projectsInOrca() {
   const [projects, repos] = await Promise.all([ask(['project', 'list']), ask(['repo', 'list'])])
   if (!projects || !repos) return null
   const here = (repos.repos ?? []).filter(({ connectionId, executionHostId }) => !connectionId && isLocal(executionHostId))
-  const folderOf = new Map(here.map(({ id, path }) => [id, path]))
+  // Git and Windows don't use the same slashes, and this compares many paths as text later.
+  const folderOf = new Map(here.map(({ id, path }) => [id, resolve(path)]))
   return (projects.projects ?? []).flatMap(({ id, displayName, kind, sourceRepoIds = [], members = [] }) => {
     const folder = sourceRepoIds.map((source) => folderOf.get(source)).find(Boolean)
     const git = members
       .filter((member) => member.kind === 'git' && isLocal(member.sourceHostId))
-      .map((member) => ({ name: member.displayName, folder: member.sourcePath ?? folderOf.get(member.repoId), remote: member.defaultRemote ?? null, base: member.defaultBaseBranch ?? null, about: member.description ?? null }))
+      .map((member) => ({ name: member.displayName, folder: member.sourcePath ? resolve(member.sourcePath) : folderOf.get(member.repoId), remote: member.defaultRemote ?? null, base: member.defaultBaseBranch ?? null, about: member.description ?? null }))
       .filter((member) => member.folder)
     return folder && (git.length || kind === 'folder') ? [{ id, name: displayName, folder, members: git.length ? git : null }] : []
   })

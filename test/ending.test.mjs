@@ -10,17 +10,17 @@ import { commit, git, manyRepos, newFolder, newRepo, newTask, openSession, pull,
 const NAMES = ['api', 'web']
 
 /** A task in all of these, which an agent has just described. */
-async function newLogin(folder) {
-  const task = newTask(folder, 'login', NAMES, { id: 'abc' })
-  const checkouts = new Map(NAMES.map((name) => [name, { branch: 'login', isLoose: false }]))
+async function newLogin(folder, branch = 'login') {
+  const task = newTask(folder, branch, NAMES, { id: 'abc' })
+  const checkouts = new Map(NAMES.map((name) => [name, { branch, isLoose: false }]))
   await describe({ title: 'Add a login', repositories: [{ name: 'api' }, { name: 'web', after: ['api'] }] }, { folder, task: 'task:abc', by: 'Claude', checkouts })
   return {
     at: (name) => join(task, name),
     /** As Orca does when somebody deletes the workspace. */
-    remove() {
+    remove({ withBranches = true } = {}) {
       for (const name of NAMES) {
         git(join(folder, name), 'worktree', 'remove', '--force', join(task, name))
-        git(join(folder, name), 'branch', '-qD', 'login')
+        if (withBranches) git(join(folder, name), 'branch', '-qD', branch)
       }
       rmSync(task, { recursive: true })
     }
@@ -84,6 +84,27 @@ async function newPay() {
     }
   }
 }
+
+for (const branch of ['login', 'release']) test(`the pull requests of a task on ${branch} stay one change when its folder is gone`, async () => {
+  const folder = manyRepos(...NAMES)
+  const { at, remove } = await newLogin(folder, branch)
+  const pullOf = (name, number) => pull({ number, branch, head: commit(at(name), { 'login.js': 'x\n' }), baseHead: git(join(folder, name), 'rev-parse', 'main'), from: `example/${name}` })
+  const pulls = { 'example/api': [pullOf('api', 1)], 'example/web': [pullOf('web', 2)] }
+  const session = openSession(folder, pulls)
+  const look = async () => {
+    await session.look()
+    await session.askGitHub({ isUrgent: true })
+    return [session.found.changes.map(({ title, isFinished }) => [title, isFinished]), nextIn(session.found)]
+  }
+  const first = [[['Add a login', false]], ['Merge api #1 first', 'web waits for it.']]
+  assert.deepEqual(await look(), first)
+  remove({ withBranches: false })
+  assert.deepEqual(await look(), first)
+  for (const name of NAMES) git(join(folder, name), 'branch', '-qD', branch)
+  assert.deepEqual(await look(), first)
+  for (const [one] of Object.values(pulls)) Object.assign(one, { state: 'merged', endedAt: Date.now() + 1000 })
+  assert.deepEqual(await look(), [[['Add a login', true]], ['Merged', 'In every repository.']])
+})
 
 test("what others need isn't forgotten when its branch is gone", async () => {
   const { at, say, names, session, next } = await newPay()

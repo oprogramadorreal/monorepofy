@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { approvalOf, nextOf } from '../src/view.mjs'
+import { approvalOf, nextOf, notesOf } from '../src/view.mjs'
 import { commit, git, linesOf, manyRepos, markOf, newFolder, newRepo, openSession, push, saveRun, write } from './helpers.mjs'
 
 const headOf = (repo) => git(repo, 'rev-parse', 'HEAD')
@@ -124,6 +124,31 @@ test("approved work that's gone keeps the change from looking approved or done",
   git(web, 'branch', 'form', approved)
   assert.deepEqual(await now(), ['Exactly as it is now.', 'Open a pull request for web', false])
   assert.deepEqual(linesOf(session.found), [['api main run login.js in original', 'web form run form.js']])
+})
+
+test("says where it went when that isn't the usual place", async () => {
+  const folder = manyRepos('api')
+  const api = join(folder, 'api')
+  git(api, 'remote', 'add', 'me', 'https://github.com/me/api.git')
+  git(api, 'switch', '-qc', 'develop')
+  push(api, 'develop')
+  const base = headOf(api)
+  const id = commit(api, { 'login.js': 'x\n' })
+  saveRun({ workspace: folder, goal: 'current-branch', status: 'approved', start: { repos: { api: { head: base, branch: 'develop', changes: {} } } }, rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id, branch: 'develop', base }] }] })
+  const session = openSession(folder, { 'example/api': [], 'me/api': [] })
+  await session.look()
+  await session.askGitHub()
+  const now = async () => {
+    const { changes: [{ parts: [part] }] } = await session.look()
+    return [part.into, part.isMerged, notesOf(part, [part])[0].text, nextIn(session.found)[0]]
+  }
+  assert.deepEqual(await now(), ['develop', false, '1 commit not pushed', 'Push api'])
+  git(api, 'update-ref', 'refs/remotes/me/develop', id)
+  git(api, 'branch', '-q', '--set-upstream-to=me/develop')
+  assert.deepEqual(await now(), ['me/develop', true, 'Pushed to me/develop', 'On me/develop'])
+  git(api, 'branch', '-q', '--unset-upstream')
+  push(api, 'develop')
+  assert.deepEqual(await now(), ['develop', true, 'Pushed to develop', 'On develop'])
 })
 
 test('a task ends where the next one starts in the same place', async () => {

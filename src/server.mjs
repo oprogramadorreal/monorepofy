@@ -29,6 +29,8 @@ export function serve({ input, output, folder, others }) {
   const place = placeAt(folder)
   /** The agent on the other side, when it said its name at the start. */
   let agent = null
+  /** The change that it described last. */
+  let last = null
   let session
 
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
@@ -48,7 +50,9 @@ export function serve({ input, output, folder, others }) {
       if (!tool) throw Object.assign(new Error(`There's no tool called ${name}.`), { code: -32602 })
       session ??= new Session(folder, others)
       try {
-        return { content: [{ type: 'text', text: await tool.run(said ?? {}, { session, by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent) }) }] }
+        // Orca says which chat this server is for, but not to every agent.
+        const me = { by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent), chat: process.env.ORCA_AGENT_SESSION_ID ?? null, last, remember: (id) => (last = id) }
+        return { content: [{ type: 'text', text: await tool.run(said ?? {}, session, me) }] }
       } catch (error) {
         if (!(error instanceof Problem)) process.stderr.write(`${error.stack}\n`)
         return { content: [{ type: 'text', text: error.message }], isError: true }
@@ -127,14 +131,14 @@ const TOOLS = [
     description: "Shows the changes that are going on in this project: what each repository adds, its branch, commits, files that aren't committed, pull request, checks and approvals, in the order they have to be merged, and what comes next. Look here before you start, so that you don't get in the way of other work, and before you say that you're done. It only reads.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
-    async run(_, { session }) {
+    async run(_, session) {
       return report(await lookAgain(session))
     }
   },
   {
     name: 'describe_change',
     title: 'Say what a change is about',
-    description: "Tells the person what your change across repositories is for and how its parts fit together. It uses the branch that each repository is on now, so create the branches first. Call it once you know which repositories the change takes, and again when something is different: what you leave out stays as it was. It doesn't change any repository.",
+    description: "Tells the person what your change across repositories is for and how its parts fit together. It uses the branch that each repository is on now, so create the branches first. Call it once you know which repositories the change takes, and again when something is different: what you leave out stays as it was. Something else gets other branches and another title, and the change from before stays too. It doesn't change any repository.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,21 +162,27 @@ const TOOLS = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async run(said, { session, by }) {
+    async run(said, session, { by, chat, remember }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, projectId: project.id, task: task && `task:${task.id}`, by, chat: process.env.ORCA_AGENT_SESSION_ID, checkouts: checkoutsIn(session, project.here) })
+      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), task: task && `task:${task.id}`, by, chat, checkouts: checkoutsIn(session, project.here) })
+      remember(id)
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
   },
   {
     name: 'related_pull_requests',
     title: 'Link the pull requests of a change',
-    description: "Writes a short text for each pull request of the change that you described, which tells its readers about the others and the order to merge them in. Add each text to the description of its pull request with your own tools. This doesn't write anything to GitHub.",
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: "Writes a short text for each pull request of the change that you described last, which tells its readers about the others and the order to merge them in. Add each text to the description of its pull request with your own tools. This doesn't write anything to GitHub.",
+    inputSchema: {
+      type: 'object',
+      properties: { change: text('The title of the change. Leave it out for the one that you described last.') },
+      additionalProperties: false
+    },
     annotations: { readOnlyHint: true, openWorldHint: true },
-    async run(_, { session }) {
-      return relatedTexts(await lookAgain(session))
+    async run({ change }, session, { chat, last }) {
+      const found = await lookAgain(session)
+      return relatedTexts(found, { change, chat, last, descriptions: session.descriptions })
     }
   }
 ]

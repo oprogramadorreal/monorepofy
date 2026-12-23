@@ -26,6 +26,8 @@ export type Card = {
   next: Next
   approval: Line | null
   place: { root: string; name: string } | null
+  /** The words for a place that this project has nothing to do with. */
+  elsewhere: string | null
   isHere: boolean
   isFinished: boolean
   changedAt: number | null

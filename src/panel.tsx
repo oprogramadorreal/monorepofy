@@ -168,7 +168,7 @@ function readingOf({ files, viewed, changedAgain }: Size) {
 }
 
 function ChangeItem({ card }: { card: Card }) {
-  const { title, way, next, size, approval, place, changedAt } = card
+  const { title, way, next, size, approval, place, elsewhere, changedAt } = card
   const reading = readingOf(size)
   return (
     <ListItem onPress={() => show(card)}>
@@ -182,6 +182,7 @@ function ChangeItem({ card }: { card: Card }) {
           {size.files > 0 && <Changed size={size} />}
           {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}
           {place && place.name !== title && !card.isHere && <Text size="xs" muted>in {place.name}</Text>}
+          {elsewhere && <Text size="xs" muted>in {elsewhere}</Text>}
           {changedAt && <Ago at={changedAt} />}
         </Row>
       </Stack>
@@ -374,7 +375,7 @@ function Repository({ part, change }: { part: Part; change: Detail }) {
 }
 
 function OneChange({ found, change }: { found: View; change: Detail }) {
-  const { title, why, authors, branch, next, approval, reason, parts, place, isHere, untouched, size } = change
+  const { title, why, authors, branch, next, approval, reason, parts, place, elsewhere, isHere, untouched, size } = change
   const reading = readingOf(size)
   return (
     <Stack gap="md">
@@ -386,7 +387,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
       <Stack gap="xs">
         <Heading level={2}>{title}</Heading>
         {why && <Text size="sm">{why}</Text>}
-        <Text size="xs" muted>{[authors.length > 0 && `By ${authors.join(' and ')}`, branch && branch !== title && `on ${branch}`, place && !isHere && `in ${place.name}`].filter(Boolean).join(' · ')}</Text>
+        <Text size="xs" muted>{[authors.length > 0 && `By ${authors.join(' and ')}`, branch && branch !== title && `on ${branch}`, place && !isHere && `in ${place.name}`, elsewhere && `in ${elsewhere}`].filter(Boolean).join(' · ')}</Text>
       </Stack>
       <Callout tone={next.tone} title={next.title}>
         <Stack gap="sm">

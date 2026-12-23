@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, gitHub, home, isThere, manyRepos, newFolder, newTask, orcaProjects, pull, read, write } from './helpers.mjs'
+import { commit, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRepo, newTask, orcaProject, orcaProjects, pull, read, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -65,6 +65,20 @@ test('opens a review of a change, and shows, marks and opens its files', async (
   assert.deepEqual(worker.refusals, [])
 })
 
+test('writes nothing when the workspace leads somewhere else than when somebody saw it', async () => {
+  const [folder, theirs] = [manyRepos('api', 'web'), newRepo(`${newFolder()}/api`)]
+  const api = orcaProject(folder).members[0].folder
+  write(api, 'login.js', 'x\n')
+  // Windows never moves a folder that the worker watches, but a link to it can change.
+  const opened = newFolder()
+  leadElsewhere(opened, api)
+  await open([opened])
+  const { view } = await worker.request('look', {})
+  leadElsewhere(opened, theirs)
+  await assert.rejects(worker.request('openReview', { id: view!.loose[0].id, parts: [] }), /isn't where it was/)
+  assert.equal(isThere(`${theirs}/.orca`), false)
+})
+
 test("a review file from somebody else can't show a folder that isn't a workspace", async () => {
   const { root } = newWork()
   const secret = newWork()
@@ -96,6 +110,19 @@ test('says when an agent changed something, and when GitHub answered', async () 
   write(`${root}/api`, 'more.js', 'x\n')
   await until(() => worker.posts.filter(isChanged).length > before)
   assert.equal((await worker.request('look', {})).view?.changes[0].size.files, 3)
+})
+
+test('notices what happens in a repository that is outside of the folder', async () => {
+  if (!canWatch) return
+  const [folder, elsewhere] = [manyRepos('api'), newRepo(newFolder('lib'))]
+  orcaProject(folder, { members: [elsewhere] })
+  await open([folder])
+  await worker.request('look', {})
+  await sleep(1500)
+  const before = worker.posts.filter(isChanged).length
+  write(elsewhere, 'more.js', 'x\n')
+  await until(() => worker.posts.filter(isChanged).length > before)
+  assert.deepEqual((await worker.request('look', {})).view?.loose.map(({ repo }) => repo), ['lib'])
 })
 
 test('the page hears about what the panel found first', async () => {

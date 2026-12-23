@@ -48,9 +48,13 @@ test('never calls something ready when nobody knows', () => {
   assert.equal(next(justPushed)[1], 'GitHub is still looking at api #1')
   assert.deepEqual(notesOf(changeOf(justPushed).parts[0], []).map(({ text }) => text), ['No checks yet'])
   assert.equal(next({ api: { ...open(1), notInPull: null, onlyInPull: null } })[1], 'Fetch api')
+  // Once its commits are on this computer, that's not enough anymore.
+  assert.equal(next({ api: { ...open(1), onlyInPull: 2 } })[1], 'Pull api')
   const elsewhere = { ...open(1), into: 'release', isIntoHere: false }
   assert.deepEqual(next({ api: elsewhere }), ['neutral', 'Fetch api', "Its pull request goes into release. The newest commits there aren't on this computer yet."])
   assert.deepEqual(next({ api: elsewhere, web: elsewhere }), ['neutral', 'Fetch api and web', "Their pull requests go into release. The newest commits there aren't on this computer yet."])
+  const mixed = { ...open(1), isIntoHere: false, isMixed: true }
+  assert.deepEqual(next({ api: mixed }), ['neutral', 'Look at api #1 on GitHub', "It and main have parts of each other, so what's new can look different there. Merging the newest main into it makes that clear."])
 })
 
 test('warns when something was merged before what it needs', () => {
@@ -133,8 +137,8 @@ test('a disagreement comes first, until somebody decided', () => {
 })
 
 test('an approval says what it is still worth', () => {
-  const approval = (parts) => {
-    const { tone, title, text } = approvalOf(changeOf(parts, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }] })] }))
+  const approval = (parts, base = 'b') => {
+    const { tone, title, text } = approvalOf(changeOf(parts, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename', base }] }] })] }))
     return [tone, title, text]
   }
   assert.deepEqual(approval({ api: {} }), ['success', 'Approved by Codex', 'Exactly as it is now.'])
@@ -143,11 +147,13 @@ test('an approval says what it is still worth', () => {
   // It's about the newest commit, and that one still has to get there.
   assert.deepEqual(approval({ api: { ...open(1, { head: 'older' }), notInPull: 1 } }), ['neutral', 'Approved by Codex', "The pull request of api doesn't have all of it yet."])
   assert.deepEqual(approval({ api: open(1, { head: 'h', isOld: true }) }), ['neutral', 'Approved by Codex', 'api can have more than that.'])
+  // Nobody wrote down what they compared it with.
+  assert.deepEqual(approval({ api: {} }, null), ['neutral', 'Approved by Codex', 'api can have more than that.'])
   assert.equal(approvalOf(changeOf({ api: {} })), null)
 })
 
 test('a green light is only for what the reviewers saw, when there were any', () => {
-  const reviewed = (more) => ({ runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }], ...more })] })
+  const reviewed = (more) => ({ runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename', base: 'b' }] }], ...more })] })
   const next = (parts, more) => {
     const { tone, title } = nextOf(changeOf(parts, more))
     return [tone, title]
@@ -160,7 +166,7 @@ test('a green light is only for what the reviewers saw, when there were any', ()
 })
 
 test("approved work that's gone never looks approved", () => {
-  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename' }))
+  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename', base: 'b' }))
   const change = (parts) => changeOf(parts, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
   const gone = change({ api: open(1, { head: 'h' }), web: null })
   assert.equal(approvalOf(gone).text, "What Codex approved in web isn't here anymore.")
