@@ -309,6 +309,32 @@ test("what's left here of a branch after the merge is only new work when its pul
   assert.deepEqual(await approved(null), ['Merged', 'Changed after the approval', "The version of web that Codex approved is here, and not what's in the pull request."])
 })
 
+test("what somebody added to a pull request on GitHub before the merge makes nothing new out of what's here", async () => {
+  const folder = manyRepos('web')
+  const web = join(folder, 'web')
+  const start = git(web, 'rev-parse', 'main')
+  git(web, 'switch', '-q', '--detach', 'main')
+  const newer = commit(web, { 'other.js': 'x\n' })
+  git(web, 'switch', '-qc', 'login', start)
+  const here = commit(web, { 'login.js': 'x\n' })
+  // There's a button on GitHub that gets what's new on main into a branch. Somebody fetched after that.
+  git(web, 'switch', '-q', '--detach', here)
+  git(web, 'merge', '-q', '--no-edit', newer)
+  const head = git(web, 'rev-parse', 'HEAD')
+  for (const [name, id] of [['main', newer], ['login', head]]) git(web, 'update-ref', `refs/remotes/origin/${name}`, id)
+  git(web, 'switch', '-q', 'login')
+  const look = async () => {
+    const session = openSession(folder, { 'example/web': [pull({ number: 7, repo: 'example/web', from: 'example/web', branch: 'login', head, baseHead: newer, state: 'merged', endedAt: Date.now(), isOwn: false })] })
+    await session.look()
+    await session.askGitHub()
+    return session.found.changes.map((change) => nextOf(change).title)
+  }
+  assert.deepEqual(await look(), ['Merged'])
+  // A new branch with that name has nothing to do with it, as long as nobody did anything on it.
+  git(web, 'reset', '-q', '--hard', start)
+  assert.deepEqual(await look(), [])
+})
+
 test("a branch is something else than its pull request once somebody takes out what corrected it", async () => {
   const folder = manyRepos('api')
   const api = join(folder, 'api')

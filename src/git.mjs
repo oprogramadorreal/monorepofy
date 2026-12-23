@@ -287,10 +287,11 @@ export const sharedTips = (look, except = null) => tipsOf(look, [look.mainBranch
  * go on with a pull request.
  * @param {boolean} [isLoose] Work goes from many branches into this one. In a task folder it can also be the task's own
  *   that's only called like that.
- * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string } }>}
+ * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string }, gone?: { remote: string, name: string } | null }>}
  *   `head` is null as long as it isn't there, as far as this computer knows. Without a setting, it's the `usual`
  *   place. With `seen`, all that anybody knows is that the same commits are there, and `isWhole` says whether that's
- *   all of them. Then `goal` is where it goes.
+ *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, that's `gone`:
+ *   it can have gone there before.
  */
 export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name)) {
   const isNamesake = upstream?.name === name
@@ -316,8 +317,9 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
   const remotes = [...new Set([goal.remote, ...look.remotes.map((remote) => remote.name)])].filter(Boolean)
   const places = [...remotes.map((remote) => ({ remote, name })), ...(other ? [{ remote: other.remote, name: other.name }] : [])]
   const there = (await Promise.all(places.map(async (place) => ({ ...place, head: await tipAt(place) })))).filter((place) => place.head)
+  const gone = other && !isGoal(other) && !there.some((place) => place.remote === other.remote && place.name === other.name) ? other : null
   // Nearly always, that's all there is, and then there's nothing to ask Git. And nobody here knows what's at an address.
-  if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null }
+  if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null, gone }
 
   const known = await Promise.all(there.map(async (place) => ({ ...place, ...(await inCommon(look, { name, head }, place.head)) })))
   const atGoal = known.find(isGoal)
@@ -336,7 +338,7 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
     if (isGoal(place)) return { ...goal, head: tip, isWhole }
     return { remote, name: called, head: tip, isWhole, trust: called !== name && isFromHere ? 'set' : 'seen', goal }
   }
-  return { ...goal, head: null }
+  return { ...goal, head: null, gone }
 }
 
 /** Whether what Orca wrote down as the start of a branch is this one. */
@@ -356,7 +358,8 @@ export async function inCommon(look, { name, head }, tip) {
   const [own, there] = await Promise.all([head, tip].map((id) => historyOf(look.folder, shared, id)))
   const [ids, marks] = [new Set(there.map(({ id }) => id)), new Set(there.map(({ mark }) => mark))]
   const missing = tip === head ? 0 : own.filter(({ mark }) => !marks.has(mark)).length
-  const isFromHere = made.some(({ id, isNew }) => isNew && ids.has(id))
+  // After a merge, everybody has its commits. But it's still the one that somebody made here when it ends in one of them.
+  const isFromHere = made.some(({ id, isNew }) => isNew && (id === tip || ids.has(id)))
   const isSame = tip === head || (!own.length && isFromHere)
   return {
     missing,

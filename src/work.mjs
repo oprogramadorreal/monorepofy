@@ -65,9 +65,9 @@ export async function branchesToAsk({ looks }, wanted, now = Date.now()) {
   // After a fetch, GitHub has something new to say about everything that goes into this one.
   if (mainBranch) found.set(mainBranch, (await tipsOf(first, [mainBranch])).join(' '))
   for (const { look, branch, place } of fresh.slice(0, MOST_BRANCHES)) {
-    const { name, head, goal } = await sourceOf(look, branch, isLooseOn(look, branch.name, place, wanted.get(branch.name)))
-    // It can have had a pull request under its own name before, or from where it goes.
-    for (const other of [branch.name, goal?.name]) if (other && !found.has(other)) found.set(other, null)
+    const { name, head, goal, gone } = await sourceOf(look, branch, isLooseOn(look, branch.name, place, wanted.get(branch.name)))
+    // It can have had a pull request under its own name before, or from where it goes, or went.
+    for (const other of [branch.name, goal?.name, gone?.name]) if (other && !found.has(other)) found.set(other, null)
     found.set(name, [found.get(name), head].filter(Boolean).join(' '))
   }
   return [...found].map(([name, head]) => ({ name, head })).sort((a, b) => (a.name < b.name ? -1 : 1))
@@ -415,6 +415,10 @@ async function pullOf(look, { name, head }, source, pulls) {
   ].sort((a, b) => Number(isOpen(b.pull)) - Number(isOpen(a.pull)))
   const then = goal === source ? [] : from(source.name, true).map((pull) => ({ pull, isRight: isFromThere }))
   for (const { pull, isRight } of [...first, ...then]) if (await isRight(pull)) return pull
+  // The branch that it followed can be gone since the merge. Then its pull request can still say that it went there.
+  for (const pull of source.gone ? from(source.gone.name, true, source.gone.remote) : []) {
+    if (pull.newestHere && (await inCommon(look, { name, head }, pull.newestHere)).isFromHere && (await isIts(pull))) return pull
+  }
   const others = from(name, false)
   // Somebody can push it to another place by now, and that doesn't change where their pull request comes from.
   for (const pull of others) if (isOpen(pull) && pull.isOwn && (await isIts(pull))) return pull
@@ -433,9 +437,10 @@ async function isSameWork(look, pull, { name, head }) {
   const way = await apart(folder, pull.head, head)
   if (!way) return false
   if (!way.onlyB) {
-    // Somebody pushed more from another computer. Or it's a new branch where nobody did anything yet.
+    // Somebody added more, from another computer or on GitHub, where that can also be what's new on main. Or it's a new
+    // branch where nobody did anything yet.
     const start = (await startOfPull(look, pull.head, pull))?.base
-    return Boolean(start) && head !== start && isBefore(folder, start, head)
+    return Boolean(start) && !(await isBefore(folder, head, start))
   }
   // Somebody went on, or wrote its commits again. After the end of a pull request, that's something new when there's more
   // in it than before.

@@ -242,6 +242,34 @@ test('a branch can have another name on the remote', async () => {
   assert.deepEqual(await see(folder, [{ ...number13, head }]), ['renamed: #13, on origin/topic, Push api'])
 })
 
+test('a branch with another name on the remote stays with its pull request after the merge', async () => {
+  const { folder, api } = oneForAll()
+  const start = idOf(api, 'main')
+  git(api, 'switch', '-qc', 'mine')
+  const head = commit(api, { 'mine.js': 'x\n' })
+  follow(api, 'mine', 'origin', 'topic')
+  setRemote(api, 'origin', 'topic', head)
+  // It's in develop by now, so everybody has its commits. Next, it goes into main.
+  git(api, 'switch', '-q', '--detach', start)
+  git(api, 'merge', '-q', '--no-ff', '--no-edit', head)
+  setRemote(api, 'origin', 'develop', 'HEAD')
+  git(api, 'switch', '-q', 'mine')
+  const merged = pull({ number: 13, branch: 'topic', head, baseHead: start, into: 'develop', state: 'merged', endedAt: Date.now(), mergedAs: idOf(api, 'origin/develop') })
+  const open = pull({ number: 14, branch: 'topic', head, baseHead: start, updatedAt: 2000 })
+  assert.deepEqual(await see(folder, [merged, open]), ['mine: #14, on origin/topic, api #14 is ready to merge'])
+  const more = commit(api, { 'more.js': 'x\n' })
+  assert.deepEqual(await see(folder, [merged, open]), ['mine: #14, on origin/topic, Push api'])
+  // Its branch is gone from the remote after the merge into main, and that was with one new commit for all of it.
+  git(api, 'update-ref', '-d', 'refs/remotes/origin/topic')
+  const all = { ...open, head: more, state: 'merged', endedAt: Date.now(), isOwn: false }
+  assert.deepEqual(await see(folder, [merged, all]), ['mine: #14, not pushed, Merged'])
+  // Somebody else made another branch from it, which follows the same one.
+  git(api, 'switch', '-qc', 'next', more)
+  follow(api, 'next', 'origin', 'topic')
+  commit(api, { 'next.js': 'x\n' })
+  assert.deepEqual(await see(folder, [merged, all]), ['mine: #14, not pushed, Merged', 'next: none, not pushed, Open a pull request for api'])
+})
+
 test('Orca makes a branch with another name to go on with a pull request', async () => {
   const { folder, api, theirs, number13 } = oneForAll()
   git(api, 'branch', '-q', 'topic', theirs)
