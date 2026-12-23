@@ -77,6 +77,30 @@ test('in a folder that Orca knows nothing about, the same branch name holds a ch
   assert.equal(found.changes[0].isGuess, true)
 })
 
+test("where nobody did anything yet, there's nothing to show, except the workspace that's open", async () => {
+  const folder = manyRepos('api', 'web')
+  const task = newTask(folder, 'search', ['api', 'web'])
+  const byHand = join(folder, 'api-export')
+  git(join(folder, 'api'), 'worktree', 'add', '-qb', 'export', byHand)
+  git(join(folder, 'web'), 'switch', '-qc', 'login')
+  const cardsIn = async (opened) => viewOf(await openSession(opened).look()).changes.map(({ title, next }) => `${title}: ${next.title}`)
+  assert.deepEqual([await cardsIn(folder), await cardsIn(task), await cardsIn(byHand)], [[], ['search: Nothing changed yet'], ['api-export: Nothing changed yet']])
+})
+
+test("a task of Adversarial Collab that just started is in sight before it changes anything, wherever it works", async () => {
+  const folder = manyRepos('api', 'web')
+  const task = newTask(folder, 'search', ['api', 'web'])
+  const over = newTask(folder, 'footer', ['web'])
+  saveRun({ workspace: folder, title: 'Cancel an order', createdAt: Date.now() - 1000 })
+  saveRun({ workspace: task, title: 'Find orders faster' })
+  saveRun({ workspace: over, title: 'A new footer', status: 'stopped' })
+  const shownIn = async (opened) => {
+    const { changes, waiting } = viewOf(await openSession(opened).look())
+    return [changes, waiting].map((all) => all.map(({ title }) => title).sort())
+  }
+  assert.deepEqual([await shownIn(folder), await shownIn(task)], [[[], ['Cancel an order', 'Find orders faster']], [['Find orders faster'], ['Cancel an order']]])
+})
+
 test('commits that are only here stay in sight, whatever is checked out', async () => {
   const folder = manyRepos('api', 'web')
   const api = join(folder, 'api')

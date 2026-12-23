@@ -131,7 +131,14 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
   const earlier = groups.flatMap(({ parts }) => parts).filter(({ fromBefore }) => fromBefore.length).map(earlierWork)
   /** The commit of a round that a part stands for. When that's nowhere, it's still about the same repository. */
   const commitOf = (part, { commits }, run) => commits.find((commit) => pieceOf(run, commit)?.id === part.id) ?? commits.find((commit) => !pieceOf(run, commit) && nameOf(run, commit) === part.repo)
-  return { changes: groups.map((group) => finish(group, project, commitOf)).filter(Boolean), notOnABranch: [...rest, ...earlier].sort(byRepo), looseRuns: loose }
+  const changes = []
+  for (const group of groups) {
+    const change = finish(group, project, commitOf)
+    if (change) changes.push(change)
+    // There's nothing to see of it yet, but somebody is on it.
+    else if (group.run && isRunning(group.run, now)) loose.push(group.run)
+  }
+  return { changes, notOnABranch: [...rest, ...earlier].sort(byRepo), looseRuns: loose.sort((a, b) => b.createdAt - a.createdAt) }
 }
 
 /**
@@ -229,8 +236,9 @@ function finish(group, project, commitOf) {
   // A repository from somewhere else belongs to the original folder too, although it isn't in it.
   const isOriginal = !project.isTask && isSame(project.here, project.folder)
   const isHere = group.parts.some(({ folder, place }) => place && (isInside(folder, project.here) || (isOriginal && place.kind === 'original')))
-  // A task that nobody has worked on yet. Orca shows its workspace already.
-  if (!parts.length && !isHere) return null
+  const place = placeOf(group.parts)
+  // Where nobody did anything yet, there's nothing to show. But Orca shows the workspace that's open already.
+  if (!parts.length && !(place?.root && isSame(place.root, project.here))) return null
   const hasOrder = parts.some(({ after }) => after.length)
   // Without an order, any of the others can need it.
   const isNeeded = ({ repo }) => parts.some(isOpen) && (!hasOrder || parts.some(({ after }) => after.includes(repo)))
@@ -254,7 +262,7 @@ function finish(group, project, commitOf) {
     isUndecided: run?.status === 'needs-human' && !parts.some((part) => part.isMerged || part.pull?.state === 'open' || (last && standingOf(part, commitOf(part, last, run)).state === 'changed')),
     isFinished: parts.length > 0 && !parts.some((part) => isOpen(part) || part.isMissed),
     isHere,
-    place: placeOf(group.parts),
+    place,
     changedAt: Math.max(0, ...parts.map(({ changedAt, pull }) => Math.max(changedAt ?? 0, pull?.endedAt ?? 0))) || null
   }
 }
