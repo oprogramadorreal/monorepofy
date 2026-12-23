@@ -143,6 +143,14 @@ test('reads the same, whatever somebody likes to see in their terminal', async (
   assert.deepEqual([work.commits.map((item) => [item.id, item.title]), Object.keys(files)], [[[id, 'Título']], ['new.js']])
 })
 
+test('a program never hears about settings that would change its answers', async () => {
+  const names = ['GIT_DIR', 'GIT_ICASE_PATHSPECS', 'CLICOLOR_FORCE', 'GH_FORCE_TTY']
+  for (const name of names) process.env[name] = '1'
+  const { stdout } = await run(process.execPath, ['-p', 'Object.keys(process.env).join()'], { cwd: newFolder() })
+  for (const name of names) delete process.env[name]
+  assert.deepEqual(names.filter((name) => stdout.trim().split(',').includes(name)), [])
+})
+
 test("doesn't run a program that somebody put in the repository", async () => {
   const folder = newFolder('api')
   write(folder, process.platform === 'win32' ? 'git.exe' : 'git', 'not a program')

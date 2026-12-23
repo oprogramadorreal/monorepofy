@@ -36,11 +36,14 @@ export function write(folder, file, text) {
 export const read = (folder, file) => readFileSync(join(folder, file), 'utf8')
 export const home = process.env.HOME
 
+/** Nobody makes two commits in the same second, but a fast computer does. */
+let madeAt = Math.floor(Date.now() / 1000) - 1_000_000
+
 /** Commits everything that's there, and answers with the commit. */
 export function commit(folder, files = {}, message = 'Change something') {
   for (const [file, text] of Object.entries(files)) write(folder, file, text)
   git(folder, 'add', '-A')
-  git(folder, 'commit', '-qm', message)
+  git(folder, 'commit', '-qm', message, `--date=${++madeAt} +0000`)
   return git(folder, 'rev-parse', 'HEAD')
 }
 
@@ -162,7 +165,7 @@ export const isThere = existsSync
 
 /**
  * From now on, Node stands in for GitHub's command line, and always says this: an answer, or a text for
- * its error output. Gives a function that lists what it was asked.
+ * its error output. Gives a function that lists what it was asked, and with which options.
  */
 export async function fakeGitHub(says, { then = says, fails = false } = {}) {
   const folder = newFolder('gh')
@@ -170,7 +173,7 @@ export async function fakeGitHub(says, { then = says, fails = false } = {}) {
 const { appendFileSync, readFileSync, writeSync } = require('fs')
 if (argv.includes('graphql')) {
   const log = ${JSON.stringify(join(folder, 'asked'))}
-  appendFileSync(log, JSON.stringify(readFileSync(0, 'utf8')) + '\\n')
+  appendFileSync(log, JSON.stringify({ ...JSON.parse(readFileSync(0, 'utf8')), args: argv.slice(1) }) + '\\n')
   const isFirst = readFileSync(log, 'utf8').trim().split('\\n').length === 1
   const says = isFirst ? ${JSON.stringify(says)} : ${JSON.stringify(then)}
   if (typeof says === 'string') writeSync(2, says)
@@ -178,5 +181,5 @@ if (argv.includes('graphql')) {
   exit(${fails ? 1 : 0})
 }`)
   Object.assign(process.env, { GH_PATH: process.execPath, NODE_OPTIONS: `--require=${JSON.stringify(script.replaceAll('\\', '/'))}` })
-  return () => readFileSync(join(folder, 'asked'), 'utf8').trim().split('\n').map((line) => JSON.parse(JSON.parse(line)))
+  return () => readFileSync(join(folder, 'asked'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
 }

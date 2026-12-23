@@ -136,7 +136,8 @@ const NOT_SIGNED_IN = /gh auth login|authentication|HTTP 401|Bad credentials/i
 
 /** One question. GitHub can answer a part of it, and then gh says that it failed. */
 async function ask(question) {
-  const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', ['api', 'graphql', '--input', '-'], { cwd: tmpdir(), input: JSON.stringify(question), timeoutMs: 25_000 })
+  // Some companies have a GitHub of their own, and then gh can be set up to ask that one.
+  const { error, stdout, stderr } = await run(process.env.GH_PATH || 'gh', ['api', 'graphql', '--hostname', 'github.com', '--input', '-'], { cwd: tmpdir(), input: JSON.stringify(question), timeoutMs: 25_000 })
   const answer = parse(stdout)
   if (answer?.data) {
     const other = answer.errors?.find(({ type }) => type !== 'NOT_FOUND')

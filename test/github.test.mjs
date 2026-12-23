@@ -117,6 +117,13 @@ test("adds the person's other open pull requests, without a branch here", async 
   assert.equal(asked().length, 2)
 })
 
+test("always asks github.com, also when somebody's command line usually asks another server", async () => {
+  const asked = await fakeGitHub({ data: { viewer: viewer(), r0: repo([]) } })
+  await askPulls([{ slug: 'example/api', branches: ['feature'] }])
+  const [{ args }] = asked()
+  assert.equal(args[args.indexOf('--hostname') + 1], 'github.com')
+})
+
 test('says in plain words why there is no answer', async () => {
   const problem = async (says) => (await fakeGitHub(says, { fails: true }), (await askPulls([{ slug: 'example/api', branches: ['feature'] }])).problem)
   assert.match(await problem('To get started with GitHub CLI, please run:  gh auth login'), /isn't signed in/)
