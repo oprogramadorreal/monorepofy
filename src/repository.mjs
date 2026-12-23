@@ -80,7 +80,7 @@ export async function readRepository(folder, chosen = {}) {
   const rebased = busy === 'rebase' ? await rebasedBranch(own) : null
   const branch = target ?? rebased
   const head = target ? await tipOf(`refs/heads/${target}`) : headText.trim()
-  const { remotes, remote, isFollowed } = remotesIn(config, chosen)
+  const { remotes, remote, isFollowed, canHaveRule } = remotesIn(config, chosen)
   // Then there are no files in it, only in its worktrees.
   const hasNoFiles = config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
   const original = isMain && isLinked && !hasNoFiles ? await originalOf(folder) : null
@@ -96,7 +96,7 @@ export async function readRepository(folder, chosen = {}) {
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
     ...settingsOf(config, name, remotes)
   })))
-  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, ...state, branch, head, branches, worktrees, remotes, remote, isFollowed, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
+  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, ...state, branch, head, branches, worktrees, remotes, remote, isFollowed, canHaveRule, settings: configText, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isMain ? names : await branchNames(shared, packed))) }
 }
 
@@ -263,8 +263,14 @@ export function remotesIn(config, chosen) {
     .map(({ name, value }) => ({ name, url: value, pushUrl: valueOf(config, 'remote', name, 'pushurl') ?? value }))
     .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
   const remote = (remotes.find(({ name }) => name === chosen.remote) ?? remotes[0])?.name ?? null
-  // Without this setting, Git doesn't remember what's on the remote. A clone made with --bare doesn't have it.
-  return { remotes, remote, isFollowed: Boolean(valueOf(config, 'remote', remote, 'fetch')) }
+  return {
+    remotes,
+    remote,
+    // Without this setting, Git doesn't remember what's on the remote. A clone made with --bare doesn't have it.
+    isFollowed: Boolean(valueOf(config, 'remote', remote, 'fetch')),
+    // Somebody can say under which name Git pushes a branch, also in another file.
+    canHaveRule: config.some(({ section, key }) => (section === 'remote' && key === 'push') || section.startsWith('include'))
+  }
 }
 
 /**

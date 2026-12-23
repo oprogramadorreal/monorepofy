@@ -1,7 +1,7 @@
 // Where each repository stands: the branch that's checked out, what its remote has for that, and what's in the way of
 // moving it. This only looks. The panel shows it, and actions.mjs asks it again right before it changes something.
 import { createHash } from 'node:crypto'
-import { apart, isShared, lookAt, sourceOf } from './git.mjs'
+import { apart, isShared, lookAt, ruleFor, sourceOf } from './git.mjs'
 import { isSame } from './paths.mjs'
 import { defaultBranchOf, readRepository } from './repository.mjs'
 
@@ -19,14 +19,17 @@ const isKnown = ({ isNew, isStaged }) => !isNew || isStaged
  */
 export async function standingOf(repo, look, original, lookIn = () => undefined) {
   const { folder, identity, branch, head, busy, remotes, files } = look
-  const upstream = look.branches.find(({ name }) => name === branch)?.upstream ?? null
+  const current = look.branches.find(({ name }) => name === branch)
+  const upstream = current?.upstream ?? null
   const tip = upstream && (await look.tipOf(upstream.ref))
   const way = tip && head ? await apart(folder, head, tip) : null
   const others = [original, ...original.worktrees].filter((other) => !isSame(other.folder, folder)).map((other) => lookIn(other.folder) ?? other)
   const names = [...new Set([...original.branches.map(({ name }) => name), ...others.map((other) => other.branch), branch].filter(Boolean))]
   const follows = upstream && { remote: upstream.remote, name: upstream.name }
   const isIts = Boolean(follows) && (await isSameBranch(look, branch, upstream))
-  const hasNamesake = !isIts && branch && look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${branch}`))
+  const isThere = async (place) => Boolean(place && (await look.tipOf(`refs/remotes/${place.remote}/${place.name}`)))
+  const [rule, usual] = isIts || !current ? [] : [await ruleFor(look, current), look.remote && { remote: look.remote, name: branch }]
+  const namesake = (await isThere(rule)) ? rule : (await isThere(usual)) ? usual : null
   const remote = follows?.remote ?? look.remote
   return {
     repo: repo.name,
@@ -47,10 +50,13 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     follows,
     /** Whether that's the same work, and not only the branch that this one was made from. */
     isIts,
-    /** There can be a branch with the same name on the remote, and Git doesn't know that they belong together. */
-    namesake: hasNamesake ? { remote: look.remote, name: branch } : null,
+    /**
+     * A branch on the remote with the same name, or the one that somebody said it's pushed to. Git doesn't know that they
+     * belong together.
+     */
+    namesake,
     /** One that many work on can have another name on the remote. Or somebody only started it from that one. */
-    isUnclear: Boolean(follows) && !isIts && !hasNamesake && isShared(look, branch),
+    isUnclear: Boolean(follows) && !isIts && !namesake && isShared(look, branch),
     /** Commits that only this one has, and that only the other one has. Null when nobody here knows. */
     ahead: way?.onlyA ?? null,
     behind: way?.onlyB ?? null,
@@ -72,7 +78,7 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
  */
 async function isSameBranch(look, branch, upstream) {
   if (upstream.name === branch) return true
-  const { remote, name } = await sourceOf(look, look.branches.find((item) => item.name === branch))
+  const { remote, name } = await sourceOf(look, look.branches.find((item) => item.name === branch), isShared(look, branch), { isForPull: true })
   return remote === upstream.remote && name === upstream.name
 }
 

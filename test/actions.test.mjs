@@ -180,6 +180,20 @@ test('goes on when only a fetch can say that a branch belongs to one with anothe
   assert.deepEqual([await pull(), head()], [{ state: 'same', text: 'Nothing new.' }, next])
 })
 
+test('where Git pushes a branch says nothing about where it pulls from', async () => {
+  const { folder, fetch, pull, pushTheirs, head } = newShared()
+  pushTheirs('login', { 'login.js': 'x\n' })
+  pushTheirs('published', { 'published.js': 'x\n' })
+  await fetch()
+  git(folder, 'switch', '-qc', 'mine', '--track', 'origin/login')
+  git(folder, 'config', 'remote.origin.push', 'refs/heads/mine:refs/heads/published')
+  const next = pushTheirs('login', { 'form.js': 'x\n' })
+  assert.deepEqual([await pull(), head()], [{ state: 'done', text: '1 new commit' }, next])
+  // Without a word about that, it stays.
+  git(folder, 'branch', '--unset-upstream')
+  assert.deepEqual([await pull(), head()], [{ state: 'stays', text: "Git doesn't know that mine belongs to origin/published. To tell it, run git branch -u origin/published in it." }, next])
+})
+
 test('only goes to what this fetch got', async () => {
   const { folder, pull, pushTheirs, head } = newShared()
   const before = head()

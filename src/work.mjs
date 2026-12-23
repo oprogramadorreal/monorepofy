@@ -65,7 +65,8 @@ export async function branchesToAsk({ looks }, wanted, now = Date.now()) {
   // After a fetch, GitHub has something new to say about everything that goes into this one.
   if (mainBranch) found.set(mainBranch, (await tipsOf(first, [mainBranch])).join(' '))
   for (const { look, branch, place } of fresh.slice(0, MOST_BRANCHES)) {
-    const { name, head, goal, gone } = await sourceOf(look, branch, isLooseOn(look, branch.name, place, wanted.get(branch.name)))
+    const about = wanted.get(branch.name)
+    const { name, head, goal, gone } = await sourceOf(look, branch, isLooseOn(look, branch.name, place, about), { said: about?.goesTo })
     // It can have had a pull request under its own name before, or from where it goes, or went.
     for (const other of [branch.name, goal?.name, gone?.name]) if (other && !found.has(other)) found.set(other, null)
     found.set(name, [found.get(name), head].filter(Boolean).join(' '))
@@ -113,13 +114,15 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     const { name } = branch
     const isLoose = isLooseOn(look, name, place, wanted.get(name))
     const isOld = !isCheckedOut && !isLoose && !isFresh(branch, now) && !wanted.has(name)
-    const source = name ? await sourceOf(look, branch, isLoose) : null
+    const said = wanted.get(name)?.goesTo ?? null
+    const source = name ? await sourceOf(look, branch, isLoose, { said }) : null
     const pushed = source?.head ? source : null
     const pull = isLoose ? null : await pullOf(look, branch, source, isOld ? pulls.filter(isOpen) : pulls)
     const goal = source?.goal ?? source
-    // Until somebody pushes it, it can belong to the one that it follows. But a lot of work starts from a shared one.
+    // Until somebody pushes it, it can belong to the one that it follows, or where it was when somebody described it. But a
+    // lot of work starts from a shared one.
     const follows = branch.upstream && (isLoose || !isShared(look, branch.upstream.name)) ? branch.upstream : null
-    if (name && branch.head && !pull) free.push({ name, head: branch.head, hasFiles: isCheckedOut && look.files.length > 0, at: pushed ?? follows })
+    if (name && branch.head && !pull) free.push({ name, head: branch.head, hasFiles: isCheckedOut && look.files.length > 0, at: pushed ?? follows ?? (said && { remote: look.remote, name: said }) })
     if (isOld && !pull) {
       older.push({ repo: repo.name, branch: name, date: branch.date })
       return []
@@ -159,23 +162,19 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
 }
 
 /**
- * The branches here that can have something for an open pull request that isn't in it yet. Nobody knows whether they
- * belong to it: they follow the branch that it comes from, and that can also be only where they started.
+ * The branches here that have something that isn't in an open pull request, and that can belong to it. Nobody knows: most
+ * of them follow the branch that it comes from, and that can also be only where they started. A commit that somebody
+ * wrote again counts too. It can have the same changes, but then the pull request isn't what somebody has here.
  * @param {{ name: string, head: string, hasFiles: boolean, at: { remote: string, name: string } | null }[]} others The
- *   ones without a pull request: whether there are files without a commit, and where they are on a remote or what they
- *   follow.
+ *   ones without a pull request: whether there are files without a commit, and where they are on a remote or could go.
  */
 async function moreFor(look, pull, others) {
   if (!pull.isHere) return []
   const { folder } = look
-  const hasMore = async ({ name, head, hasFiles }) => {
-    if (hasFiles) return true
-    if (await isBefore(folder, head, pull.head)) return false
-    const base = await startOf(folder, head, await sharedTips(look, name))
-    return !base || (base !== head && hasMoreThan(folder, { base, head }, pull.head))
-  }
+  // What's in a shared one isn't anybody's own.
+  const hasOwn = async ({ name, head }) => !(await isBefore(folder, head, pull.head)) && (await startOf(folder, head, await sharedTips(look, name))) !== head
   const near = others.filter(({ at }) => at && isWhereItGoes(pull, at))
-  const answers = await Promise.all(near.map(hasMore))
+  const answers = await Promise.all(near.map((other) => other.hasFiles || hasOwn(other)))
   return near.filter((_, index) => answers[index]).map(({ name }) => name).sort()
 }
 
@@ -357,7 +356,7 @@ async function bestOf(look, name, pulls, about, isHere) {
 /** The shared branches that are here, each with every commit that it ends in: here, on its remote, and in the original of somebody's own copy. */
 async function sharedIn(look) {
   const all = await Promise.all([...new Set([look.mainBranch, ...LONG_LIVED])].filter(Boolean).map(async (name) => {
-    const pushed = await sourceOf(look, look.branches.find((branch) => branch.name === name) ?? { name, head: null })
+    const pushed = await sourceOf(look, look.branches.find((branch) => branch.name === name) ?? { name, head: null }, true, { isForPull: true })
     return { name, pushed: pushed.head ? pushed : null, tips: [...new Set([pushed.head, await look.tipOf(`refs/heads/${name}`), await tipInOriginal(look, name)])].filter(Boolean) }
   }))
   return all.filter(({ tips }) => tips.length)

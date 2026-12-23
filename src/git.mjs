@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
@@ -212,7 +213,7 @@ async function askRepository(folder, { branch, head }, chosen) {
     const key = rest.pop()
     return { section, name: rest.length ? rest.join('.') : null, key, value: lines.join('\n') }
   })
-  const { remotes, remote, isFollowed } = remotesIn(config, chosen)
+  const { remotes, remote, isFollowed, canHaveRule } = remotesIn(config, chosen)
   const tips = new Map()
   const branches = []
   for (const line of refs.split('\n').filter(Boolean)) {
@@ -226,7 +227,7 @@ async function askRepository(folder, { branch, head }, chosen) {
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
   const usual = USUAL_MAIN.find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
   const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, mergesInto: async () => [] }
-  return { folder, isBare: false, ...(await stateAt(folder)), branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  return { folder, isBare: false, ...(await stateAt(folder)), branch, head, branches, worktrees: [], remotes, remote, isFollowed, canHaveRule, settings, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
 
 /**
@@ -239,15 +240,23 @@ async function askRepository(folder, { branch, head }, chosen) {
 export async function branchesIn(folder, remotes) {
   const text = await git(folder, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(symref)%00%(worktreepath)', 'refs/heads', 'refs/remotes'])
   if (text === null) return null
-  // A remote can have a slash in its name, and then it can look like the start of another one.
-  const starts = [...remotes].sort((a, b) => b.length - a.length).map((remote) => ({ remote, start: `refs/remotes/${remote}/` }))
   const all = text.split('\n').filter(Boolean).map((line) => line.split('\0')).filter(([, , target]) => !target).map(([ref, date, , worktree]) => {
-    const { remote, start } = ref.startsWith('refs/heads/') ? { remote: null, start: 'refs/heads/' } : starts.find((item) => ref.startsWith(item.start)) ?? {}
-    return start ? { name: ref.slice(start.length), remote, at: Number(date) * 1000, folder: worktree || null } : null
+    const place = ref.startsWith('refs/heads/') ? { remote: null, name: ref.slice('refs/heads/'.length) } : onRemote(ref, remotes)
+    return place && { ...place, at: Number(date) * 1000, folder: worktree || null }
   }).filter(Boolean)
   const here = new Set(all.filter(({ remote }) => !remote).map(({ name }) => name))
   return all.filter(({ name, remote }) => !remote || !here.has(name))
 }
+
+/**
+ * The remote that has a branch, and its name there, from what Git calls it here. A remote can have a slash in its name,
+ * and then it can look like the start of another one. Null when it's from none of these.
+ */
+function onRemote(ref, remotes) {
+  const remote = [...remotes].sort((a, b) => b.length - a.length).find((item) => ref.startsWith(`refs/remotes/${item}/`))
+  return remote ? { remote, name: ref.slice(`refs/remotes/${remote}/`.length) } : null
+}
+const isSamePlace = (a, b) => Boolean(a && b) && a.remote === b.remote && a.name === b.name
 
 // ---- What a branch is compared with ------------------------------------------------------------
 
@@ -278,17 +287,51 @@ export const isShared = (look, name) => name === look.mainBranch || LONG_LIVED.i
 /** The newest commits of all shared branches except this one. */
 export const sharedTips = (look, except = null) => tipsOf(look, [look.mainBranch, ...LONG_LIVED].filter((name) => name !== except))
 
-/** What Git said about where it pushes some branches, for each look. */
-const pushes = new WeakMap()
 /**
- * The remote branch that Git pushes this one to, by all of its settings, also by the ones for every repository. Null when
- * it wouldn't without somebody who says where to.
+ * What the settings for every repository say about where Git pushes branches. Some of them can be in other files that are
+ * only for some repositories. Nobody here notices when they change, so this asks again after a while.
  */
-async function pushRefOf(look, name) {
-  const known = pushes.get(look) ?? new Map()
-  pushes.set(look, known)
-  if (!known.has(name)) known.set(name, git(look.folder, ['for-each-ref', '--format=%(push)', `refs/heads/${name}`]))
-  return (await known.get(name))?.trim() || null
+let forAll = { at: 0, text: null }
+const SETTINGS_ARE_FRESH_MS = 60_000
+function settingsForAll() {
+  if (Date.now() - forAll.at > SETTINGS_ARE_FRESH_MS) {
+    const text = git(tmpdir(), ['config', '--get-regexp', '^(push\\.default|remote\\.pushdefault|remote\\..*\\.push|includeif\\..*\\.path)$'])
+    forAll = { at: Date.now(), text: text.then((answer) => answer ?? '') }
+  }
+  return forAll.text
+}
+
+/** What Git said about where it pushes the branches of a repository, by the folder where that one keeps everything. */
+const pushes = new Map()
+
+/**
+ * Where Git pushes a branch by all of its settings. Null when it wouldn't without somebody who says where to. It answers
+ * for all branches at once, and that's good for as long as nobody changes the settings.
+ */
+async function pushOf(look, name) {
+  const { folder, gitFolder } = look
+  const settings = [look.settings, await settingsForAll()].join('\0')
+  const last = pushes.get(gitFolder)
+  // When Git didn't answer, or doesn't know a branch, it gets another chance with the next look.
+  const isGood = last?.settings === settings && (last.look === look || Boolean((await last.refs)?.has(name)))
+  // Several can find out at the same time that there's something new, and one question is enough.
+  if (!isGood && pushes.get(gitFolder) === last) {
+    const refs = git(folder, ['for-each-ref', '--format=%(refname:lstrip=2)%00%(push)', 'refs/heads']).then((text) => text && new Map(linesOf(text).map((line) => line.split('\0'))))
+    pushes.set(gitFolder, { look, settings, refs })
+  }
+  const refs = await pushes.get(gitFolder).refs
+  return onRemote(refs?.get(name) ?? '', look.remotes.map((remote) => remote.name))
+}
+
+/**
+ * Where somebody said that Git pushes a branch, when it has another name there. With some settings, that's only what the
+ * branch follows, and then nobody said so. Null when there's nothing like that.
+ */
+export async function ruleFor(look, { name, head, upstream }) {
+  // Most people never say so, and a question for each of dozens of repositories takes a while.
+  const canBe = head && (look.canHaveRule || /^(remote\..*\.push|includeif\.)/m.test(await settingsForAll()))
+  const target = canBe ? await pushOf(look, name) : null
+  return target && target.name !== name && !isSamePlace(target, upstream) ? target : null
 }
 
 /**
@@ -297,42 +340,48 @@ async function pushRefOf(look, name) {
  *
  * A branch that was made from another one can follow that, which doesn't mean that it goes there. It does when somebody
  * pushed it there already, when Git says that it pushes it there, or when Orca or GitHub's command line made it: they
- * only let a branch follow another name to go on with a pull request.
+ * only let a branch follow another name to go on with a pull request. Git can also push it to one that it doesn't follow.
  * @param {boolean} [isLoose] Work goes from many branches into this one. In a task folder it can also be the task's own
  *   that's only called like that.
+ * @param {{ said?: string | null, isForPull?: boolean }} [how] `said` is the name on the usual remote that it had when
+ *   somebody described it. With `isForPull`, it's about where new commits come from. Then it doesn't matter what somebody
+ *   says about where they go.
  * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string }, gone?: { remote: string, name: string } | null }>}
  *   `head` is null as long as it isn't there, as far as this computer knows. Without a setting, it's the `usual`
  *   place. With `seen`, all that anybody knows is that the same commits are there, and `isWhole` says whether that's
  *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, that's `gone`:
  *   it can have gone there before.
  */
-export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name)) {
+export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name), { said = null, isForPull = false } = {}) {
   const isNamesake = upstream?.name === name
   const tipAt = async ({ remote, name: there }) => (remote && (await look.tipOf(`refs/remotes/${remote}/${there}`))) || null
+  const rule = isForPull ? null : await ruleFor(look, { name, head, upstream })
   if (isLoose) {
-    const usual = { remote: look.remote, name, trust: 'usual' }
     // One that follows another shared one was only made from it too.
     const isMadeFrom = !isNamesake && (isShared(look, upstream?.name) || isStart(upstream, startedFrom))
-    const followed = upstream && !isMadeFrom ? { remote: upstream.remote, name: upstream.name, trust: 'set' } : usual
-    const there = await tipAt(followed)
-    return there || followed === usual ? { ...followed, head: there } : { ...usual, head: await tipAt(usual) }
+    const chosen = rule ?? (isMadeFrom ? null : upstream)
+    const there = chosen && (await tipAt(chosen))
+    const usual = { remote: look.remote, name }
+    return there ? { remote: chosen.remote, name: chosen.name, head: there, trust: 'set' } : { ...usual, head: await tipAt(usual), trust: 'usual' }
   }
 
   // Orca writes down where a branch started. Without that, one that follows a shared branch was only made from it, and
   // nothing but pull requests goes into the main one.
   const isUsualMain = upstream?.name === look.mainBranch && upstream?.remote === look.remote
   const isNew = isStart(upstream, startedFrom) || (isShared(look, upstream?.name) && (isUsualMain || !startedFrom))
-  const other = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
+  const followed = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
+  // It can still be the same work when it doesn't follow that one anymore.
+  const other = followed ?? (said && !isNamesake ? { remote: look.remote, name: said } : null)
   const isRemote = (remote) => look.remotes.some((item) => item.name === remote)
   // GitHub's command line writes down an address instead of the name of a remote.
-  const isOther = Boolean(other) && (Boolean(startedFrom) || !isRemote(other.remote) || (await pushRefOf(look, name)) === other.ref)
-  const chosen = isOther ? other.remote : pushRemote ?? (isNamesake ? upstream.remote : null)
-  const goal = { remote: chosen ?? look.remote, name: isOther ? other.name : name, trust: chosen ? 'set' : 'usual' }
-  const isGoal = (place) => place.remote === goal.remote && place.name === goal.name
+  const set = rule ?? (followed && (startedFrom || !isRemote(followed.remote) || (head && isSamePlace(await pushOf(look, name), followed))) ? followed : null)
+  const chosen = set?.remote ?? pushRemote ?? (isNamesake ? upstream.remote : null)
+  const goal = { remote: chosen ?? look.remote, name: set?.name ?? name, trust: chosen ? 'set' : 'usual' }
+  const isGoal = (place) => isSamePlace(place, goal)
   const remotes = [...new Set([goal.remote, ...look.remotes.map((remote) => remote.name)])].filter(Boolean)
-  const places = [...remotes.map((remote) => ({ remote, name })), ...(other ? [{ remote: other.remote, name: other.name }] : [])]
+  const places = [...remotes.map((remote) => ({ remote, name })), ...[rule, other].filter(Boolean).map((place) => ({ remote: place.remote, name: place.name }))]
   const there = (await Promise.all(places.map(async (place) => ({ ...place, head: await tipAt(place) })))).filter((place) => place.head)
-  const gone = other && !isGoal(other) && !there.some((place) => place.remote === other.remote && place.name === other.name) ? other : null
+  const gone = other && !isGoal(other) && !there.some((place) => isSamePlace(place, other)) ? other : null
   // Nearly always, that's all there is, and then there's nothing to ask Git. And nobody here knows what's at an address.
   if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null, gone }
 

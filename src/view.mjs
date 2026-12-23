@@ -145,7 +145,7 @@ const LATER = {
   unknown: (parts) => say('neutral', `GitHub is still looking at ${listed(parts.map(named))}`),
   'more-here'(parts) {
     const names = [...new Set(parts.flatMap(({ moreIn }) => moreIn))]
-    return say('neutral', `There's more here than in ${listed(parts.map(named))}`, `${listed(names)} ${are(names, 'follows', 'follow')} ${are(parts, 'it', 'them')} and ${are(names, 'has', 'have')} work that isn't in there yet. If that belongs there, push it before you merge.`)
+    return say('neutral', `Not everything here is in ${listed(parts.map(named))}`, `${listed(names)} can belong to ${are(parts, 'it', 'them')}, and ${are(names, 'has', 'have')} commits or files that aren't in there. If ${are(names, 'it does', 'they do')}, push them before you merge.`)
   },
   'old-answer': (parts) => say('neutral', `No word from GitHub about ${listed(parts.map(named))}`, `${are(parts, 'It was', 'They were')} ready to merge when it last answered. That can have changed.`),
   unreadable: (parts) => say('warning', `Git can't read ${namesOf(parts)}`, `Run git status in ${are(parts, 'it', 'them')} to see why.`),
@@ -400,7 +400,7 @@ export function notesOf(part, parts) {
     if (part.alsoIn?.how === 'task') add('neutral', `A task in ${part.alsoIn.where} is about this too`)
     if (part.notInPull) add('warning', `${plural(part.notInPull, 'commit')} not in the pull request`)
     if (part.notInPull && part.pushesTo) add('warning', pushedElsewhere(part))
-    if (part.moreIn.length) add('neutral', `${listed(part.moreIn)} ${are(part.moreIn, 'follows', 'follow')} it here and ${are(part.moreIn, 'has', 'have')} work that isn't in it yet`)
+    if (part.moreIn.length) add('neutral', `${listed(part.moreIn)} can belong to it, and ${are(part.moreIn, 'has', 'have')} commits or files that aren't in there`)
     // After the merge, everybody gets that from the other branch.
     if (pull.state !== 'merged' && part.notInPull === null && !part.isAway) add('neutral', "This computer hasn't seen what's in the pull request")
     if (pull.state !== 'merged' && part.onlyInPull) add('neutral', `${plural(part.onlyInPull, 'commit')} only in the pull request`)
