@@ -1,7 +1,7 @@
 // Where each repository stands: the branch that's checked out, what its remote has for that, and what's in the way of
 // moving it. This only looks. The panel shows it, and actions.mjs asks it again right before it changes something.
 import { createHash } from 'node:crypto'
-import { apart, isShared, lookAt, ruleFor, sourceOf } from './git.mjs'
+import { apart, isShared, lookAt, ruleFor, sentTo, sourceOf } from './git.mjs'
 import { isSame } from './paths.mjs'
 import { defaultBranchOf, readRepository } from './repository.mjs'
 
@@ -28,8 +28,9 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
   const follows = upstream && { remote: upstream.remote, name: upstream.name }
   const isIts = Boolean(follows) && (await isSameBranch(look, branch, upstream))
   const isThere = async (place) => Boolean(place && (await look.tipOf(`refs/remotes/${place.remote}/${place.name}`)))
-  const [rule, usual] = isIts || !current ? [] : [await ruleFor(look, current), look.remote && { remote: look.remote, name: branch }]
-  const namesake = (await isThere(rule)) ? rule : (await isThere(usual)) ? usual : null
+  const places = isIts || !current ? [] : [await ruleFor(look, current), look.remote && { remote: look.remote, name: branch }, isShared(look, branch) ? null : await sentTo(look, branch)]
+  const areThere = await Promise.all(places.map(isThere))
+  const namesake = places.find((_, index) => areThere[index]) ?? null
   const remote = follows?.remote ?? look.remote
   return {
     repo: repo.name,
@@ -51,7 +52,7 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     /** Whether that's the same work, and not only the branch that this one was made from. */
     isIts,
     /**
-     * A branch on the remote with the same name, or the one that somebody said it's pushed to. Git doesn't know that they
+     * A branch on the remote with the same name, or the one that it was or will be pushed to. Git doesn't know that they
      * belong together.
      */
     namesake,

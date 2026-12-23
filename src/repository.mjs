@@ -38,17 +38,21 @@ export async function readRepository(folder, chosen = {}) {
     if (!steps.has(name)) steps.set(name, readText(join(shared, 'logs/refs/heads', name)).then(readSteps))
     return steps.get(name)
   }
+  const isCommit = ({ what }) => /^(commit|cherry-pick|revert|am)\b/.test(what)
+  const isRebase = ({ what }) => /^(rebase|pull)\b.* onto /.test(what)
+  const isNew = (step) => isCommit(step) || (isRebase(step) && !step.what.endsWith(` ${step.after}`))
   /**
    * The commits that somebody made on a branch, the newest last, as far as Git remembers. What only came from another
    * branch isn't one. A rebase makes new ones out of them, or finds that all of them are in the other branch already.
    */
   const madeOn = async (name) => {
-    const isCommit = ({ what }) => /^(commit|cherry-pick|revert|am)\b/.test(what)
     const steps = await stepsOn(name)
     const first = steps.findIndex(isCommit)
-    const made = first < 0 ? [] : steps.slice(first).filter((step) => isCommit(step) || /^(rebase|pull)\b.* onto /.test(step.what))
-    return made.map((step) => ({ id: step.after, isNew: isCommit(step) || !step.what.endsWith(` ${step.after}`) }))
+    const made = first < 0 ? [] : steps.slice(first).filter((step) => isCommit(step) || isRebase(step))
+    return made.map((step) => ({ id: step.after, isNew: isNew(step) }))
   }
+  /** Which step of a branch made a commit, counted from the oldest one, or -1. A merge can make one too. */
+  const stepThatMade = async (name, id) => (await stepsOn(name)).findLastIndex((step) => step.after === id && (isNew(step) || step.what.includes(': Merge made by ')))
   /** Whether a branch was at a commit at some time, or can have been when Git doesn't remember all of its steps. */
   const wasAt = async (name, id) => {
     const steps = await stepsOn(name)
@@ -58,6 +62,9 @@ export async function readRepository(folder, chosen = {}) {
   const wasCalled = async (name, before) => (await stepsOn(name)).some(({ what }) => what.startsWith(`Branch: renamed refs/heads/${before} to `))
   /** Whether somebody pushed to a branch of a remote from here. */
   const wasPushed = async (ref) => /\tupdate by push$/m.test((await readText(join(shared, 'logs', ref))) ?? '')
+  /** See `pushesIn`. Most of the time, nobody needs to know. */
+  let pushed = null
+  const pushes = () => (pushed ??= branchNames(shared, packed).then((names) => pushesIn(shared, remotes, new Map(names.map((name) => [name, settingsOf(config, name, remotes).upstream])))))
   /** When somebody made a branch here and with which commit, or null when Git doesn't remember that. */
   const madeFrom = async (name) => {
     const [first] = await stepsOn(name)
@@ -96,7 +103,7 @@ export async function readRepository(folder, chosen = {}) {
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
     ...settingsOf(config, name, remotes)
   })))
-  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, ...state, branch, head, branches, worktrees, remotes, remote, isFollowed, canHaveRule, settings: configText, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
+  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, ...state, branch, head, branches, worktrees, remotes, remote, isFollowed, canHaveRule, settings: configText, tipOf, madeOn, stepThatMade, madeFrom, wasAt, wasCalled, wasPushed, pushes, mergesInto }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isMain ? names : await branchNames(shared, packed))) }
 }
 
@@ -183,13 +190,34 @@ async function readPacked(file) {
 
 async function branchNames(shared, packed) {
   const prefix = 'refs/heads/'
-  const root = join(shared, prefix)
-  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
-  const loose = entries
-    .filter((entry) => entry.isFile() && !entry.name.endsWith('.lock'))
-    .map((entry) => join(entry.parentPath, entry.name).slice(root.length).replaceAll('\\', '/').replace(/^\//, ''))
+  const loose = await namesIn(join(shared, prefix))
   const others = [...packed.keys()].filter((ref) => ref.startsWith(prefix)).map((ref) => ref.slice(prefix.length))
   return [...new Set([...loose, ...others])].sort()
+}
+
+/** The names of all files in a folder and the ones in it, as Git writes them. */
+async function namesIn(root) {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
+  return entries
+    .filter((entry) => entry.isFile() && !entry.name.endsWith('.lock'))
+    .map((entry) => join(entry.parentPath, entry.name).slice(root.length).replaceAll('\\', '/').replace(/^\//, ''))
+}
+
+/**
+ * What somebody pushed last from here to each branch of a remote, and when, as far as Git remembers. No setting has to
+ * say that a branch goes there. `by` are the branches here that have the same name or follow it.
+ * @param {Map<string, { ref: string } | null>} upstreams What each branch here follows.
+ */
+async function pushesIn(shared, remotes, upstreams) {
+  const by = new Map()
+  for (const [name, upstream] of upstreams) for (const ref of new Set([upstream?.ref, ...remotes.map((remote) => `refs/remotes/${remote.name}/${name}`)])) by.set(ref, [...(by.get(ref) ?? []), name])
+  const root = join(shared, 'logs/refs/remotes')
+  const found = await Promise.all((await namesIn(root)).map(async (path) => {
+    const last = readSteps(await readText(join(root, path))).findLast(({ what }) => what === 'update by push')
+    const ref = `refs/remotes/${path}`
+    return last && { ref, id: last.after, at: last.at, by: by.get(ref) ?? [] }
+  }))
+  return found.filter(Boolean)
 }
 
 /**

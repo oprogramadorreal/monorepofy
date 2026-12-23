@@ -226,7 +226,7 @@ async function askRepository(folder, { branch, head }, chosen) {
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
   const usual = USUAL_MAIN.find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
-  const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, mergesInto: async () => [] }
+  const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, stepThatMade: async () => -1, pushes: async () => [], mergesInto: async () => [] }
   return { folder, isBare: false, ...(await stateAt(folder)), branch, head, branches, worktrees: [], remotes, remote, isFollowed, canHaveRule, settings, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
 
@@ -335,6 +335,25 @@ export async function ruleFor(look, { name, head, upstream }) {
 }
 
 /**
+ * Where somebody pushed a branch under another name, although no setting says so, as with "git push origin HEAD:name".
+ * Git writes down what it pushed, and the commit says which branch that was: the one that somebody made it on. Null when
+ * there's nothing like that, or when it can be about another branch here.
+ */
+export async function sentTo(look, name) {
+  const remotes = look.remotes.map((remote) => remote.name)
+  const places = (await look.pushes()).map((push) => ({ ...push, ...onRemote(push.ref, remotes) })).filter((place) => place.name && place.name !== name && !isShared(look, place.name))
+  // People also get a branch from there after somebody pushed it, for example to look at its pull request.
+  const isFromThere = async (other, at) => (await look.madeFrom(other))?.at > at
+  const found = await Promise.all(places.map(async ({ remote, name: called, id, at, by }) => {
+    const step = await look.stepThatMade(name, id)
+    const others = step < 0 ? [] : by.filter((other) => other !== name)
+    return { remote, name: called, step: (await Promise.all(others.map((other) => isFromThere(other, at)))).includes(false) ? -1 : step }
+  }))
+  const [newest] = found.filter(({ step }) => step >= 0).sort((a, b) => b.step - a.step)
+  return newest ? { remote: newest.remote, name: newest.name } : null
+}
+
+/**
  * Where a branch goes on a remote, and what's there. The settings of Git can say so. Otherwise it's the same name on
  * the usual remote. But people push to more than one, and then the one that has the most of this branch is it.
  *
@@ -343,16 +362,15 @@ export async function ruleFor(look, { name, head, upstream }) {
  * only let a branch follow another name to go on with a pull request. Git can also push it to one that it doesn't follow.
  * @param {boolean} [isLoose] Work goes from many branches into this one. In a task folder it can also be the task's own
  *   that's only called like that.
- * @param {{ said?: string | null, isForPull?: boolean }} [how] `said` is the name on the usual remote that it had when
- *   somebody described it. With `isForPull`, it's about where new commits come from. Then it doesn't matter what somebody
- *   says about where they go.
+ * @param {{ near?: { remote: string, name: string }[], isForPull?: boolean }} [how] `near` is where it was when somebody
+ *   described it. With `isForPull`, it's about where new commits come from. Then it doesn't matter where they go.
  * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string }, gone?: { remote: string, name: string } | null }>}
  *   `head` is null as long as it isn't there, as far as this computer knows. Without a setting, it's the `usual`
  *   place. With `seen`, all that anybody knows is that the same commits are there, and `isWhole` says whether that's
- *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, that's `gone`:
- *   it can have gone there before.
+ *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, or had that when
+ *   somebody described it, that's `gone`: it can have gone there before.
  */
-export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name), { said = null, isForPull = false } = {}) {
+export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name), { near = [], isForPull = false } = {}) {
   const isNamesake = upstream?.name === name
   const tipAt = async ({ remote, name: there }) => (remote && (await look.tipOf(`refs/remotes/${remote}/${there}`))) || null
   const rule = isForPull ? null : await ruleFor(look, { name, head, upstream })
@@ -370,8 +388,6 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
   const isUsualMain = upstream?.name === look.mainBranch && upstream?.remote === look.remote
   const isNew = isStart(upstream, startedFrom) || (isShared(look, upstream?.name) && (isUsualMain || !startedFrom))
   const followed = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
-  // It can still be the same work when it doesn't follow that one anymore.
-  const other = followed ?? (said && !isNamesake ? { remote: look.remote, name: said } : null)
   const isRemote = (remote) => look.remotes.some((item) => item.name === remote)
   // GitHub's command line writes down an address instead of the name of a remote.
   const set = rule ?? (followed && (startedFrom || !isRemote(followed.remote) || (head && isSamePlace(await pushOf(look, name), followed))) ? followed : null)
@@ -379,14 +395,18 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
   const goal = { remote: chosen ?? look.remote, name: set?.name ?? name, trust: chosen ? 'set' : 'usual' }
   const isGoal = (place) => isSamePlace(place, goal)
   const remotes = [...new Set([goal.remote, ...look.remotes.map((remote) => remote.name)])].filter(Boolean)
-  const places = [...remotes.map((remote) => ({ remote, name })), ...[rule, other].filter(Boolean).map((place) => ({ remote: place.remote, name: place.name }))]
-  const there = (await Promise.all(places.map(async (place) => ({ ...place, head: await tipAt(place) })))).filter((place) => place.head)
-  const gone = other && !isGoal(other) && !there.some((place) => isSamePlace(place, other)) ? other : null
+  const others = [rule, followed, ...(isNamesake ? [] : near)].filter((place, index, all) => place && all.findIndex((item) => isSamePlace(item, place)) === index)
+  const inPlaces = async (places) => (await Promise.all(places.map(async (place) => ({ remote: place.remote, name: place.name, head: await tipAt(place) })))).filter((place) => place.head)
+  const known = await inPlaces([...remotes.map((remote) => ({ remote, name })), ...others])
+  // When it's nowhere, somebody can still have pushed it under a name that nothing else says.
+  const sent = known.length || !head || isForPull ? null : await sentTo(look, name)
+  const there = sent ? await inPlaces([sent]) : known
+  const gone = others.find((other) => !isGoal(other) && !there.some((place) => isSamePlace(place, other))) ?? null
   // Nearly always, that's all there is, and then there's nothing to ask Git. And nobody here knows what's at an address.
   if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null, gone }
 
-  const known = await Promise.all(there.map(async (place) => ({ ...place, ...(await inCommon(look, { name, head }, place.head)) })))
-  const atGoal = known.find(isGoal)
+  const compared = await Promise.all(there.map(async (place) => ({ ...place, ...(await inCommon(look, { name, head }, place.head)) })))
+  const atGoal = compared.find(isGoal)
   const isIts = async (place) => {
     if (isGoal(place)) return true
     // When nobody pushed it there from here, it's somebody else's. It's only the same as long as there's nothing new here.
@@ -396,7 +416,7 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
     if (goal.trust === 'usual') return true
     return atGoal ? place.missing < atGoal.missing : place.isWhole
   }
-  for (const place of known.sort((a, b) => a.missing - b.missing || Number(isGoal(b)) - Number(isGoal(a)))) {
+  for (const place of compared.sort((a, b) => a.missing - b.missing || Number(isGoal(b)) - Number(isGoal(a)))) {
     if (!(await isIts(place))) continue
     const { remote, name: called, head: tip, isWhole, isFromHere } = place
     if (isGoal(place)) return { ...goal, head: tip, isWhole }
