@@ -223,7 +223,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
       {parts.length > 0 && (
         <Stack gap="xs">
           <Row gap="sm" wrap>
-            <Button icon="file-text" onPress={() => review(change)}>Review all changes</Button>
+            <Button variant="solid" tone="accent" icon="file-text" onPress={() => review(change)}>Review all changes</Button>
             {place && !isHere && <Button variant="outline" onPress={() => goTo(place.root)}>Open workspace</Button>}
           </Row>
           {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}

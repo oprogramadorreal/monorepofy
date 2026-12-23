@@ -6,7 +6,7 @@ import {
 } from 'orca'
 import { act, branches, forget, isOff, job, openRepo, question, search, show, showRepo, stop, tab } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
-import type { Action, Job, Question, Repo, View } from './protocol'
+import type { Action, Branch, Job, Question, Repo, View } from './protocol'
 
 /** More than these are hard to look through, and searching is quicker. */
 const MOST_SHOWN = 50
@@ -30,7 +30,7 @@ function Asked({ asked }: { asked: Question }) {
           </Stack>
         )}
         <Row gap="sm">
-          {confirm && ask && <Button size="sm" onPress={() => act(ask)}>{confirm}</Button>}
+          {confirm && ask && <Button size="sm" variant="solid" tone="accent" onPress={() => act(ask)}>{confirm}</Button>}
           <Button size="sm" variant="ghost" onPress={() => set(question, null)}>{confirm ? 'Cancel' : 'Close'}</Button>
         </Row>
       </Stack>
@@ -132,7 +132,7 @@ function Everyone({ found }: { found: View }) {
       </Row>
       <Problems found={found} />
       <Row gap="sm" wrap>
-        <Button icon="download" disabled={isWaiting || rows.every(({ whyNoPull }) => whyNoPull)} onPress={() => wish('pull', rows, false)}>Pull all</Button>
+        <Button variant="solid" tone="accent" icon="download" disabled={isWaiting || rows.every(({ whyNoPull }) => whyNoPull)} onPress={() => wish('pull', rows, false)}>Pull all</Button>
         <Button variant="outline" disabled={isWaiting || rows.every(({ whyNoFetch }) => whyNoFetch)} onPress={() => wish('fetch', rows, false)}>Fetch all</Button>
         {lost.length < rows.length && (
           <Button variant="outline" icon="branch" disabled={isWaiting || !others.length} onPress={() => goHome(others, false)}>{`${isTask ? 'Back' : 'Switch'} to ${where}`}</Button>
@@ -149,6 +149,27 @@ function Everyone({ found }: { found: View }) {
 
 // ---- One of them ---------------------------------------------------------------------------------
 
+function BranchItem({ branch, row }: { branch: Branch; row: Repo }) {
+  const { name, remote, at, isCurrent, where } = branch
+  const about = where ? `Checked out in ${where}` : remote ? `Only on ${remote}` : ''
+  return (
+    <ListItem
+      icon={isCurrent ? 'check' : 'branch'}
+      current={isCurrent}
+      disabled={isOff() || isCurrent || where !== null}
+      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, ...(remote && { remote }) }] })}
+    >
+      <Stack gap="none">
+        <Row justify="between" gap="sm">
+          <Text size="sm">{name}</Text>
+          {at && <Ago at={at} />}
+        </Row>
+        {about && <Text size="xs" muted>{about}</Text>}
+      </Stack>
+    </ListItem>
+  )
+}
+
 function Branches({ row }: { row: Repo }) {
   const found = read(branches)
   if (!found) return <Skeleton lines={4} label="Looking for branches" />
@@ -159,21 +180,7 @@ function Branches({ row }: { row: Repo }) {
     <Stack gap="xs">
       <Heading level={3}>Switch to another branch</Heading>
       {found.branches.length > 8 && <Input label="Find a branch" labelHidden type="search" placeholder="Find a branch" value={read(search)} onChange={(value) => set(search, value)} />}
-      <List label="Branches">
-        {some.slice(0, MOST_SHOWN).map(({ name, remote, at, isCurrent, where }) => (
-          <ListItem
-            key={`${remote ?? ''} ${name}`}
-            title={name}
-            description={isCurrent ? 'Checked out' : where ? `Checked out in ${where}` : remote ? `Only on ${remote}` : undefined}
-            icon={isCurrent ? 'check' : 'branch'}
-            current={isCurrent}
-            disabled={isOff() || isCurrent || where !== null}
-            onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, ...(remote && { remote }) }] })}
-          >
-            {at && <Ago at={at} />}
-          </ListItem>
-        ))}
-      </List>
+      <List label="Branches">{some.slice(0, MOST_SHOWN).map((branch) => <BranchItem key={`${branch.remote ?? ''} ${branch.name}`} branch={branch} row={row} />)}</List>
       {!some.length && <Text size="xs" muted>No branch has that in its name. If it's new, fetch first.</Text>}
       {more > 0 && <Text size="xs" muted>{`And ${plural(more, 'more branch', 'more branches')}. Search to find ${more === 1 ? 'it' : 'them'}.`}</Text>}
     </Stack>
@@ -206,7 +213,7 @@ function OneRepo({ found, row }: { found: View; row: Repo }) {
       </Stack>
       <Stack gap="xs">
         <Row gap="sm" wrap>
-          <Button icon="download" disabled={isWaiting || whyNoPull !== ''} onPress={() => wish('pull', [row], true)}>Pull</Button>
+          <Button variant="solid" tone="accent" icon="download" disabled={isWaiting || whyNoPull !== ''} onPress={() => wish('pull', [row], true)}>Pull</Button>
           <Button variant="outline" disabled={isWaiting || whyNoFetch !== ''} onPress={() => wish('fetch', [row], true)}>Fetch</Button>
           {home && !isHome && <Button variant="outline" icon="branch" disabled={isWaiting} onPress={() => goHome([row], true)}>{`${isTask ? 'Back' : 'Switch'} to ${home}`}</Button>}
         </Row>
