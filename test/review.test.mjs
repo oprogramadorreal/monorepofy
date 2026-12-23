@@ -120,7 +120,7 @@ test('leaves out what was there before the task, and shows that by itself', asyn
   })
   assert.deepEqual(listOf(await outline('all')), { view: 'all', api: [['all', ['login.js new']]] })
   assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['unstaged', ['login.js new']]] })
-  const theirs = looseChange(session.found.notOnABranch[0], dirname(api))
+  const theirs = looseChange(session.found.notOnABranch[0], session.project)
   assert.deepEqual(listOf(await outlineOf(theirs, { view: 'loose', session })), { view: 'loose', api: [['unstaged', ['notes.txt new']]] })
   assert.deepEqual(added(await patchFor(theirs, { view: 'all', part: theirs.parts[0].id, group: 'all', path: 'notes.txt' }, session)), ['mine'])
   // Once somebody changes it, nobody knows anymore whose it is, so it's part of the work again.
@@ -149,7 +149,7 @@ test('what a commit does with a file from before the task is still part of the w
   const work = ['app.js changed', 'login.js added']
   assert.deepEqual([change.parts.map(({ uncommitted }) => uncommitted), (await outline('loose')).view, await seenIn(change, 'all')], [[0, 0], 'all', { api: work, web: work }])
   for (const repo of ['api', 'web']) assert.deepEqual(added(await patch('all', repo, 'all', 'app.js')), ['committed'])
-  const theirs = session.found.notOnABranch.map((part) => looseChange(part, dirname(api)))
+  const theirs = session.found.notOnABranch.map((part) => looseChange(part, session.project))
   for (const view of ['all', 'loose']) assert.deepEqual(await Promise.all(theirs.map((item) => seenIn(item, view))), [{ api: ['app.js changed, loose'] }, { web: ['main.js renamed, loose'] }])
   for (const [index, path] of ['app.js', 'main.js'].entries()) {
     const { text } = await patchFor(theirs[index], { view: 'all', part: theirs[index].parts[0].id, group: 'all', path }, session)

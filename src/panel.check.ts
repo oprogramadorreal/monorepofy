@@ -86,6 +86,7 @@ export default defineCheck({
   empty: seeing(empty),
   'ready to merge': opened(ready),
   'still going': opened(early),
+  'something is more urgent than its review': opened({ ...early, next: next('warning', 'web is in the middle of a rebase', '2 files have conflicts.', { inSourceControl: true }), approval: { tone: 'accent', title: 'In review, round 1 of 3', text: 'Codex has the word.' } }),
   'in another project': opened(foreign),
   'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], way: '', parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
   'one repository': seeing({ ...empty, project: { ...found.project, repos: 1 } }),

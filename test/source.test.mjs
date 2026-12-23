@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { nextOf } from '../src/view.mjs'
-import { commit, git, manyRepos, newTask, openSession, pull } from './helpers.mjs'
+import { approvalOf, nextOf, titleOf } from '../src/view.mjs'
+import { commit, git, manyRepos, newTask, openSession, pull, saveRun } from './helpers.mjs'
 
 const idOf = (repo, name) => git(repo, 'rev-parse', name)
 const setRemote = (repo, remote, branch, commit) => git(repo, 'update-ref', `refs/remotes/${remote}/${branch}`, commit)
@@ -49,6 +49,15 @@ async function see(folder, pulls) {
     const where = isAway ? 'not here' : pushed ? `on ${pushed.remote}/${pushed.name}` : 'not pushed'
     return `${branch}: ${its ? `#${its.number}` : 'none'}, ${where}, ${nextOf(change).title}`
   }).sort()
+}
+
+/**
+ * The same, with #13 opened by somebody else and by the person. Nobody asks GitHub about a branch that isn't here, and
+ * then it only names the second one.
+ */
+async function seeBoth(folder, pulls) {
+  const by = (isOwn) => pulls.map((item) => (item.number === 13 ? { ...item, isOwn } : item))
+  return { theirs: await see(folder, by(false)), own: await see(folder, by(true)) }
 }
 
 test("somebody else's pull request from the original isn't the one of a branch in somebody's own copy", async () => {
@@ -196,15 +205,18 @@ test('a branch on top of another one is not the one that the other one was made 
   git(api, 'switch', '-qc', 'part-2', 'origin/topic')
   commit(api, { 'part-2.js': 'x\n' })
   const other = 'topic: #13, not here, api #13 is ready to merge'
-  assert.deepEqual(await see(folder, [number13]), ['part-2: none, not pushed, Open a pull request for api', other])
+  const next = (line) => ({ theirs: [line], own: [line, other] })
+  assert.deepEqual(await seeBoth(folder, [number13]), next('part-2: none, not pushed, Open a pull request for api'))
   const pushed = idOf(api, 'part-2')
   setRemote(api, 'origin', 'part-2', pushed)
-  assert.deepEqual(await see(folder, [number13]), ['part-2: none, on origin/part-2, Open a pull request for api', other])
+  assert.deepEqual(await seeBoth(folder, [number13]), next('part-2: none, on origin/part-2, Open a pull request for api'))
   // It was merged into the other one, and then its branch was deleted on GitHub.
   git(api, 'update-ref', '-d', 'refs/remotes/origin/part-2')
   setRemote(api, 'origin', 'topic', pushed)
   const number14 = pull({ number: 14, branch: 'part-2', into: 'topic', head: pushed, baseHead: theirs, state: 'merged', endedAt: 5 })
-  assert.deepEqual(await see(folder, [{ ...number13, head: pushed }, number14]), ['part-2: #14, on origin/topic, api #14 is only in topic', other])
+  // Now somebody asks about the other one too.
+  const both = ['part-2: #14, on origin/topic, api #14 is only in topic', other]
+  assert.deepEqual(await seeBoth(folder, [{ ...number13, head: pushed }, number14]), { theirs: both, own: both })
   // Nobody did anything on this one yet, and the other one is here too.
   git(api, 'branch', '-q', 'topic', 'origin/topic')
   git(api, 'branch', '-q', 'part-3', 'origin/topic')
@@ -219,7 +231,8 @@ test('a branch can have another name on the remote', async () => {
   assert.deepEqual(await see(folder, [{ ...number13, head: 'f'.repeat(40) }]), ['mine: #13, on origin/topic, Fetch api'])
   // Until it's pushed there for the first time, it could go somewhere else.
   const head = commit(api, { 'mine.js': 'x\n' })
-  assert.deepEqual(await see(folder, [number13]), ['mine: none, not pushed, Open a pull request for api', 'topic: #13, not here, api #13 is ready to merge'])
+  const line = 'mine: none, not pushed, Open a pull request for api'
+  assert.deepEqual(await seeBoth(folder, [number13]), { theirs: [line], own: [line, 'topic: #13, not here, api #13 is ready to merge'] })
   setRemote(api, 'origin', 'topic', head)
   assert.deepEqual(await see(folder, [{ ...number13, head }]), ['mine: #13, on origin/topic, api #13 is ready to merge'])
   git(api, 'commit', '-q', '--amend', '-m', 'Say it in another way')
@@ -313,6 +326,151 @@ test("goes on with a pull request from a copy that isn't a remote here", async (
   assert.deepEqual(await see(folder, [number6]), ['topic: #6, not pushed, Push api'])
   git(api, 'branch', '-m', 'review')
   assert.deepEqual(await see(folder, [number6]), ['review: #6, not pushed, Push api'])
+})
+
+/**
+ * Somebody works on a branch in their own copy, and an agent approved it. A colleague has a branch with the same name in
+ * the original. Both have a pull request.
+ */
+function sameName() {
+  const { folder, api, number13 } = oneForAll()
+  const main = idOf(api, 'main')
+  git(api, 'remote', 'add', 'mine', 'https://github.com/me/api.git')
+  git(api, 'switch', '-qc', 'topic')
+  const mine = commit(api, { 'mine.js': 'x\n' })
+  setRemote(api, 'mine', 'topic', mine)
+  saveRun({ workspace: folder, title: 'My task', status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: mine, branch: 'topic', base: main }] }] })
+  const forget = () => {
+    git(api, 'switch', '-q', 'main')
+    git(api, 'branch', '-qD', 'topic')
+  }
+  return { folder, api, main, mine, forget, number13, number42: pull({ number: 42, title: 'Mine', branch: 'topic', head: mine, baseHead: main, from: 'me/api' }) }
+}
+
+/** Every change: its name, its pull requests, what comes next, and what the approval is worth. */
+async function seeAll(folder, pulls) {
+  const session = openSession(folder, { 'me/api': [], 'example/api': pulls, 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  return session.found.changes.map((change) => `${titleOf(change)}: ${change.parts.map(({ pull: its }) => (its ? `#${its.number}` : 'none'))}, ${nextOf(change).title}, ${approvalOf(change)?.text ?? 'no approval'}`).sort()
+}
+
+test('an approval stays with the pull request that has the commit, once the branch is gone', async () => {
+  const { folder, api, forget, mine, number13, number42 } = sameName()
+  const isExact = 'Exactly as it is now.'
+  assert.deepEqual(await seeAll(folder, [number13, number42]), [`My task: #42, api #42 is ready to merge, ${isExact}`])
+  forget()
+  const inAnyOrder = async (...pulls) => {
+    const [one, other] = [await seeAll(folder, pulls), await seeAll(folder, pulls.toReversed())]
+    assert.deepEqual(one, other)
+    return one
+  }
+  const ended = { state: 'merged', endedAt: Date.now(), mergedAs: null }
+  // Their own copy can be a remote here or not, and it can be gone.
+  for (const from of ['me/api', null]) {
+    const its = { ...number42, from }
+    assert.deepEqual(await inAnyOrder(number13, its), [`My task: #42, api #42 is ready to merge, ${isExact}`])
+    assert.deepEqual(await inAnyOrder(number13, { ...its, ...ended }), [`My task: #42, Merged, ${isExact}`])
+    if (from) git(api, 'remote', 'remove', 'mine')
+  }
+  // It doesn't matter who opened it.
+  assert.deepEqual(await inAnyOrder(number13, { ...number42, isOwn: false, from: 'stranger/api' }), [`My task: #42, api #42 is ready to merge, ${isExact}`])
+  // Somebody wrote the work again and opened another one for it. Then it goes on in that one.
+  git(api, 'switch', '-qc', 'again', mine)
+  git(api, 'commit', '-q', '--amend', '-m', 'Say it better')
+  const number50 = { ...number42, number: 50, title: 'Mine again', head: idOf(api, 'again') }
+  git(api, 'switch', '-q', 'main')
+  git(api, 'branch', '-qD', 'again')
+  for (const state of ['closed', 'merged']) assert.deepEqual(await inAnyOrder(number13, { ...number42, ...ended, state }, number50), ['My task: #50, api #50 is ready to merge, Codex approved an older version of api.'])
+  // From another place, it only has the same name.
+  assert.deepEqual(await inAnyOrder({ ...number42, ...ended }, { ...number50, from: 'example/api' }), ['Mine again: #50, api #50 is ready to merge, no approval', `My task: #42, Merged, ${isExact}`])
+})
+
+test('a review stays with a branch that goes on after the merge, also when somebody got it from its pull request again', async () => {
+  const { folder, api, main, mine, forget, number42 } = sameName()
+  setRemote(api, 'origin', 'main', mine)
+  const next = commit(api, { 'next.js': 'x\n' })
+  setRemote(api, 'mine', 'topic', next)
+  const ended = { state: 'merged', endedAt: Date.now(), mergedAs: null }
+  const pulls = [{ ...number42, ...ended }, { ...number42, number: 51, title: 'Mine goes on', head: next, baseHead: mine, createdAt: Date.now() }]
+  const changed = ['My task: #51, api #51 is ready to merge, Codex approved an older version of api.']
+  assert.deepEqual(await seeAll(folder, pulls), changed)
+  forget()
+  assert.deepEqual(await seeAll(folder, pulls), changed)
+  git(api, 'switch', '-qc', 'topic', '--track', 'mine/topic')
+  assert.deepEqual(await seeAll(folder, pulls), changed)
+  // With something new under the same name, nobody saw any of it.
+  forget()
+  git(api, 'switch', '-qc', 'topic', main)
+  const other = commit(api, { 'other.js': 'x\n' })
+  assert.deepEqual(await seeAll(folder, [pulls[0], { ...pulls[1], title: 'Something else', head: other, baseHead: main }]), ['My task: #42, Merged, Exactly as it is now.', 'Something else: #51, api #51 is ready to merge, no approval'])
+})
+
+test('a review stays with a branch that somebody wrote again since then, and does not go to one on top of that', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const inRepo = (repo, branch) => {
+    const at = join(folder, repo)
+    if (git(at, 'branch', '--show-current') !== branch) git(at, 'switch', '-qc', branch)
+    return { repo, branch, base: idOf(at, 'main'), id: commit(at, { [`${branch}.js`]: 'x\n' }) }
+  }
+  const [first, inWeb] = [inRepo('api', 'topic'), inRepo('web', 'page')]
+  inRepo('api', 'more')
+  git(api, 'switch', '-q', 'topic')
+  git(api, 'commit', '-q', '--amend', '-m', 'Say it better')
+  const review = (last) => saveRun({ id: 'rounds', workspace: folder, title: 'My task', status: 'approved', rounds: [[first, 'blocked'], [last, 'approved']].map(([one, result], index) => ({ number: index + 1, result, commits: [one] })) })
+  const nextIn = (repo) => `none, Open a pull request for ${repo}`
+  const more = `more: ${nextIn('api')}, no approval`
+  // The newer version had its own round, or another repository did.
+  review({ ...first, id: idOf(api, 'topic') })
+  assert.deepEqual(await seeAll(folder, []), [`My task: ${nextIn('api')}, Exactly as it is now.`, more, `page: ${nextIn('web')}, no approval`])
+  review(inWeb)
+  assert.deepEqual(await seeAll(folder, []), [`My task: ${nextIn('web')}, Exactly as it is now.`, more, `topic: ${nextIn('api')}, Codex saw it in an earlier round, and then approved other work of the same task.`])
+})
+
+test('and when somebody uses the name of that branch again', async () => {
+  const { folder, api, forget, number13, number42 } = sameName()
+  forget()
+  git(api, 'switch', '-qc', 'topic')
+  commit(api, { 'other.js': 'x\n' })
+  const other = 'topic: none, Open a pull request for api, no approval'
+  assert.deepEqual(await seeAll(folder, [number13, number42]), ['My task: #42, api #42 is ready to merge, Exactly as it is now.', other])
+  assert.deepEqual(await seeAll(folder, [number13, { ...number42, state: 'merged', endedAt: Date.now() }]), ['My task: #42, Merged, Exactly as it is now.', other])
+})
+
+test('what somebody wrote again after the approval is still the same work, also when the approved commit is somewhere else', async () => {
+  const { folder, api, mine, number13, number42 } = sameName()
+  git(api, 'branch', 'before', mine)
+  git(api, 'commit', '-q', '--amend', '-m', 'Say it better')
+  const approvedIs = (where) => `The version of api that Codex approved is ${where}, and not what's here now.`
+  assert.deepEqual(await seeAll(folder, [number13]), [`My task: none, Open a pull request for api, ${approvedIs('on mine/topic')}`, 'before: none, Open a pull request for api, no approval'])
+  git(api, 'branch', '-qD', 'before')
+  assert.deepEqual(await seeAll(folder, [number13, number42]), [`My task: #42, Push api, ${approvedIs('in the pull request')}`])
+})
+
+test("somebody's own pull requests are in sight, wherever they come from", async () => {
+  const { folder, api, main } = sameName()
+  const elsewhere = { branch: 'idea', baseHead: main, updatedAt: 2000 }
+  const pulls = [
+    pull({ ...elsewhere, number: 5, title: 'From a copy', from: 'me/api', head: '5'.repeat(40) }),
+    pull({ ...elsewhere, number: 6, title: 'From a copy that is gone', from: null, head: '6'.repeat(40), updatedAt: 1000 }),
+    pull({ ...elsewhere, number: 7, title: 'From somebody else', from: 'stranger/api', head: '7'.repeat(40), isOwn: false })
+  ]
+  git(api, 'remote', 'remove', 'mine')
+  const others = async () => (await seeAll(folder, pulls)).filter((line) => !line.startsWith('My task'))
+  assert.deepEqual(await others(), ['From a copy that is gone: #6, Fetch api, no approval', 'From a copy: #5, Fetch api, no approval'])
+  // Git doesn't push the branch there, and says where it does.
+  git(api, 'switch', '-qc', 'idea', 'main')
+  pulls[0].head = pulls[1].head = commit(api, { 'idea.js': 'x\n' })
+  commit(api, { 'more.js': 'x\n' })
+  const textsWith = async (its) => {
+    const session = openSession(folder, { 'example/api': [its], 'example/web': [] })
+    await session.look()
+    await session.askGitHub()
+    return nextOf(session.found.changes.find(({ parts }) => parts[0].branch === 'idea')).text
+  }
+  assert.equal(await textsWith(pulls[0]), "1 commit isn't in the pull request yet. Git pushes api to origin/idea, but api #5 comes from idea in me/api.")
+  assert.equal(await textsWith(pulls[1]), "1 commit isn't in the pull request yet. Git pushes api to origin/idea, but api #6 comes from a copy that's gone.")
 })
 
 test('a remote can have another address to push to', async () => {

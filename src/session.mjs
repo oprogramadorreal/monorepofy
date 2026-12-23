@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { groupWork, repoOf } from './changes.mjs'
-import { changedSince, filesFromBefore, isRunning, reposOf, runsWhere, spansOf } from './collab.mjs'
+import { changedSince, filesFromBefore, isRunning, reposOf, runsWhere, spansOf, withoutFolder } from './collab.mjs'
 import { allDescriptions, isFor } from './descriptions.mjs'
-import { isMoved, whereIs } from './disk.mjs'
+import { identityOf, isMoved } from './disk.mjs'
 import { hasCommits, isRepository, sinceLastCommit } from './git.mjs'
 import { askCommits, askPulls, gitHubRepo, learnHosts } from './github.mjs'
 import { projectsInOrca } from './orca.mjs'
@@ -34,6 +34,14 @@ const MOST_LISTS = 100
 /** How many times to ask where a branch went that a pull request went into. People don't stack more than that. */
 const MOST_STEPS = 3
 
+/** What there is for a path, or for the nearest folder around it. There can be thousands of paths, so this only compares text. */
+function nearestIn(byKey, path) {
+  for (let at = keyOf(path); ; at = dirname(at)) {
+    const found = byKey.get(at)
+    if (found || at === dirname(at)) return found ?? null
+  }
+}
+
 export class Session {
   /**
    * @param {string} opened The folder that's open: the original one, or a task folder.
@@ -42,23 +50,31 @@ export class Session {
   constructor(opened, { ask = askPulls, askCommits: askList = askCommits, projects = projectsInOrca, runs = runsWhere } = {}) {
     this.opened = opened
     this.others = { ask, askCommits: askList, projects, runs }
-    this.known = { until: 0, projects: [], hasAnswered: false }
+    this.known = { until: 0, projects: [], members: new Map(), hasAnswered: false }
+    /** The question to Orca that has no answer yet. */
+    this.asking = null
     /** What each repository looked like, by the folder of the original. */
     this.seen = new Map()
     /** Every folder where one of them is checked out, see `keyOf`: which one it is, and in what kind of place. */
     this.checkouts = new Map()
-    /** Where each folder that somebody had open really was at that look, see `whereIs`. */
-    this.whereWas = new Map()
+    /** Which folder each one was that somebody had open, at that look, see `identityOf`. */
+    this.opens = new Map()
     /** What changed on disk since then. */
     this.touched = new Set()
     this.isAllTouched = false
-    this.pulls = { at: null, askedAt: 0, question: '', repos: new Map(), missing: [], problem: null }
+    /** What GitHub said. Every question has a number, and `turn` is the one of the newest that has an answer. */
+    this.pulls = { turn: 0, at: null, askedAt: 0, question: '', repos: new Map(), missing: [], problem: null }
+    this.questions = 0
     /** The commits that a pull request adds, as GitHub sees it, by what they were compared with, see `listOf`. */
     this.lists = new Map()
     this.descriptions = []
     this.taskRuns = []
+    /** The commits that their reviews were about. */
+    this.reviewed = new Set()
     /** What's from other projects: the branches here that somebody described there, and their tasks. */
     this.fromOthers = { branches: [], runs: [] }
+    /** Every piece of work, as it was before anything put them together. */
+    this.pieces = []
     this.found = null
     this.lastTurn = Promise.resolve()
   }
@@ -81,16 +97,21 @@ export class Session {
     return this.inTurn(() => this.lookNow(how))
   }
 
-  async projectOf(folder, now) {
+  async projectOf(folder, now = Date.now()) {
     if (now > this.known.until) {
-      const projects = await this.others.projects()
-      this.known = { until: now + (projects ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects: projects ?? this.known.projects, hasAnswered: Boolean(projects) || this.known.hasAnswered }
+      // Several can need it at the same time, and one answer is enough.
+      this.asking ??= this.others.projects().finally(() => (this.asking = null))
+      const answer = await this.asking
+      const projects = answer ?? this.known.projects
+      /** Which of them chose a folder as one of their repositories, by `keyOf` that. */
+      const members = Map.groupBy(projects.flatMap(({ id, members: chosen }) => (chosen ?? []).map((member) => ({ id, key: keyOf(member.folder) }))), ({ key }) => key)
+      this.known = { until: now + (answer ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects, members, hasAnswered: Boolean(answer) || this.known.hasAnswered }
     }
     return projectAt(await realpath(folder), this.known.projects)
   }
 
   async lookNow({ from = this.opened, isWatched = false, now = Date.now() }) {
-    this.whereWas.set(keyOf(from), whereIs(from))
+    this.opens.set(keyOf(from), identityOf(from))
     const project = await this.projectOf(from, now)
     this.opened = from
     const isEverything = !isWatched || this.isAllTouched
@@ -112,10 +133,14 @@ export class Session {
     ].map(({ folder, place }) => [keyOf(folder), { repo, folder, place }])))
     const described = Map.groupBy(allDescriptions(), isFor(project.folder, project.id, this.otherProjects()))
     this.descriptions = described.get(true) ?? []
-    // One runs in a folder of this project, or in a smaller one, and everything that it's about is this project's.
+    // One runs in a folder of this project, or in a smaller one, and everything that it's about is this project's. Once a
+    // task folder is gone, only what an agent described in there still says whose it was.
     const ours = new Set(this.places(this.isOurs).map(keyOf))
-    const runs = Map.groupBy(await this.others.runs(), (run) => ours.has(keyOf(run.folder)) || this.isAboutOurs(run))
-    this.taskRuns = runs.get(true) ?? []
+    const tasks = new Map(this.descriptions.filter(({ place }) => place).map(({ place }) => [keyOf(place), place]))
+    const isLeft = ({ folder }) => nearestIn(tasks, folder) !== null && !existsSync(folder)
+    const runs = Map.groupBy(await this.others.runs(), (run) => ours.has(keyOf(run.folder)) || this.isAboutOurs(run) || isLeft(run))
+    this.taskRuns = (runs.get(true) ?? []).map((run) => (isLeft(run) ? withoutFolder(run) : run))
+    this.reviewed = new Set(this.taskRuns.flatMap(({ rounds }) => rounds.flatMap(({ commits }) => commits.map(({ id }) => id))))
     this.fromOthers = { branches: (described.get(false) ?? []).flatMap((item) => this.branchesIn(item)), runs: runs.get(false) ?? [] }
     return this.sum(now)
   }
@@ -146,13 +171,20 @@ export class Session {
   otherProjects = () => this.known.projects.map(({ id }) => id).filter((id) => id !== this.project.id)
 
   /**
-   * Whether a place is this project's. A worktree that somebody made by hand can be in the folder of another one, and
-   * that says something unless this project is in there too.
+   * Whether a place is this project's. A worktree that somebody made by hand can be in a repository that another one
+   * chose, or be that one. It can also be in the folder of another one, and that says something unless this project is in
+   * there too.
    */
   isOurs = ({ root, project }) => {
-    const { id, folder } = this.project
+    const { id, folder, repos } = this.project
     if (project) return project === id
-    return !root || !this.known.projects.some((other) => other.id !== id && isInside(root, other.folder) && !isInside(folder, other.folder))
+    if (!root) return true
+    const isMember = new Set(repos.map((repo) => keyOf(repo.folder)))
+    for (let at = keyOf(root); !isMember.has(at); at = dirname(at)) {
+      if (this.known.members.get(at)?.some((member) => member.id !== id)) return false
+      if (at === dirname(at)) break
+    }
+    return !this.known.projects.some((other) => other.id !== id && isInside(root, other.folder) && !isInside(folder, other.folder))
   }
 
   /** Whether everything that a task of Adversarial Collab is about is in a checkout of this project. */
@@ -202,10 +234,11 @@ export class Session {
   /** The repository in a folder, as `repoOf` wants to know it. */
   repoAt = (folder) => this.checkouts.get(keyOf(folder))?.repo.name ?? (isRepository(folder) ? null : undefined)
 
-  /** A folder that somebody had open, as they saw it last, see `isMoved`. Null when nobody looked from there. */
+  /** A folder that somebody had open, and every checkout, as they saw them last, see `isMoved`. Null when nobody looked from there. */
   seenFrom(folder) {
-    const real = this.whereWas.get(keyOf(folder))
-    return real === undefined ? null : { folder, real }
+    const identity = this.opens.get(keyOf(folder))
+    const checkouts = [...this.seen.values()].flatMap(({ looks }) => looks.map(({ look }) => ({ folder: look.folder, identity: look.identity })))
+    return identity === undefined ? null : { folder, identity, checkouts }
   }
 
   /** Puts together what's known, without looking at the repositories again. */
@@ -216,7 +249,7 @@ export class Session {
     const named = this.named(now)
     const { wanted } = await this.question(named, now)
     const read = await Promise.all(seen.map((item) => piecesOf(item, { pulls: this.everyPullOf(item), wanted: named.get(item.repo.name), spans, now })))
-    const pieces = read.flatMap((item) => item.pieces)
+    const pieces = (this.pieces = read.flatMap((item) => item.pieces))
     await Promise.all(read.flatMap((item, index) => item.pieces.map(async (piece) => {
       Object.assign(piece, await distances(piece))
       if (piece.uncommitted) {
@@ -258,9 +291,11 @@ export class Session {
 
   /**
    * The branches that agents and reviews named, whether they're here or not.
-   * @returns {Map<string, Map<string, { since: number, commits: { id: string, base: string | null }[], isTask: boolean }>>}
-   *   By the name of the repository and of the branch: since when, the commits that a review was about, and whether an
-   *   agent said it in a task folder.
+   * @returns {Map<string, Map<string, { since: number, commits: { id: string, base: string | null, isEarlier: boolean }[], isTask: boolean, isLeft: boolean, goesTo: string | null }>>}
+   *   By the name of the repository and of the branch: since when, the commits that a review was about, whether an agent
+   *   said it in a task folder, whether everybody who named it went on with another one, and the name on GitHub when that
+   *   was another one. A commit with `isEarlier` is from a round before the last one about that branch. After somebody
+   *   wrote it again, nothing else says what it was like.
    */
   named(now) {
     const seen = [...this.seen.values()]
@@ -270,18 +305,39 @@ export class Session {
     }))
     // One that's still open comes first, and then all of it counts.
     const newest = (items) => items
-      .map((item) => ({ ...item, isOpen: item.parts.some(({ name, branch }) => open.get(name)?.has(branch)) }))
+      .map((item) => ({ ...item, isOpen: item.parts.some(({ name, branch, goesTo }) => open.get(name)?.has(branch) || open.get(name)?.has(goesTo)) }))
       .filter((item) => item.isOpen || now - item.updatedAt < NAMES_ARE_FRESH_MS)
       .sort((a, b) => Number(b.isOpen) - Number(a.isOpen) || b.updatedAt - a.updatedAt)
       .slice(0, MOST_NAMED)
     // Somebody can go on with other branches while the first ones still have pull requests.
-    const described = this.descriptions.map(({ repositories, earlier, ...item }) => ({ ...item, parts: [repositories, ...earlier.map((before) => before.repositories)].flat() }))
-    const reviewed = this.taskRuns.map((run) => ({ ...run, parts: (run.rounds.at(-1)?.commits ?? []).map((commit) => ({ ...commit, name: repoOf(run, commit, this.repoAt, this.project) })) }))
+    const described = this.descriptions.map(({ repositories, earlier, ...item }) => ({ ...item, parts: [...repositories, ...earlier.flatMap((before) => before.repositories.map((part) => ({ ...part, isLeft: true })))] }))
+    const reviewed = this.taskRuns.map((run) => ({ ...run, parts: this.commitsIn(run) }))
     const found = new Map(seen.map(({ repo }) => [repo.name, new Map()]))
     for (const { createdAt, task = null, parts } of [...newest(described), ...newest(reviewed)]) {
-      for (const { name, branch, id, base } of parts) {
-        const known = found.get(name)?.get(branch) ?? { since: createdAt, commits: [], isTask: false }
-        found.get(name)?.set(branch, { since: Math.min(known.since, createdAt), commits: id ? [...known.commits, { id, base }] : known.commits, isTask: known.isTask || task !== null })
+      for (const { name, branch, goesTo = null, id, base, isEarlier, isLeft = false } of parts) {
+        const known = found.get(name)?.get(branch) ?? { since: createdAt, commits: [], isTask: false, isLeft: true, goesTo: null }
+        found.get(name)?.set(branch, {
+          since: Math.min(known.since, createdAt),
+          commits: id ? [...known.commits, { id, base, isEarlier }] : known.commits,
+          isTask: known.isTask || task !== null,
+          isLeft: known.isLeft && isLeft,
+          goesTo: known.goesTo ?? goesTo
+        })
+      }
+    }
+    return found
+  }
+
+  /** Every commit that a review was about, the ones of the last round first. For `isEarlier` and `isLeft`, see `named`. */
+  commitsIn(run) {
+    const found = []
+    for (const { commits } of run.rounds.toReversed()) {
+      const later = [...found]
+      for (const commit of commits) {
+        const name = repoOf(run, commit, this.repoAt, this.project)
+        const same = found.filter((other) => other.name === name && other.branch === commit.branch)
+        const isLeft = !same.length && later.some((other) => other.name === name)
+        if (!same.some(({ id }) => id === commit.id)) found.push({ ...commit, name, isEarlier: same.length > 0, isLeft })
       }
     }
     return found
@@ -302,13 +358,8 @@ export class Session {
     this.isAllTouched = true
   }
 
-  /** The checkout that a path is in, or null. There can be thousands of paths, so this only compares text. */
-  checkoutOf(path) {
-    for (let at = keyOf(path); ; at = dirname(at)) {
-      const found = this.checkouts.get(at)
-      if (found || at === dirname(at)) return found ?? null
-    }
-  }
+  /** The checkout that a path is in, or null. */
+  checkoutOf = (path) => nearestIn(this.checkouts, path)
 
   /** The original folder of the repository that a path belongs to. */
   ownerOf = (path) => this.checkoutOf(path)?.repo.folder ?? null
@@ -332,27 +383,33 @@ export class Session {
   }
 
   /**
-   * Asks GitHub when there can be something new. What it said before stays when it doesn't answer.
-   * @returns {Promise<boolean>} Whether it asked.
+   * Asks GitHub when there can be something new. What it said before stays when it doesn't answer. Somebody can ask again
+   * before the answer is here, and the answers can come in any order.
+   * @returns {Promise<boolean>} Whether there's an answer that counts.
    */
   async askGitHub({ isUrgent = false, now = Date.now() } = {}) {
     const { wanted, mark } = await this.question(this.named(now), now)
     const isMoving = [...this.pulls.repos.values()].some(({ pulls }) => pulls.some(({ state, checks }) => (state === 'open' || state === 'draft') && ['running', 'waiting'].includes(checks.state)))
     const isFresh = mark === this.pulls.question && now - this.pulls.askedAt < (isMoving ? PULLS_ARE_FRESH_WHILE_MOVING_MS : PULLS_ARE_FRESH_MS)
     if (!wanted.length || (isFresh && !isUrgent)) return false
+    const turn = ++this.questions
     Object.assign(this.pulls, { question: mark, askedAt: now })
     const { repos, missing, problem } = await this.others.ask(wanted).catch(({ message }) => ({ repos: new Map(), missing: [], problem: `Couldn't read what GitHub answered. ${message}` }))
-    for (const { slug, branches } of wanted) if (repos.has(slug)) repos.get(slug).asked = new Set(branches)
+    for (const { slug, branches } of wanted) if (repos.has(slug)) Object.assign(repos.get(slug), { turn, asked: new Set(branches) })
     await this.askFurther(repos)
     await this.askLists(repos)
-    // Something can have happened there since, so these are only good to look at.
-    const before = [...this.pulls.repos].map(([slug, repo]) => [slug, { ...repo, isOld: true }])
+    const { pulls } = this
+    // Another question had a full answer meanwhile, and that one is newer.
+    if (turn < pulls.turn && !pulls.problem) return false
+    const newest = turn > pulls.turn ? { turn, missing: problem && !repos.size ? pulls.missing : missing, problem } : pulls
+    const all = new Map(pulls.repos)
+    for (const [slug, repo] of repos) if (!(all.get(slug)?.turn > turn)) all.set(slug, repo)
     this.pulls = {
-      ...this.pulls,
-      at: repos.size ? now : this.pulls.at,
-      repos: problem ? new Map([...before, ...repos]) : repos,
-      missing: problem && !repos.size ? this.pulls.missing : missing,
-      problem
+      ...pulls,
+      ...newest,
+      at: repos.size ? Math.max(now, pulls.at ?? 0) : pulls.at,
+      // Something can have happened since an older answer. So that one is only good to look at, while there's no other.
+      repos: new Map([...all].filter(([, repo]) => repo.turn === newest.turn || newest.problem).map(([slug, repo]) => [slug, { ...repo, isOld: repo.turn < newest.turn }]))
     }
     const inUse = new Set([...this.seen.values()].flatMap((item) => this.everyPullOf(item)).map(listOf))
     for (const key of this.lists.keys()) if (!inUse.has(key)) this.lists.delete(key)
@@ -392,7 +449,8 @@ export class Session {
   /**
    * What a pull request adds is what the other branch doesn't have. When that isn't here as it is on GitHub, only
    * GitHub can tell, and this asks it before anybody sees the pull request. The same goes for what a merge took along
-   * from another one. About the same commits, the answer never changes.
+   * from another one, for what else there is next to a commit from a review, and for whether one that ended had what's
+   * still on its branch here. About the same commits, the answer never changes.
    */
   async askLists(repos) {
     const wanted = new Map()
@@ -400,7 +458,8 @@ export class Session {
       const every = this.everyPullOf(item, repos)
       const pulls = every.filter((pull) => !pull.isFurther && pull.head && pull.baseHead)
       const isHere = await hasCommits(item.repo.folder, pulls.flatMap(({ head, baseHead }) => [head, baseHead]))
-      const unclear = pulls.filter(({ head, baseHead }) => isHere(head) && !isHere(baseHead))
+      const names = new Set(item.looks.flatMap(({ look }) => look.branches).flatMap(({ name, upstream }) => [name, upstream?.name]))
+      const unclear = pulls.filter((pull) => (isHere(pull.head) ? !isHere(pull.baseHead) : this.reviewed.has(pull.head) || (!isOpen(pull) && names.has(pull.branch))))
       const takers = every.filter((pull) => pull.state === 'merged' && !isAtGoal(item.looks[0].look, pull)).flatMap((pull) => takersOf(pull, every))
       for (const pull of [...unclear, ...takers]) if (!this.lists.has(listOf(pull))) wanted.set(listOf(pull), pull)
     }
@@ -429,6 +488,9 @@ export class Session {
   /**
    * The pull requests of a repository, with the names of the remotes here that each one comes from and goes to. The ones
    * with `isFurther` are only here because another one goes into their branch.
+   *
+   * Somebody else's copy of the repository can have a branch with the same name. What comes from a place that isn't a
+   * remote here only counts when it's the person's own, or when somebody reviewed it here.
    */
   everyPullOf({ looks }, answers = this.pulls.repos) {
     // GitHub still knows a repository under its old name, so two remotes can be the same one.
@@ -443,12 +505,11 @@ export class Session {
     // stranger's copy, GitHub's command line gives the branch an address instead of a remote.
     const addresses = looks.flatMap(({ look }) => look.branches.flatMap(({ upstream, pushRemote }) => [upstream?.remote, pushRemote])).filter((remote) => remote && gitHubRepo(remote))
     const sources = [...remotes.map(({ name, pushUrl }) => ({ name, repo: nameOf(pushUrl) })), ...addresses.map((address) => ({ name: address, repo: nameOf(address) }))]
-    // Somebody else's copy of the repository can have a branch with the same name.
     return [...repos.values()]
       .flatMap(({ name, mainBranch, pulls, further, remotes: toRemotes, isOld = false }) => [...pulls, ...(further?.pulls ?? []).map((pull) => ({ ...pull, isFurther: true }))]
         .map((pull) => ({ ...pull, repo: name, isOld: isOld || Boolean(pull.isOld), isIntoMain: pull.into === mainBranch, toRemotes, fromRemotes: sources.filter(({ repo }) => repo && repo === pull.from?.toLowerCase()).map((source) => source.name) })))
-      .filter(({ fromRemotes }) => fromRemotes.length)
       .map((pull) => ({ ...pull, commits: this.lists.get(listOf(pull)) ?? null }))
+      .filter(({ fromRemotes, isOwn, head, commits }) => fromRemotes.length || isOwn || [head, ...(commits ?? [])].some((id) => this.reviewed.has(id)))
   }
 }
 

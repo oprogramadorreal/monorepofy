@@ -153,15 +153,26 @@ test('Git also finds what was squashed on the way', async () => {
   assert.deepEqual(await after(lower(merged(4000))), ['success', 'Merged'])
 })
 
-test('a branch for a release takes work like the main one does', async () => {
-  const { folder, top } = newStack()
-  for (const into of ['develop', 'release/2.0', 'releases/2026-12', 'release-2.0', '2.x', 'v3']) {
-    const { next, asked } = await said(folder, [top({ into, ...merged(5000) })])
-    assert.deepEqual([next, asked.length], [['success', 'Merged', ''], 2], into)
-  }
-  for (const into of ['release-notes', 'v3-login', 'login/2.0']) assert.equal((await said(folder, [top({ into, ...merged(5000) })])).next[0], 'neutral', into)
+test('only the main branch and the ones that everybody shares are where work belongs, whatever else is in a name', async () => {
+  const { folder, top, lower } = newStack()
+  const shared = await said(folder, [top({ into: 'develop', ...merged(5000) })])
+  assert.deepEqual([shared.next, shared.asked.length], [['success', 'Merged', ''], 2])
   // GitHub knows which one it is, whatever this computer thinks.
   assert.deepEqual((await said(folder, [top({ into: 'next', ...merged(5000) })], { mainBranch: 'next' })).next, ['success', 'Merged', ''])
+  const versions = ['release/2.0', 'releases/2026-12', 'release-2.0-rc1', '2.x', 'v3']
+  for (const into of [...versions, '12345', 'release/stock', 'release-notes', 'v3-login', 'login/2.0']) {
+    const [mine, theirs] = [top({ into, ...merged(5000) }), (more) => lower({ branch: into, ...more })]
+    const nextWith = async (...pulls) => (await said(folder, [mine, ...pulls], { commits: { 1: [merges[2]] } })).next
+    const alone = await said(folder, [mine])
+    assert.deepEqual([alone.next, alone.isFinished, alone.asked.at(-1)], [['neutral', 'Merged', `It went into ${into}, not into main.`], true, `example/api: ${into}`])
+    assert.deepEqual(await nextWith(theirs()), ['neutral', `api #2 is only in ${into}`, 'api #1 has to be merged too.'])
+    assert.deepEqual(await nextWith(theirs(merged(6000))), ['success', 'Merged', ''], into)
+    // A release can go into the main one again and again, so nobody has to do anything about it now.
+    const late = versions.includes(into) ? ['neutral', 'Merged', `It went into ${into}, not into main.`] : ['neutral', `api #2 is only in ${into}`, 'api #1 was merged before that, so it needs another pull request.']
+    assert.deepEqual(await nextWith(theirs(merged(4000))), late)
+    const { next: [, title] } = await said(folder, [top({ into }), theirs(merged(4000))])
+    assert.equal(title, versions.includes(into) ? 'api #2 is ready to merge' : 'Change where api #2 goes')
+  }
 })
 
 test('what waits for something waits until that is all the way in', async () => {

@@ -9,19 +9,18 @@ const AT_ONCE = 12
 let running = 0
 const waiting = []
 
-/** What this process was started with must not decide which repository Git looks at, or what an answer looks like. */
-const LEFT_OUT = [
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS',
-  'GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS', 'CLICOLOR_FORCE', 'GH_FORCE_TTY'
-]
+/**
+ * What this process was started with must not decide which repository Git looks at, how it reads a question, or what an
+ * answer looks like. There are many of these names and every Git can bring new ones, so none of them stays except the
+ * ones that say where Git and the person's own settings are.
+ */
+const LEFT_OUT = /^GIT_(?!(EXEC_PATH|CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+))$)|^(CLICOLOR_FORCE|GH_FORCE_TTY)$/i
 
 /** No prompts, nothing written to a repository, and nothing fetched behind anyone's back. */
-function environment() {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', LC_ALL: 'C' }
-  for (const name of LEFT_OUT) delete env[name]
-  return env
-}
+const environment = () => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !LEFT_OUT.test(name))),
+  GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', LC_ALL: 'C'
+})
 
 /** Where these programs usually are, for when Orca wasn't started from a terminal and doesn't know. */
 const USUAL_PLACES = process.platform === 'win32'

@@ -206,7 +206,7 @@ test('an approval counts for the same commit in every workspace', async () => {
   }
   for (const from of [folder, root, look.root]) assert.equal(await about(from), 'Approved by Codex. Exactly as it is now.')
   commit(look.web, { 'more.js': 'x\n' })
-  for (const from of [folder, root, look.root]) assert.equal(await about(from), 'Changed after the approval. Codex approved an older version of web.')
+  for (const from of [folder, root, look.root]) assert.equal(await about(from), "Changed after the approval. The version of web that Codex approved is in the pull request, and not what's here now.")
 })
 
 test('a review in the second workspace is about the pull request there', async () => {

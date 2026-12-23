@@ -7,7 +7,7 @@ import { asSeen, commit, git, isThere, manyRepos, newFolder, newRepo, newTask, r
 
 const { readTab } = tab
 const shown = { id: 'task:login', parts: ['api\nlogin\n'], part: 'api\nlogin\n', path: 'app.js' }
-const writeTab = (folder, what) => tab.writeTab(asSeen(folder), what)
+const writeTab = (folder, what, names) => tab.writeTab(asSeen(folder, names), what)
 
 test('the tab knows what to show, and Git never sees its file', async () => {
   const [folder] = [manyRepos('api')]
@@ -32,7 +32,7 @@ test('a file that anybody could have written is not taken for granted', () => {
 test('nothing stays behind when Orca deletes a task folder', async () => {
   const folder = manyRepos('api', 'web')
   const root = newTask(folder, 'login', ['api', 'web'])
-  assert.equal(await writeTab(root, shown), join(root, 'api', '.orca', 'monorepofy', 'Review.monorepofy'))
+  assert.equal(await writeTab(root, shown, ['api', 'web']), join(root, 'api', '.orca', 'monorepofy', 'Review.monorepofy'))
   // This is what Orca does, and neither Git nor the computer agrees to it when there's anything left.
   for (const name of ['api', 'web']) git(join(folder, name), 'worktree', 'remove', join(root, name))
   rmSync(join(root, '.orca-task-folder.json'))
@@ -87,6 +87,11 @@ test('asks Git each time, because somebody can add the file after it was written
   commit(root)
   await refuses(root)
   assert.equal(git(root, 'status', '--porcelain'), '')
+  // Whoever started this can have told Git to read questions in another way.
+  for (const name of ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS']) {
+    process.env[name] = '1'
+    await refuses(root).finally(() => delete process.env[name])
+  }
   // Then it's gone from the folder, and Git still has it.
   rmSync(join(root, '.orca'), { recursive: true })
   await refuses(root)
@@ -129,7 +134,7 @@ test('never writes through a link', async (t) => {
   const task = newTask(folder, 'login', ['team/api', 'web'])
   renameSync(join(task, 'team'), join(newFolder(), 'team'))
   link(join(task, 'team'))
-  assert.equal(await writeTab(task, shown), join(task, 'web', tabFile))
+  assert.equal(await writeTab(task, shown, ['team/api', 'web']), join(task, 'web', tabFile))
   assert.ok(!isThere(join(elsewhere, 'api/.orca')))
 
   // The workspace itself can be one, when somebody opened it that way. But not since the last look.
@@ -139,8 +144,52 @@ test('never writes through a link', async (t) => {
   assert.equal(await tab.writeTab(at, shown), join(opened, tabFile))
   rmSync(opened)
   link(opened, other)
-  await assert.rejects(tab.writeTab(at, shown), /isn't where it was/)
+  await assert.rejects(tab.writeTab(at, shown), /isn't the same folder/)
   assert.ok(!isThere(join(other, '.orca')))
+})
+
+test("another worktree in the same place isn't what somebody looked at", async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const there = join(folder, 'api-login')
+  const add = (branch, path = there) => git(api, 'worktree', 'add', '-qb', branch, path)
+  const moveAway = (path) => git(api, 'worktree', 'move', path, join(newFolder(), 'api'))
+  const isRefused = async (at, checkout = there) => {
+    await assert.rejects(tab.writeTab(at, shown), /isn't the same folder/)
+    assert.ok(!isThere(join(checkout, '.orca')))
+  }
+  add('login')
+  const first = asSeen(there)
+  // Whatever people and agents do in there, it's still the same one.
+  commit(there, { 'login.js': 'x\n' })
+  git(there, 'switch', '-qc', 'login-ui')
+  write(there, 'new.txt', 'x\n')
+  git(api, 'gc', '-q')
+  assert.equal(await tab.writeTab(first, shown), join(there, tabFile))
+  moveAway(there)
+  add('second')
+  await isRefused(first)
+  // Now Git calls the next one like the one before.
+  const second = asSeen(there)
+  git(api, 'worktree', 'remove', '--force', there)
+  add('third')
+  await isRefused(second)
+  // And now the folder itself stays too.
+  const third = asSeen(there)
+  for (const name of readdirSync(there)) rmSync(join(there, name), { recursive: true })
+  git(api, 'worktree', 'prune')
+  add('fourth')
+  await isRefused(third)
+
+  // In a task folder, the file is in one of its checkouts.
+  const task = newTask(folder, 'stores', ['api', 'web'])
+  const at = asSeen(task, ['api', 'web'])
+  assert.equal(await tab.writeTab(at, shown), join(task, 'api', tabFile))
+  moveAway(join(task, 'api'))
+  add('fifth', join(task, 'api'))
+  await isRefused(at, join(task, 'api'))
+  // When nobody saw the first one, because Git can't read it, there's still the second.
+  assert.equal(await writeTab(task, shown, ['web']), join(task, 'web', tabFile))
 })
 
 test("never writes through a link that somebody put where it writes first", async (t) => {

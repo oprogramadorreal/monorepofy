@@ -1,5 +1,6 @@
 // Every call to Orca's command line goes through this file, so an Orca update has one place to break.
 import { existsSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { run } from './run.mjs'
@@ -50,17 +51,23 @@ export async function projectsInOrca() {
   const [projects, repos] = await Promise.all([ask(['project', 'list']), ask(['repo', 'list'])])
   if (!projects || !repos) return null
   const here = (repos.repos ?? []).filter(({ connectionId, executionHostId }) => !connectionId && isLocal(executionHostId))
-  // Git and Windows don't use the same slashes, and this compares many paths as text later.
-  const folderOf = new Map(here.map(({ id, path }) => [id, resolve(path)]))
-  return (projects.projects ?? []).flatMap(({ id, displayName, kind, sourceRepoIds = [], members = [] }) => {
+  const folderOf = new Map(await Promise.all(here.map(async ({ id, path }) => [id, await realOf(path)])))
+  const found = await Promise.all((projects.projects ?? []).map(async ({ id, displayName, kind, sourceRepoIds = [], members = [] }) => {
     const folder = sourceRepoIds.map((source) => folderOf.get(source)).find(Boolean)
-    const git = members
+    const git = await Promise.all(members
       .filter((member) => member.kind === 'git' && isLocal(member.sourceHostId))
-      .map((member) => ({ name: member.displayName, folder: member.sourcePath ? resolve(member.sourcePath) : folderOf.get(member.repoId), remote: member.defaultRemote ?? null, base: member.defaultBaseBranch ?? null, about: member.description ?? null }))
-      .filter((member) => member.folder)
-    return folder && (git.length || kind === 'folder') ? [{ id, name: displayName, folder, members: git.length ? git : null }] : []
-  })
+      .map(async (member) => ({ name: member.displayName, folder: member.sourcePath ? await realOf(member.sourcePath) : folderOf.get(member.repoId), remote: member.defaultRemote ?? null, base: member.defaultBaseBranch ?? null, about: member.description ?? null })))
+    const there = git.filter((member) => member.folder)
+    return folder && (there.length || kind === 'folder') ? { id, name: displayName, folder, members: there.length ? there : null } : null
+  }))
+  return found.filter(Boolean)
 }
+
+/**
+ * A folder can be behind a link, and Git and Windows don't use the same slashes. Everything that's known about a project
+ * is about the real folders, and this compares many of them as text later.
+ */
+const realOf = (path) => realpath(path).catch(() => resolve(path))
 
 /** Shows the panel in the right sidebar. An installed plugin and a folder in development have other names. */
 export async function openPanel() {

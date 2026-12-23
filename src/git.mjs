@@ -1,9 +1,10 @@
 // What Git says about the repositories in a folder. Everything here only reads: no fetch, no index
 // refresh, nothing written to a repository.
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { filesIn, isMoved, whereIs } from './disk.mjs'
+import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
 import { byPath, namesOf } from './paths.mjs'
 import { LONG_LIVED, readRepository, remotesIn, settingsOf, withoutRemote } from './repository.mjs'
@@ -22,8 +23,8 @@ async function git(cwd, args, input) {
 }
 
 /**
- * The same for a question about the files in a folder that somebody looked at. When it leads somewhere else by now,
- * the answer would be about somebody else's files. `at` is as in `isMoved`.
+ * The same for a question about the files in a folder that somebody looked at. When something else is there by now, the
+ * answer would be about somebody else's files. `at` is as in `isMoved`.
  */
 async function gitHere(at, args, input) {
   const answer = isMoved(at) ? null : await git(at.folder, args, input)
@@ -36,11 +37,13 @@ const MOST_LETTERS = 50_000_000
 let letters = 0
 /** By folder, what Git said no to: two commits have nothing in common. That changes when more of their history comes. */
 const denied = new Map()
-async function gitOnce(cwd, args) {
+/** With `read`, what this makes of the answer is all that stays. */
+async function gitOnce(cwd, args, read = (text) => text) {
   const key = [cwd, ...args].join('\0')
   if (answers.has(key)) return answers.get(key)
   if (denied.get(cwd)?.has(key)) return null
-  const { error, stdout: answer } = await run('git', [...ONLY_LOOK, ...args], { cwd })
+  const { error, stdout } = await run('git', [...ONLY_LOOK, ...args], { cwd })
+  const answer = error ? null : read(stdout)
   // With any other number, it couldn't find out.
   if (error?.code === 1) denied.set(cwd, new Set([...(denied.get(cwd) ?? []), key]))
   // Somebody else can have asked the same in the meantime.
@@ -119,9 +122,9 @@ export function readStatus(text) {
 
 /** One look at a repository, or null when Git can't read it. */
 export async function lookAt(folder, chosen = {}) {
-  forgetMissing(folder)
   /** Everything that somebody reads from this folder later is only about what's here now. */
-  const at = { folder, real: whereIs(folder) }
+  const at = { folder, identity: identityOf(folder) }
+  forgetMissing(at)
   const [status, known] = await Promise.all([
     gitHere(at, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
     readRepository(folder, chosen)
@@ -133,7 +136,8 @@ export async function lookAt(folder, chosen = {}) {
   if (!repository) return null
   const disk = filesIn(at)
   const files = await withLfs(repository, now.files, disk)
-  return { ...repository, ...at, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
+  // Without this, some of it could be about one folder and the rest about another one.
+  return isMoved(at) ? null : { ...repository, ...at, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
 }
 
 /**
@@ -202,7 +206,8 @@ async function askRepository(folder, { branch, head }, chosen) {
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
   const usual = ['main', 'master', 'trunk', 'develop'].find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
-  return { folder, gitFolder: join(folder, '.git'), isLinked: false, isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, madeOn: async () => [], madeFrom: async () => null, mergedInto: async () => null, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, mergesInto: async () => [] }
+  return { folder, gitFolder: join(folder, '.git'), isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
 
 // ---- What a branch is compared with ------------------------------------------------------------
@@ -329,6 +334,8 @@ const linesOf = (text) => (text ?? '').split('\n').filter(Boolean)
 
 /** The same for when one is enough, as Git picks it. Null when they have nothing in common. */
 export const mergeBase = async (folder, a, b) => (await mergeBases(folder, a, b))[0] ?? null
+/** Whether a commit is part of what leads to another one. */
+export const isBefore = async (folder, a, b) => (await mergeBase(folder, a, b)) === a
 
 /**
  * The commit where some work left one of these others. In a repository with a develop branch, that can be
@@ -367,9 +374,48 @@ export async function startOfPull(look, head, pull) {
 async function startsOf(folder, { isHere, head, commits }) {
   if (!isHere || !commits) return []
   if (!commits.length) return [head]
-  const parents = commits.includes(head) ? await gitOnce(folder, ['log', '--no-walk=unsorted', '--no-show-signature', '--format=%P', ...commits, '--']) : null
-  const before = [...new Set((parents ?? '').split(/\s+/))].filter((id) => id && !commits.includes(id))
+  const parents = commits.includes(head) ? await parentsOf(folder, commits) : []
+  const before = [...new Set(parents)].filter((id) => !commits.includes(id))
   return before.length < 2 ? before : linesOf(await gitOnce(folder, ['merge-base', '--independent', ...before]))
+}
+
+const parentsOf = async (folder, commits) => (await gitOnce(folder, ['log', '--no-walk=unsorted', '--no-show-signature', '--format=%P', ...commits, '--']))?.split(/\s+/).filter(Boolean) ?? []
+
+/** Whether two commits have exactly the same files. */
+export async function hasSameFiles(folder, a, b) {
+  const [first, second] = linesOf(await gitOnce(folder, ['rev-parse', `${a}^{tree}`, `${b}^{tree}`]))
+  return Boolean(first) && first === second
+}
+
+/**
+ * Whether some work has a change that another commit doesn't have. After somebody wrote it again, it's still the same
+ * change. A merge only has one of its own when somebody did something in the middle of it. When Git doesn't answer,
+ * nobody can say that there's nothing more.
+ */
+export async function hasMoreThan(folder, { base, head }, other) {
+  const [changes, merges] = await Promise.all([
+    gitOnce(folder, ['cherry', other, head, base]),
+    gitOnce(folder, ['log', '--merges', '--cc', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=', head, ...notIn(base), '--'])
+  ])
+  return changes === null || merges === null || /^\+/m.test(changes) || merges.trim() !== ''
+}
+
+/** Whether one commit alone changes exactly what some work does. After a squash, all of it is in one. */
+export async function isAllIn(folder, { base, head }, id) {
+  const [all, one] = await Promise.all([changeFrom(folder, base, head), changeFrom(folder, `${id}^`, id)])
+  return all !== null && all === one
+}
+
+/** What's different between two commits, as a mark that stays the same when somebody does it again somewhere else. */
+const changeFrom = (folder, a, b) => gitOnce(folder, ['diff-tree', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', a, b],
+  // The rest of a file can be another one there, so where in it something is doesn't count.
+  (text) => createHash('sha1').update(text.replace(/^(index |@@ ).*\n/gm, '')).digest('hex'))
+
+/** The newest commit of a branch that somebody merged here, see `mergesInto`. Null when that merge brought several of them. */
+export async function tipOfMerged(folder, { head, isForward }) {
+  if (isForward) return head
+  const [, tip, ...others] = await parentsOf(folder, [head])
+  return tip && !others.length ? tip : null
 }
 
 /** How many commits each of two commits has that the other one doesn't. Null when one isn't on this computer. */
@@ -400,10 +446,16 @@ export async function writtenAgain(folder, { base, end }, head) {
   return again.length ? { base: again.at(-1).parent, end: again[0].id } : null
 }
 
-/** Which commits a repository has, by its folder. The ones that it doesn't have can come with the next fetch. */
+/**
+ * Which commits a repository has, by its folder. The ones that it doesn't have can come with the next fetch, and another
+ * repository in the same place has others.
+ */
 const commitsHere = new Map()
-function forgetMissing(folder) {
+const identities = new Map()
+function forgetMissing({ folder, identity }) {
   denied.delete(folder)
+  if (identities.get(folder) !== identity) commitsHere.delete(folder)
+  identities.set(folder, identity)
   const known = commitsHere.get(folder) ?? new Map()
   for (const [id, isHere] of known) if (!isHere) known.delete(id)
 }
@@ -521,7 +573,7 @@ export async function workOn(look, { base, starts = [base], head, isCheckedOut }
   const work = { base: from, head, commits, otherCommits: others?.split('\n').filter(Boolean) ?? [], inCommits, files: inCommits }
   if (loose.length) {
     const disk = filesIn(look)
-    const mark = JSON.stringify([look.real, from, head, loose, loose.map(({ path }) => disk.mark(path))])
+    const mark = JSON.stringify([look.identity, from, head, loose, loose.map(({ path }) => disk.mark(path))])
     const key = `${folder}\n${from === head}`
     const known = looseWork.get(key)
     const files = known?.mark === mark ? known.files : await withLoose(look, from, inCommits, loose)
@@ -670,7 +722,7 @@ const isTooMuch = (text) => text.length > MOST_PATCH_BYTES || Buffer.byteLength(
 
 /**
  * What changed in one file, as a patch.
- * @param {{ folder: string, real: string }} at Where the file is: a look, or a piece of work.
+ * @param {{ folder: string, identity: string }} at Where the file is: a look, or a piece of work.
  * @param {number} context How many unchanged lines it shows around each change.
  * @returns {Promise<{ text: string, isTooLarge?: boolean, isBinary?: boolean, isLinked?: boolean, isMissing?: boolean }>}
  */

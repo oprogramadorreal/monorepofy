@@ -5,8 +5,8 @@ import { serve } from '../src/server.mjs'
 import { gitHub, orcaProjects } from './helpers.mjs'
 
 /** A server in this process, where GitHub has these pull requests. */
-export function startServer(folder, pulls = {}, { visibility } = {}) {
+export function startServer(folder, pulls = {}, { visibility, projects = async () => orcaProjects, patienceMs } = {}) {
   const [input, output] = [new PassThrough(), new PassThrough()]
-  serve({ input, output, folder, others: { ask: gitHub(pulls, { visibility }), projects: async () => orcaProjects, runs: async () => [] } })
+  serve({ input, output, folder, patienceMs, others: { ask: gitHub(pulls, { visibility }), projects, runs: async () => [] } })
   return { ...talkTo(input, output), input }
 }

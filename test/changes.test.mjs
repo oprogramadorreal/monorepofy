@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { groupWork, mergedTooSoon, nextInOrder, obstacles, stepsOf, waitsFor } from '../src/changes.mjs'
+import { approvalOf } from '../src/view.mjs'
 import { pull } from './helpers.mjs'
 import { described, original, piece, project, run, TASK, task, withEarlierFile } from './pieces.mjs'
 
@@ -67,11 +68,25 @@ test('puts together what was reviewed together, whatever the branches are called
   const pieces = [piece('api', 'login', { place: original }), piece('web', 'sign-in', { place: original })]
   const { changes: [change] } = groupWork({ pieces, project, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
   assert.deepEqual([change.title, names(change)], ['Fix the login', ['api run', 'web run']])
-  const approval = { state: 'current', commit: 'h', isPartial: false, isUnsure: false, isInPull: true }
+  const approval = { state: 'current', commit: 'h', isPartial: false, isUnsure: false, isInPull: true, where: 'here' }
   assert.deepEqual(change.parts.map((part) => part.approval), [approval, approval])
 })
 
 const asItWas = { head: 'h', branch: 'main', changes: {} }
+
+test('a review stays with the work that it was about when other branches are on top of that', () => {
+  const at = (...ids) => ({ head: ids[0], commits: ids.map((id) => ({ id, title: 'Do it', agents: [] })) })
+  const linesOf = (pieces) => groupWork({ pieces, project, runs: [run()] }).changes.map((change) => `${change.parts.map(({ branch }) => branch)}: ${approvalOf(change)?.title ?? 'not reviewed'}`).sort()
+  // The branch that was reviewed has another name now, so only the commit can tell.
+  const check = (renamed, onTop, expected) => {
+    const pieces = [piece('api', 'sign-in', renamed), piece('api', 'more', onTop)]
+    for (const all of [pieces, pieces.toReversed()]) assert.deepEqual(linesOf(all), ['more: not reviewed', `sign-in: ${expected}`])
+  }
+  check(at('h'), at('h2', 'h'), 'Approved by Codex')
+  check(at('h2', 'h'), at('h4', 'h3', 'h2', 'h'), 'Changed after the approval')
+  // It ends there on GitHub, although there's more here.
+  check({ ...at('h3', 'h2', 'h'), pull: pull({ number: 1, head: 'h' }), notInPull: 2, onlyInPull: 0 }, at('h4', 'h'), 'Changed after the approval')
+})
 
 test('while a task runs, what changed since it started is a guess', () => {
   const pieces = [
@@ -95,9 +110,9 @@ test('while a task runs, what changed since it started is a guess', () => {
 
 test('a running task finds what its lead described', () => {
   const pieces = ['api', 'docs', 'web'].map((repo) => piece(repo, repo === 'docs' ? 'typo' : 'login', { place: original }))
-  const found = (chats, { names: of = ['api', 'web'], createdAt = 3 } = {}) => {
-    const description = described({ updatedAt: 5, chats, repositories: of.map((name) => ({ name, branch: 'login', what: '', after: [] })) })
-    const running = run({ status: 'running', chat: 'mine', createdAt, rounds: [], start: { repos: { api: asItWas, docs: asItWas, web: asItWas } } })
+  const found = (chats, { names: of = ['api', 'web'], at = 5 } = {}) => {
+    const description = described({ updatedAt: 9, chats: chats.map((id) => ({ id, at })), repositories: of.map((name) => ({ name, branch: 'login', what: '', after: [] })) })
+    const running = run({ status: 'running', chat: 'mine', createdAt: 3, rounds: [], start: { repos: { api: asItWas, docs: asItWas, web: asItWas } } })
     return groupWork({ pieces, project, descriptions: [description], runs: [running] }).changes.map((change) => [change.title, Boolean(change.run), ...names(change)])
   }
   const together = [['Rename the seller', true, 'api described', 'docs since', 'web described']]
@@ -105,10 +120,18 @@ test('a running task finds what its lead described', () => {
   // Not every agent knows its own chat. Then it takes most of what changed.
   assert.deepEqual(found([]), together)
   assert.deepEqual(found([], { names: ['api'] }), [['Rename the seller', false, 'api described'], ['Fix the login', true, 'docs since', 'web since']])
-  // Somebody else described these, or the same chat did before it started on this task.
+  // Somebody else described these, or the same chat did before it started on this task. Others can still change them later.
   const apart = [['Rename the seller', false, 'api described', 'web described'], ['Fix the login', true, 'docs since']]
   assert.deepEqual(found(['other']), apart)
-  assert.deepEqual(found(['mine'], { createdAt: 9 }), apart)
+  assert.deepEqual(found(['mine'], { at: 2 }), apart)
+})
+
+test('a running task is about everything that its lead described since it started, and most of all about the last one', () => {
+  const said = (id, title, at, repo) => described({ id, title, updatedAt: 10 - at, chats: [{ id: 'mine', at }], repositories: [{ name: repo, branch: 'login', what: '', after: [] }] })
+  const running = run({ status: 'running', chat: 'mine', createdAt: 3, rounds: [], start: { repos: { api: asItWas, docs: asItWas, web: asItWas } } })
+  const descriptions = [said('a', 'Before', 2, 'shared'), said('b', 'First', 4, 'api'), said('c', 'Then', 6, 'web')]
+  const { changes } = groupWork({ pieces: ['api', 'docs', 'shared', 'web'].map((repo) => piece(repo, 'login', { place: original })), project, descriptions, runs: [running] })
+  assert.deepEqual(changes.map((change) => [change.title, Boolean(change.run), ...names(change)]), [['Before', false, 'shared described'], ['First', true, 'api described'], ['Then', true, 'docs since', 'web described']])
 })
 
 test('an approval is only for the commits of the round that got it', () => {
@@ -133,6 +156,20 @@ test('an approval is only for the commits of the round that got it', () => {
   assert.deepEqual(approval({}, [{ number: 1, result: 'blocked', commits: both }, { number: 2, result: 'approved', commits: [both[0]].map((item) => ({ ...item, id: 'h' })) }]), { api: 'current', web: 'outside' })
 })
 
+test('an approval was also for what nobody sees in the change anymore', () => {
+  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'login', base: 'b' }))
+  const textWith = (api, more) => {
+    const descriptions = [described({ repositories: [{ name: 'web', branch: 'login', what: '', after: [] }], ...more })]
+    const { changes: [change] } = groupWork({ pieces: [piece('api', 'login', api), piece('web', 'login')], project, descriptions, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
+    return [change.parts.map(({ repo }) => repo).join(', '), approvalOf(change).text]
+  }
+  // Somebody threw its work away. That's a question, unless an agent said that it isn't part of this.
+  const thrownAway = { head: 'b', commits: [], files: [], isEmpty: true }
+  assert.deepEqual(textWith(thrownAway), ['api, web', 'Codex approved an older version of api.'])
+  assert.deepEqual(textWith(thrownAway, { without: ['api'] }), ['web', "It was also for api, which isn't here anymore."])
+  assert.deepEqual(textWith({}, { without: ['api'] }), ['api, web', 'Exactly as it is now.'])
+})
+
 test("an approval says when there's earlier work that nobody looked at, however long the branch is", () => {
   const isPartial = (more) => groupWork({ pieces: [piece('api', 'login', { place: original, ...more })], project, runs: [run()] }).changes[0].parts[0].approval.isPartial
   const [newest] = piece('api').commits
@@ -150,6 +187,10 @@ test('files from before a task stay loose, and keep nothing from being finished'
   const { changes: [change], notOnABranch } = groupWork({ pieces, project, runs: [run()] })
   assert.deepEqual([change.isFinished, change.parts[0].uncommitted, change.parts[0].files.map(({ path }) => path)], [true, 0, ['app.js']])
   assert.deepEqual(notOnABranch.map(({ repo, branch, uncommitted, commits, files }) => [repo, branch, uncommitted, commits.length, files.map(({ path }) => path)]), [['api', 'login', 1, 0, ['notes.txt']]])
+  // Another workspace can stand for this one. That one doesn't have the file.
+  const copy = piece('api', 'look', { ...merged, place: original })
+  const both = groupWork({ pieces: [copy, piece('api', 'login', { ...merged, ...withEarlierFile('login-1a2b'), place: task(), uncommitted: 1 })], project, runs: [run()] })
+  assert.deepEqual([both.changes.map((item) => item.parts.map(({ branch }) => branch)), both.notOnABranch.map(({ branch, files }) => [branch, files.map(({ path }) => path)])], [[['look']], [['login', ['notes.txt']]]])
   // Without the task, nobody knows better than that the file belongs to this branch.
   const alone = groupWork({ pieces, project })
   assert.deepEqual([alone.changes[0].isFinished, alone.changes[0].parts[0].uncommitted, alone.notOnABranch], [false, 1, []])
@@ -175,6 +216,28 @@ test('counts who goes first', () => {
   const steps = (list) => Object.fromEntries(stepsOf(list))
   assert.deepEqual(steps(parts(['web', ['api']], ['docs', ['web', 'api']], ['api', ['shared']], ['shared'])), { shared: 1, api: 2, web: 3, docs: 4 })
   assert.deepEqual(steps(parts(['web', ['api']], ['docs', ['api']], ['api'])), { api: 1, web: 2, docs: 2 })
+})
+
+test('an order goes on through another change', () => {
+  /** The order was shop, api, web, docs. Then somebody described api apart from that, and it can wait for something new. */
+  const changesWith = (states = {}, { needsCore = false } = {}) => {
+    const pieces = ['shop', 'api', 'web', 'docs', 'core'].map((repo, index) => piece(repo, 'login', { pull: pull({ number: index + 1, state: states[repo] ?? 'open' }), notInPull: 0, onlyInPull: 0 }))
+    const say = (id, updatedAt, order) => described({ id, title: id, updatedAt, repositories: Object.entries(order).map(([name, after]) => ({ name, branch: 'login', what: '', after })) })
+    const descriptions = [say('Release', 1, { shop: [], api: ['shop'], web: ['api'], docs: ['web'] }), say('Billing', 2, { api: needsCore ? ['core'] : [], ...(needsCore && { core: [] }) }), say('Core', 3, { core: [] })]
+    return groupWork({ pieces, project, descriptions }).changes
+  }
+  const orderIn = (changes, title) => {
+    const { parts } = changes.find((change) => change.title === title)
+    return parts.map(({ step, repo, after, before }) => `${step}. ${repo} after ${[...parts.filter(({ id }) => after.includes(id)), ...before].map((part) => part.repo).join(', ') || 'nothing'}`)
+  }
+  assert.deepEqual(orderIn(changesWith(), 'Release'), ['1. shop after nothing', '2. web after shop, api', '3. docs after web'])
+  assert.deepEqual(orderIn(changesWith(), 'Billing'), ['1. api after shop'])
+  // Somebody merged it too soon. What needs it needs the rest all the same.
+  const early = changesWith({ api: 'merged' })
+  assert.deepEqual(orderIn(early, 'Release'), ['1. shop after nothing', '2. web after shop', '3. docs after web'])
+  assert.deepEqual(early.map((change) => [change.title, change.isFinished, mergedTooSoon(change).length]), [['Core', false, 0], ['Billing', false, 1], ['Release', false, 0]])
+  assert.deepEqual(orderIn(changesWith({ shop: 'merged', api: 'merged' }, { needsCore: true }), 'Release'), ['1. shop after nothing', '2. web after shop, core', '3. docs after web'])
+  assert.deepEqual(orderIn(changesWith({ shop: 'merged', api: 'merged', core: 'merged' }, { needsCore: true }), 'Release'), ['1. shop after nothing', '2. web after shop', '3. docs after web'])
 })
 
 test('knows whose turn it is, and what was merged too soon', () => {

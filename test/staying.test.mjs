@@ -103,6 +103,48 @@ test('an approval knows every repository that it was for, also after somebody wr
   assert.deepEqual(await now(), { lines: both, loose: [], approval: changed, next: ['On main', 'In every repository.'], isFinished: true })
 })
 
+test('when somebody writes approved work again that was pushed, it says where the approved version is', async () => {
+  const folder = manyRepos('api', 'web')
+  const [api, web] = ['api', 'web'].map((name) => join(folder, name))
+  const { approve } = newTaskIn(folder, ['api', 'web'])
+  commit(api, { 'login.js': 'x\n' })
+  const first = commit(web, { 'form.js': 'x\n' })
+  const approved = commit(web, { 'button.js': 'x\n' })
+  approve('api', 'web')
+  for (const repo of [api, web]) push(repo, 'main')
+  const session = openSession(folder, { 'example/api': [], 'example/web': [] })
+  const now = async () => {
+    await session.look()
+    await session.askGitHub()
+    const { changes: [change] } = session.found
+    return { lines: linesOf(session.found), loose: looseIn(session.found), approval: approvalOf(change).text, next: nextIn(session.found)[0], isFinished: change.isFinished }
+  }
+  const lines = [['api main run login.js in original', 'web main run button.js,form.js in original']]
+  const pushed = { lines, loose: [], approval: 'Exactly as it is now.', next: 'On main', isFinished: true }
+  assert.deepEqual(await now(), pushed)
+  write(web, 'button.js', 'y\n')
+  git(web, 'commit', '-qa', '--amend', '-m', 'Show another button')
+  const again = { lines, loose: [], approval: "The version of web that Codex approved is on origin/main, and not what's here now.", next: 'Push web', isFinished: false }
+  assert.deepEqual(await now(), again)
+  // Also after somebody else pushed more, and with something new on top.
+  const mine = headOf(web)
+  git(web, 'reset', '-q', '--hard', approved)
+  commit(web, { 'theirs.js': 'x\n' })
+  push(web, 'main')
+  git(web, 'reset', '-q', '--hard', mine)
+  commit(web, { 'later.js': 'x\n' })
+  assert.deepEqual(await now(), { ...again, loose: ['web later.js'] })
+  // Only behind, it's nothing new, whatever came with it.
+  git(web, 'reset', '-q', '--hard', first)
+  assert.deepEqual(await now(), pushed)
+  commit(web, { 'later.js': 'x\n' })
+  assert.deepEqual(await now(), { ...pushed, loose: ['web later.js'] })
+  // Once it's pushed, the first version isn't anywhere anymore.
+  git(web, 'reset', '-q', '--hard', mine)
+  push(web, 'main')
+  assert.deepEqual(await now(), { ...pushed, approval: 'Codex approved an older version of web.' })
+})
+
 test("approved work that's gone keeps the change from looking approved or done", async () => {
   const folder = manyRepos('api', 'web')
   const [api, web] = ['api', 'web'].map((name) => join(folder, name))

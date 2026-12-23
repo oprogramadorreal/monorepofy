@@ -6,7 +6,7 @@ import test from 'node:test'
 import { groupWork } from '../src/changes.mjs'
 import { approvalOf, cardOf, nextOf, notesOf, reasonOf } from '../src/view.mjs'
 import { startServer } from './agents.mjs'
-import { commit, git, manyRepos, newTask, openSession, pull, push } from './helpers.mjs'
+import { commit, git, manyRepos, newTask, openSession, pull, push, saveRun } from './helpers.mjs'
 import { described, piece, project, run, TASK, task } from './pieces.mjs'
 
 const open = (number, more = {}) => ({ pull: pull({ number, isOurs: true, ...more }), notInPull: 0, onlyInPull: 0 })
@@ -120,14 +120,16 @@ function newWork() {
   const { call } = startServer(root, pulls)
   let last = 0
   return {
-    pulls, call,
+    root, pulls, call, session,
     say: (title, ...repositories) => call('describe_change', { ...(title && { title }), repositories }),
-    openPull(name, branch) {
+    /** `as` is the name on GitHub. For another one than here, this is what Orca leaves in a workspace for a pull request. */
+    openPull(name, branch, as = branch) {
       const repo = join(root, name)
       if (git(repo, 'branch', '--show-current') !== branch) git(repo, 'switch', '-qc', branch, '--no-track', 'main')
       const head = commit(repo, { [`${branch}.js`]: 'x\n' })
-      push(repo, branch)
-      pulls[`example/${name}`].push(pull({ number: ++last, branch, head, baseHead: git(repo, 'rev-parse', 'main'), from: `example/${name}`, repo: `example/${name}`, url: `https://github.com/example/${name}/pull/${last}`, createdAt: Date.now() }))
+      push(repo, branch, as)
+      if (as !== branch) for (const [key, value] of Object.entries({ base: head, remote: 'origin', merge: `refs/heads/${as}` })) git(repo, 'config', `branch.${branch}.${key}`, value)
+      pulls[`example/${name}`].push(pull({ number: ++last, branch: as, head, baseHead: git(repo, 'rev-parse', 'main'), from: `example/${name}`, repo: `example/${name}`, url: `https://github.com/example/${name}/pull/${last}`, createdAt: Date.now() }))
     },
     merge(...numbers) {
       for (const item of Object.values(pulls).flat()) if (numbers.includes(item.number)) Object.assign(item, { state: 'merged', endedAt: Date.now() + 1000 })
@@ -172,6 +174,86 @@ test('an agent goes from one thing to the next in the same task folder', async (
   assert.deepEqual(await look(), { 'Reset a password': ['api #3, web #4', 'Merge web #4 now'], 'Add a login': ['api #1, web #2', 'Merge web #2 now'] })
   merge(2, 4)
   assert.deepEqual(await look(), { 'Reset a password': ['api #3, web #4', 'Merged'], 'Add a login': ['api #1, web #2', 'Merged'] })
+})
+
+test('a branch that has another name on GitHub stays in its change, also after somebody deleted it here', async () => {
+  const { pulls, say, openPull, merge, removeTask, look } = newWork()
+  openPull('api', 'login')
+  openPull('web', 'login', 'add-a-login')
+  await say('Add a login', api, web)
+  const both = { 'Add a login': ['api #1, web #2', 'Merge api #1 first'] }
+  assert.deepEqual(await look(), both)
+  removeTask()
+  assert.deepEqual(await look(), both)
+  // Nobody hears about somebody else's without asking for it by its name.
+  pulls['example/web'][0].isOwn = false
+  assert.deepEqual(await look(), both)
+  pulls['example/web'][0].isOwn = true
+  merge(1)
+  assert.deepEqual(await look(), { 'Add a login': ['api #1, web #2', 'Merge web #2 now'] })
+  merge(2)
+  assert.deepEqual(await look(), { 'Add a login': ['api #1, web #2', 'Merged'] })
+})
+
+test('what somebody pushed stays in its change without a pull request, after its workspace is gone', async () => {
+  const { root, pulls, session, say, openPull, removeTask, look } = newWork()
+  openPull('api', 'login')
+  openPull('web', 'login', 'add-a-login')
+  const commits = ['api', 'web'].map((name) => ({ repo: name, id: pulls[`example/${name}`][0].head, branch: 'login', base: pulls[`example/${name}`][0].baseHead }))
+  // Nobody opened one for web.
+  pulls['example/web'] = []
+  await say('Add a login', api, web)
+  saveRun({ id: 'approves', workspace: root, status: 'approved', createdAt: Date.now(), rounds: [{ number: 1, result: 'approved', commits }] })
+  const now = async () => [await look(), ...session.found.changes.map((change) => approvalOf(change)?.text)]
+  const all = [{ 'Add a login': ['api #1, web #undefined', 'Open a pull request for web'] }, 'Exactly as it is now.']
+  assert.deepEqual(await now(), all)
+  removeTask()
+  assert.deepEqual(await now(), all)
+  const [{ parts }] = session.found.changes
+  assert.deepEqual(notesOf(parts[1], parts).map(({ text }) => text), ['Only on origin/add-a-login', 'Waits for api'])
+})
+
+for (const withReview of [false, true]) test(`nobody has to look at a branch that an agent left${withReview ? ' between two rounds of a review' : ''} and that is only on the remote`, async () => {
+  const { root, pulls, session, say, openPull, removeTask, look } = newWork()
+  openPull('api', 'login')
+  openPull('web', 'login')
+  await say('Add a login', api, web)
+  openPull('web', 'again')
+  await say(null, web)
+  const commitOf = ([first], branch) => ({ repo: first.from.split('/')[1], id: first.head, branch, base: first.baseHead })
+  const [[one], [before, after]] = [pulls['example/api'], pulls['example/web']]
+  const rounds = [['blocked', before, 'login'], ['approved', after, 'again']].map(([result, its, branch], index) => ({ number: index + 1, result, commits: [commitOf([one], 'login'), commitOf([its], branch)] }))
+  if (withReview) saveRun({ id: 'two-rounds', workspace: root, status: 'approved', createdAt: Date.now(), rounds })
+  pulls['example/web'] = []
+  await look()
+  assert.deepEqual(session.found.changes.map((change) => partsOf(change)), [['api login described', 'web again described'], ['web login name']])
+  removeTask()
+  assert.deepEqual(await look(), { 'Add a login': ['api #1, web #undefined', 'Open a pull request for web'] })
+  assert.deepEqual(session.found.changes.map((change) => [partsOf(change), approvalOf(change)?.text]), [[['api login described', 'web again described'], withReview ? 'Exactly as it is now.' : undefined]])
+})
+
+test('a review stays with what an agent described in the same task folder, also after somebody deleted that', async () => {
+  const { root, pulls, session, say, openPull, removeTask, look } = newWork()
+  for (const name of ['api', 'web']) openPull(name, 'login')
+  const commits = ['api', 'web'].map((name) => ({ repo: name, id: pulls[`example/${name}`][0].head, branch: 'login', base: pulls[`example/${name}`][0].baseHead }))
+  const review = (id, status, result) => saveRun({ id, workspace: root, status, createdAt: Date.now(), rounds: [{ number: 1, result, commits }] })
+  const now = async () => {
+    await look()
+    const [change] = session.found.changes
+    const { tone, title } = approvalOf(change) ?? {}
+    return [tone, title, nextOf(change).title]
+  }
+  review('approves', 'approved', 'approved')
+  await say('Add a login', api, web)
+  const approved = ['success', 'Approved by Codex', 'Merge api #1 first']
+  assert.deepEqual(await now(), approved)
+  removeTask()
+  assert.deepEqual(await now(), approved)
+  // The chats of these were in that folder too, so nobody goes on with them.
+  for (const [status, result] of [['starting', null], ['running', null], ['running', 'blocked']]) {
+    review('approves', status, result)
+    assert.deepEqual(await now(), ['neutral', 'The review ended without an approval', 'Merge api #1 first'])
+  }
 })
 
 test('an agent goes on with the same change on another branch', async () => {

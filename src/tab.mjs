@@ -2,10 +2,10 @@
 // the workspace. So there's one in .orca, which is Orca's own folder there. It says what to show.
 import { lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { isMoved } from './disk.mjs'
+import { isMoved, whereIs } from './disk.mjs'
 import { isRepository, isTracked } from './git.mjs'
 import { readIfThere, replaceFile } from './home.mjs'
-import { isInside, wayTo } from './paths.mjs'
+import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { readTask } from './project.mjs'
 
@@ -16,18 +16,19 @@ const IGNORE = `${OURS}*\n`
 
 /**
  * Says what the tab shows from now on. A tab that's open follows.
- * @param {{ folder: string, real: string }} at The folder of the workspace, and where it was at the last look, see `isMoved`.
+ * @param {{ folder: string, identity: string, checkouts: { folder: string, identity: string }[] }} at The folder of the
+ *   workspace and the checkouts of its project, as somebody saw them last, see `isMoved`.
  * @param {{ id: string, parts: string[], part?: string, path?: string }} shown
  * @returns {Promise<string>} The file.
  */
 export async function writeTab(at, shown) {
   const root = at.folder
-  const home = await homeOf(root)
-  const folder = join(home, FOLDER)
+  const home = await homeOf(at)
+  const folder = join(home.folder, FOLDER)
   checkFolder(folder)
-  await checkGit(folder, home)
+  await checkGit(folder, home.folder)
   // This comes last, because anybody can have moved something since.
-  checkWay(at, folder)
+  checkWay(at, home, folder)
   mkdirSync(folder, { recursive: true })
   if (readIfThere(join(folder, '.gitignore')) !== IGNORE) await replaceFile(join(folder, '.gitignore'), IGNORE)
   const file = join(folder, FILE)
@@ -36,9 +37,10 @@ export async function writeTab(at, shown) {
   return file
 }
 
-/** Nothing gets written outside of the workspace, and a link could lead anywhere on the computer. */
-function checkWay(at, folder) {
-  if (isMoved(at)) throw new Problem(`${at.folder} isn't where it was at the last look. Press “Look again” first.`)
+/** Nothing gets written outside of what somebody saw, and a link could lead anywhere on the computer. */
+function checkWay(at, home, folder) {
+  const other = [at, home].find(isMoved)
+  if (other) throw new Problem(`${other.folder} isn't the same folder as at the last look. Press “Look again” first.`)
   const link = linkOnTheWay(at.folder, folder)
   if (link) throw new Problem(`${link} is a link, so the review can't be opened there.`)
 }
@@ -68,12 +70,15 @@ async function checkGit(folder, home) {
 
 /**
  * Orca never deletes a task folder with a file in it that it doesn't know. But what Git ignores in a worktree
- * goes away together with it. So in a task folder, the file is in the first repository.
+ * goes away together with it. So in a task folder, the file is in the first repository that somebody saw there.
  */
-async function homeOf(root) {
-  if (isRepository(root)) return root
-  const task = await readTask(root)
-  return task?.checkouts.find((path) => isInside(path, root) && isRepository(path) && !linkOnTheWay(root, path)) ?? root
+async function homeOf(at) {
+  const { folder: root, checkouts } = at
+  const task = isRepository(root) ? null : await readTask(root)
+  // Git writes down where a checkout really is, and Orca how it got there.
+  const seenAt = (path) => checkouts.find(({ folder }) => isSame(whereIs(folder) ?? folder, whereIs(path) ?? path))
+  const first = task?.checkouts.find((path) => isInside(path, root) && isRepository(path) && !linkOnTheWay(root, path) && seenAt(path))
+  return first ? { folder: first, identity: seenAt(first).identity } : at
 }
 
 const lookAt = (path) => lstatSync(path, { throwIfNoEntry: false })

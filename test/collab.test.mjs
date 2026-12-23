@@ -23,6 +23,14 @@ test('reads the tasks that somebody asks for, the newest first', async () => {
   assert.deepEqual(runs.map(({ id, lead, reviewers }) => [id, lead, reviewers]), [['inside', 'Claude', ['Codex']], ['old', 'Claude', ['Codex']]])
 })
 
+test('knows where a folder was that is gone, also when somebody opened it through a link', async () => {
+  const [real, other] = [newFolder('tasks'), newFolder('links')]
+  const link = join(other, 'tasks')
+  symlinkSync(real, link, 'junction')
+  saveRun({ id: 'gone', workspace: join(link, 'login', 'api') })
+  assert.deepEqual((await runsIn(join(real, 'login'))).map(({ id, folder }) => [id, folder]), [['gone', join(real, 'login', 'api')]])
+})
+
 test('knows the commits of a round in the old format and in the new one', async () => {
   const folder = newFolder('shop')
   saveRun({ id: 'one', workspace: join(folder, 'api'), createdAt: 2, status: 'approved', rounds: [{ number: 1, result: 'approved', target: 'abc', branch: 'login', base: 'def' }] })

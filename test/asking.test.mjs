@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { describe } from '../src/descriptions.mjs'
 import { nextOf } from '../src/view.mjs'
 import { commit, git, gitHub, linesOf, manyRepos, newFolder, newRepo, openSession, pull, push } from './helpers.mjs'
@@ -128,6 +129,45 @@ test('asks GitHub again after a push, but not every time', async () => {
   assert.equal(await session.askGitHub({ now: at + 3000, isUrgent: true }), true)
   assert.equal(await session.askGitHub({ now: at + 70_000 }), true)
   assert.equal(times, 4)
+})
+
+test('the newest question counts, whichever answer comes first', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  git(api, 'switch', '-qc', 'login')
+  const head = commit(api, { 'login.js': 'x\n' })
+  const waiting = []
+  const session = openSession(folder, {}, { ask: (wanted) => new Promise((resolve) => waiting.push((more, { visibility = 'private', problem = null, only = null } = {}) => {
+    const some = wanted.filter(({ slug }) => !only || slug === only)
+    resolve(gitHub({ 'example/api': [pull({ branch: 'login', head, baseHead: git(api, 'rev-parse', 'main'), ...more })], 'example/web': [] }, { visibility })(some).then((answer) => ({ ...answer, problem })))
+  })) })
+  const failed = { checks: { state: 'failed', failed: [] } }
+  const next = () => nextOf(session.found.changes[0]).title
+  /** Asks this many times at once, and answers in the order that somebody gives. */
+  async function askAll(...answers) {
+    const asked = []
+    for (const _ of answers) {
+      asked.push(session.askGitHub({ isUrgent: true }))
+      while (waiting.length < asked.length) await sleep(5)
+    }
+    const [these, said] = [waiting.splice(0), []]
+    for (const { at, says } of answers.map((says, at) => ({ at, says })).sort((a, b) => a.says.after - b.says.after)) {
+      these[at](...says.with)
+      said.push([await asked[at], next()])
+    }
+    return said
+  }
+  await session.look()
+  // The first one passed, and then the checks failed.
+  assert.deepEqual(await askAll({ after: 2, with: [{}] }, { after: 1, with: [failed, { visibility: 'public' }] }), [[true, 'Checks failed in api #1'], [false, 'Checks failed in api #1']])
+  assert.equal(session.found.visibility.get('example/api'), 'public')
+  assert.equal(await session.askGitHub(), false)
+  assert.deepEqual(await askAll({ after: 1, with: [failed] }, { after: 2, with: [{}] }), [[true, 'Checks failed in api #1'], [true, 'api #1 is ready to merge']])
+  // When the newest one has no answer, an older one is still better than nothing. But nothing is ready because of that.
+  const lost = [{}, { problem: "GitHub didn't answer in time.", only: 'nobody' }]
+  assert.deepEqual(await askAll({ after: 2, with: [failed] }, { after: 1, with: lost }), [[true, 'No word from GitHub about api #1'], [true, 'Checks failed in api #1']])
+  assert.deepEqual(await askAll({ after: 3, with: [failed] }, { after: 2, with: [{}] }, { after: 1, with: lost }), [[true, 'Checks failed in api #1'], [true, 'No word from GitHub about api #1'], [true, 'No word from GitHub about api #1']])
+  assert.deepEqual([session.found.visibility.size, session.found.github.problem], [0, "GitHub didn't answer in time."])
 })
 
 test('keeps what GitHub said before when it does not answer, but nothing is ready because of that', async () => {

@@ -50,6 +50,26 @@ Next: Commit what's left in api. 1 file isn't in a commit yet.
 - GitHub didn't answer in time. What's here about pull requests can be old or missing.`)
 })
 
+test("an agent reads about every doubt, also about somebody else's work", () => {
+  const commits = [{ repo: 'api', id: 'approved', branch: 'login', base: 'b' }]
+  const about = (more) => report(foundWith([piece('api', 'login', { place: task(), pull: pull({ head: 'h' }), notInPull: 0, onlyInPull: 0 })], { runs: [run({ folder: TASK, rounds: [{ number: 1, result: 'approved', commits }], ...more })] })).match(/^- .*$/m)[0]
+  assert.match(about(), /\. api #1 is ready to merge\. Review: Changed after the approval\. Codex approved an older version of api\.$/)
+  commits[0].id = 'h'
+  assert.match(about(), /\. api #1 is ready to merge\.$/)
+})
+
+test('an agent reads what somebody described in another change since then', () => {
+  const says = (...names) => names.map((name) => ({ name, branch: 'login', what: 'x', after: [] }))
+  const descriptions = [described({ id: 'payments', title: 'Payments', updatedAt: 2, repositories: says('api') }), described({ id: 'release', title: 'Release', repositories: says('api', 'web') })]
+  const aboutRelease = (...repos) => afterDescribing(foundWith(repos.map((repo) => piece(repo, 'login', { place: original })), { descriptions }), 'described:release').split('\n').filter((line) => /in here too|guess/.test(line))
+  const moved = 'api was in here too, until an agent described it in “Payments”.'
+  assert.deepEqual(aboutRelease('api', 'web'), [moved])
+  // Both of them have a part with the name of the branch of docs, so nobody knows where that belongs.
+  assert.deepEqual(aboutRelease('api', 'docs', 'web'), [moved])
+  descriptions[0].repositories[0].branch = 'payments'
+  assert.deepEqual(aboutRelease('api', 'docs', 'web'), ["Claude described api and web as one change. docs only has the branch name in common, so that's a guess."])
+})
+
 test("never sends an agent to the person's own files", () => {
   const pieces = [piece('api', 'login', { place: original, uncommitted: 2, ...withEarlierFile('login-1a2b') }), piece('web', 'main', { place: original, uncommitted: 1, commits: [] })]
   const descriptions = [described({ repositories: [{ name: 'api', branch: 'login', what: 'x', after: [] }] })]
@@ -73,6 +93,24 @@ test('says why there is nothing to link', () => {
   const descriptions = [described({ task: 'task:login', repositories: [{ name: 'api', branch: 'login', what: 'x', after: [] }, { name: 'web', branch: 'login', what: 'x', after: [] }] })]
   refuses(inTask({ api: work, web: work, descriptions }), /at least two open pull requests of the same change\. Without one: api and web\./)
   refuses(inTask({ api: work, descriptions, github: { problem: "GitHub didn't answer in time." } }), /GitHub didn't answer in time\. Without GitHub, nobody knows/)
+})
+
+test('says why a text has no order', () => {
+  const said = (visibility, more = {}) => {
+    const pieces = ['api', 'docs', 'web'].map((repo, index) => piece(repo, 'login', { place: task(), pull: pull({ number: index + 1, repo: `example/${repo}`, url: `https://github.com/example/${repo}/pull/${index + 1}` }), notInPull: 0, onlyInPull: 0, ...more[repo] }))
+    const repositories = [['api', []], ['web', ['api']], ['docs', ['web']]].map(([name, after]) => ({ name, branch: 'login', what: 'x', after }))
+    const found = { ...foundWith(pieces, { here: TASK, descriptions: [described({ task: 'task:login', repositories })] }), visibility: new Map(Object.entries(visibility).map(([name, who]) => [`example/${name}`, who])) }
+    const [, ...texts] = relatedTexts(found).split('\n## https://github.com/example/')
+    return Object.fromEntries(texts.map((text) => [text.split('/')[0], text.split('\n').slice(1).filter((line) => /^(Some|It) |Merge in|belong together/.test(line))]))
+  }
+  const [inOrder, together] = ['Part of **Rename the seller**. Merge in this order:', 'Part of a change in several repositories. The pull requests belong together:']
+  const everyone = { api: 'private', docs: 'private', web: 'private' }
+  assert.deepEqual(said(everyone), { api: [inOrder], web: [inOrder], docs: [inOrder] })
+  const without = ["Some people who can read this one don't know about web. Don't name it there.", "It says no order, because web has to be merged before some of these and can't be in there. Leave it like that.", together]
+  assert.deepEqual(said({ api: 'public', docs: 'public', web: 'private' }), { api: without, web: [inOrder], docs: without })
+  // Nobody here knows what else has to go first.
+  const shared = ['It says no order, because web is part of another project too, where something else can have to go first. Leave it like that.', 'Part of **Rename the seller**. The pull requests belong together:']
+  assert.deepEqual(said(everyone, { web: { alsoIn: { where: 'another project', how: 'described' } } }), { api: shared, web: shared, docs: shared })
 })
 
 test('a description of work that is nowhere to be seen is still saved', () => {

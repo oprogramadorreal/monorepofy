@@ -3,6 +3,7 @@ import { emptyTree, filesBetween, looseFiles, patchOf, startOfPull } from './git
 import { namesOf } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
+import { isSwitched } from './repository.mjs'
 import { authorsOf, cardOf, commitsIn, nameOf, notesOf, partView } from './view.mjs'
 
 /** The most files on one page. Orca doesn't let an answer have more than ten thousand things in it. */
@@ -45,7 +46,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
       problem: problem ?? part.problem ?? '',
       commits: part.commits.slice(0, MOST_COMMITS).map(({ id, title, author, date, agents }) => ({ id: id.slice(0, 7), title, author, date, agents })),
       moreCommits: Math.max(0, commitsIn(part) - MOST_COMMITS),
-      related: relatedTo(change, part, session.found.visibility)?.text ?? '',
+      related: relatedTo(change, part, session.found.visibility, session.found.changes)?.text ?? '',
       groups: groups.map(({ id, title, files }) => {
         const fits = [...files].sort(byFolder).slice(0, room)
         room -= fits.length
@@ -123,6 +124,8 @@ export async function findFile(change, { view, part: id, group: groupId, path },
 /** What changed in one file of the page. */
 export async function patchFor(change, asked, session) {
   const { part, group: { range }, file } = await findFile(change, asked, session)
+  // Git takes along what isn't committed. Since the last look, it can have become part of something else.
+  if (file.isLoose && (await isSwitched(part.folder, part.branch))) return { text: '', isMissing: true }
   // When only a commit changes it, what else is on the disk isn't part of the work.
   return patchOf(part, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, asked.isWhole ? 1_000_000 : 3)
 }

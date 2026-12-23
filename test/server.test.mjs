@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { installServer } from '../src/home.mjs'
 import { startAgent } from '../demo/agent.mjs'
 import { startServer } from './agents.mjs'
-import { git, manyRepos, newFolder, write } from './helpers.mjs'
+import { commit, git, manyRepos, newFolder, newRepo, newTask, orcaProject, write } from './helpers.mjs'
 
 const META = 'io.modelcontextprotocol/'
 
@@ -34,10 +34,59 @@ test('speaks with older agents and with newer ones', async () => {
   assert.equal((await broken).error.code, -32700)
 })
 
-test('stays out of the way where there is only one repository', async () => {
-  const { send } = startServer(join(manyRepos('api', 'web'), 'api'))
+test('stays out of the way where there is only one repository, and asks nobody about it', async () => {
+  let asked = 0
+  const { send } = startServer(join(manyRepos('api', 'web'), 'api'), {}, { projects: async () => (asked++, []) })
   assert.equal('instructions' in (await send('initialize', { protocolVersion: '2025-11-25' })).result, false)
   assert.deepEqual((await send('tools/list')).result.tools, [])
+  assert.equal(asked, 0)
+})
+
+test('offers what the panel shows, also when a repository of the project is somewhere else', async () => {
+  const [folder, elsewhere] = [manyRepos('api'), manyRepos('lib')]
+  const lib = join(elsewhere, 'lib')
+  const shop = orcaProject(folder, { members: [join(folder, 'api'), lib] })
+  let asked = 0
+  const { send, call } = startServer(folder, {}, { projects: async () => (asked++, [shop]) })
+  const [{ result }, { result: { tools } }] = await Promise.all([send('initialize', {}), send('tools/list')])
+  assert.ok(result.instructions.startsWith(`This project holds 2 Git repositories that belong together: api, lib (in ${lib}).`), result.instructions)
+  assert.equal(tools.length, 3)
+  for (const repo of [join(folder, 'api'), lib]) {
+    git(repo, 'switch', '-qc', 'stores')
+    commit(repo, { 'stores.js': 'x\n' })
+  }
+  assert.match(await call('describe_change', { title: 'Call sellers stores', repositories: [{ name: 'api', what: 'x', after: ['lib'] }, { name: 'lib', what: 'y' }] }), /1\. lib, on stores: y\n[^]*2\. api, on stores: x\n/)
+  assert.match(await call('changes'), /## Checked out here\n### Call sellers stores/)
+  // One answer from Orca is enough for all of this.
+  assert.equal(asked, 1)
+
+  // In a task folder, it's only about what is there. The others have their own folder, and somebody else can work in it.
+  const task = newTask(elsewhere, 'login', ['lib'], { project: shop.id })
+  assert.deepEqual((await startServer(task).send('tools/list')).result.tools, [])
+})
+
+test("an agent only hears about its own project, and not about the one around it", async () => {
+  const folder = manyRepos('api', 'lib')
+  const client = join(folder, 'client')
+  newRepo(join(client, 'web'))
+  git(join(folder, 'lib'), 'worktree', 'add', '-qb', 'by-hand', join(client, 'lib'))
+  write(join(folder, 'api'), 'private-name.js', 'x\n')
+  const [outer, inner] = [orcaProject(folder, { members: ['api', 'lib'].map((name) => join(folder, name)) }), orcaProject(client, { members: ['web', 'lib'].map((name) => join(client, name)) })]
+  for (const projects of [[outer, inner], [inner, outer]]) {
+    const { send, call } = startServer(client, {}, { projects: async () => projects })
+    assert.match((await send('initialize', {})).result.instructions, /^This folder holds 2 Git repositories that belong together: lib, web\./)
+    const said = await call('changes')
+    assert.match(said, /^# client\n2 repositories\. This is the original folder\.\n/)
+    assert.doesNotMatch(said, /private-name|api/)
+  }
+  // And the other way around, a worktree in the folder of the inner one isn't where the outer one's agent works.
+  assert.match((await startServer(folder).call('describe_change', { title: 'x', repositories: [{ name: 'lib', what: 'x' }] })).error, /^lib is on main/)
+})
+
+test('starts without Orca when that takes too long', async () => {
+  const { send, call } = startServer(manyRepos('api', 'web'), {}, { projects: () => new Promise(() => {}), patienceMs: 50 })
+  assert.match((await send('initialize', {})).result.instructions, /2 Git repositories that belong together: api, web\./)
+  assert.ok(call)
 })
 
 test('in the original folder, work has to be on a branch before anybody can describe it', async () => {

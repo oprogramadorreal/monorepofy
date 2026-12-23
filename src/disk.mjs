@@ -1,6 +1,6 @@
 // Reads the files of a checkout, and never through a link. What a link points to can be anywhere on the
 // computer, and a folder can have become one since Git listed the files in it.
-import { constants, lstatSync, realpathSync } from 'node:fs'
+import { constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { open, readlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -9,11 +9,7 @@ const MOST_BYTES_READ = 1024 * 1024
 /** Windows doesn't have this one. */
 const NOT_THROUGH_A_LINK = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
 
-/**
- * Where a folder really is, once every link on the way there is followed. Null when it leads nowhere. People can
- * keep their projects behind a link, and that's fine. But when this is different from what it was at the last look,
- * the same path leads to something else by now.
- */
+/** Where a folder really is, once every link on the way there is followed. Null when it leads nowhere. */
 export function whereIs(folder) {
   try {
     return realpathSync(folder)
@@ -23,10 +19,30 @@ export function whereIs(folder) {
 }
 
 /**
- * Whether a folder leads somewhere else than when somebody looked at it.
- * @param {{ folder: string, real: string | null }} at The folder, and where it was then, see `whereIs`.
+ * Which folder is at a path: where it really is, which one it is for the disk, and for Git. People can keep their
+ * projects behind a link, and that's fine. But when this is different from what it was at the last look, somebody put
+ * another link, another folder or another worktree in the same place. Null when there's nothing.
  */
-export const isMoved = ({ folder, real }) => !real || whereIs(folder) !== real
+export function identityOf(folder) {
+  const real = whereIs(folder)
+  // The disk can give the number of a deleted folder to the next one, so when it was made counts too.
+  const idOf = (path) => {
+    const found = statSync(path, { bigint: true, throwIfNoEntry: false })
+    return found ? [`${found.dev}-${found.ino}-${found.birthtimeNs}`, found.isFile() ? readFileSync(path, 'utf8') : ''] : []
+  }
+  try {
+    return real && JSON.stringify([real, idOf(real), idOf(join(real, '.git'))])
+  } catch {
+    // Somebody is changing it right now.
+    return null
+  }
+}
+
+/**
+ * Whether there's something else at a path than when somebody looked at it.
+ * @param {{ folder: string, identity: string | null }} at The folder, and which one it was then, see `identityOf`.
+ */
+export const isMoved = ({ folder, identity }) => !identity || identityOf(folder) !== identity
 
 /**
  * The files in a folder that somebody looked at, by their path as Git writes it. It remembers which folders are

@@ -1,8 +1,9 @@
 // What an agent reads about the work in a project. It's the same as in the panel, as plain text.
-import { isIn } from './changes.mjs'
+import { isAt } from './changes.mjs'
+import { describedIn } from './descriptions.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
-import { cardOf, detailOf, listed, looseText, nameOf, plural, pullsIn, reposOf } from './view.mjs'
+import { cardOf, detailOf, listed, looseText, movedText, nameOf, plural, pullsIn, reposOf } from './view.mjs'
 
 /** Everything after this is only a number. Agents pay for each word. */
 const MOST_FILES = 8
@@ -12,7 +13,7 @@ const line = ({ title, text }) => `${title}${/[.!?]$/.test(title) ? '' : '.'}${t
 const block = (title, lines) => (lines.length ? [`## ${title}`, ...lines, ''].join('\n') : null)
 
 /** Whether it's what somebody works on right here. The original folder also has branches that aren't checked out. */
-const isWorkIn = (change, { here, isTask }) => change.isHere && (isTask || change.parts.some((part) => part.isCheckedOut && isIn(part, here)))
+const isWorkIn = (change, project) => change.isHere && (project.isTask || change.parts.some((part) => part.isCheckedOut && isAt(part, project)))
 
 /** Everything that's going on, the work in this folder first. */
 export function report({ project, changes, notOnABranch, looseRuns, github, problems }) {
@@ -45,7 +46,7 @@ function changeText(change) {
     approval && `Review: ${line(approval)}`,
     ...parts.map((part, index) => partText(part, change.parts[index])),
     untouched.length > 0 && `Nothing changed in ${listed(untouched, 20)}.`,
-    change.isGuess && reason
+    change.isGuess ? reason : movedText(change)
   ].filter(Boolean).join('\n')
 }
 
@@ -66,9 +67,10 @@ const shortList = (paths) => `${paths.slice(0, MOST_FILES).map(named).join(', ')
 const filesText = ({ files }) => (files.length ? `: ${shortList(files.map(({ path }) => path))}` : '')
 
 function shortText(change) {
-  const { title, branch, repos, place, elsewhere, next } = cardOf(change)
+  const { title, branch, repos, place, elsewhere, next, approval } = cardOf(change)
   const names = [branch && branch !== title && `branch ${branch}`, listed(repos, 8), place ? `in ${place.root}` : elsewhere && `in ${elsewhere}`].filter(Boolean)
-  return `- ${title} (${names.join('; ')}). ${line(next)}`
+  // In the panel, a color says that there's a doubt.
+  return `- ${title} (${names.join('; ')}). ${line(next)}${approval && approval.tone !== 'success' ? ` Review: ${line(approval)}` : ''}`
 }
 
 /** How a change looks after an agent described it, and what that leaves open. */
@@ -77,7 +79,7 @@ export function afterDescribing({ project, changes, notOnABranch }, id) {
   if (!change) return 'Saved. It shows up once something changes in one of these repositories.'
   const unknown = change.parts.filter(({ how }) => how !== 'described').map(nameOf)
   // What was there before the task belongs to the person. An agent has no business with it.
-  const loose = notOnABranch.filter((part) => !part.isFromBefore && isIn(part, project.here)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
+  const loose = notOnABranch.filter((part) => !part.isFromBefore && isAt(part, project)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
   return [
     'Saved. This is how it looks for the person now:\n',
     `${changeText(change)}\n`,
@@ -113,7 +115,7 @@ function askedFor(described, project, { change: said, last = null, chat = null, 
     if (named.length) throw new Problem(`Several changes are called that: ${namesOf(named)}. Call this again with the ID of yours in "change".`)
     throw new Problem(`There's no change called “${said.trim()}” here.${described.length ? ` There are: ${namesOf(described)}.` : ' Nobody described one yet.'}`)
   }
-  const own = descriptions.find(({ id }) => id === last) ?? descriptions.filter(({ chats }) => chats.includes(chat)).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const own = descriptions.find(({ id }) => id === last) ?? describedIn(chat, descriptions)[0]
   if (own) {
     const change = described.find((item) => idOf(item) === own.id)
     if (change) return change
@@ -132,7 +134,7 @@ function askedFor(described, project, { change: said, last = null, chat = null, 
 export function relatedTexts({ project, changes, visibility, github }, asked = {}) {
   const change = askedFor(changes.filter(({ parts }) => parts.some(({ how }) => how === 'described')), project, asked)
   const { title, parts } = change
-  const texts = pullsIn(parts).map((part) => ({ part, related: relatedTo(change, part, visibility) })).filter(({ related }) => related)
+  const texts = pullsIn(parts).map((part) => ({ part, related: relatedTo(change, part, visibility, changes) })).filter(({ related }) => related)
   if (!texts.length) {
     if (github.problem) throw new Problem(`${github.problem} Without GitHub, nobody knows which pull requests there are.`)
     const without = parts.filter(({ pull }) => !pull).map(nameOf)
@@ -145,6 +147,7 @@ export function relatedTexts({ project, changes, visibility, github }, asked = {
       `\n## ${part.pull.url}`,
       !part.pull.isOwn && 'Somebody else opened this one. Only change it if the person wants that.',
       related.leftOut.length > 0 && `Some people who can read this one don't know about ${listed(related.leftOut, 20)}. Don't name ${related.leftOut.length > 1 ? 'them' : 'it'} there.`,
+      related.noOrder && `It says no order, because ${related.noOrder}. Leave it like that.`,
       related.text
     ]),
     missing.length > 0 && `\n${listed(missing, 20)} ${missing.length > 1 ? "don't have pull requests" : "doesn't have a pull request"} yet. Call this again when ${missing.length > 1 ? 'they do' : 'it does'}.`

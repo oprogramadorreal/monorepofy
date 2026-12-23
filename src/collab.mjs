@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isMoved } from './disk.mjs'
 import { isInside, wayTo } from './paths.mjs'
 
@@ -24,8 +24,18 @@ const known = new Map()
 async function readRun(file) {
   const { ino, size, mtimeMs } = await stat(file).catch(() => ({}))
   const mark = `${ino} ${size} ${mtimeMs}`
-  if (known.get(file)?.mark !== mark) known.set(file, { mark, run: readText(await readFile(file, 'utf8').catch(() => ''), mtimeMs) })
+  if (known.get(file)?.mark !== mark) {
+    const run = readText(await readFile(file, 'utf8').catch(() => ''), mtimeMs)
+    if (run) run.folder = await realFolder(run.folder)
+    known.set(file, { mark, run })
+  }
   return known.get(file).run
+}
+
+/** Somebody can have opened a folder through a link. When it's gone, what's still there above it says where it was. */
+async function realFolder(folder) {
+  const [real, above] = [await realpath(folder).catch(() => null), dirname(folder)]
+  return real ?? (above === folder ? folder : join(await realFolder(above), basename(folder)))
 }
 
 function readText(said, mtimeMs) {
@@ -70,7 +80,14 @@ export const approvedRound = (run) => (run.status === 'approved' ? run.rounds.fi
 
 /** After this long without a word, nobody is working on a task anymore, whatever its file says. */
 const STILL_RUNNING_MS = 12 * 60 * 60_000
-export const isRunning = (run, now = Date.now()) => ['starting', 'running'].includes(run?.status) && now - run.updatedAt < STILL_RUNNING_MS
+const isUnfinished = (run) => ['starting', 'running'].includes(run?.status)
+export const isRunning = (run, now = Date.now()) => isUnfinished(run) && now - run.updatedAt < STILL_RUNNING_MS
+
+/** A task whose folder is gone. Its chats went with that, so nobody goes on with it, whatever its file says. */
+export const withoutFolder = (run) => (isUnfinished(run) ? { ...run, status: 'failed' } : run)
+
+/** Whether a task says anything about some work, after these rounds. Its chats can be gone before a reviewer said something. */
+export const hasWord = ({ run, rounds }, now) => isRunning(run, now) || run.status === 'needs-human' || rounds.some(({ result }) => result)
 
 /** What each repository was like when the task started, by its path in the folder of the task. Null when nobody could read it. */
 const startsOf = ({ start }) => start?.repos ?? (start ? { '': start } : {})
@@ -116,10 +133,10 @@ export function spansOf(run, now = Date.now()) {
  * The files in one checkout that somebody had already changed before a task started, and that are still the
  * same, by the ID of each task that runs there. They're not part of it.
  */
-export async function filesFromBefore(runs, { folder, real, files }) {
+export async function filesFromBefore(runs, { folder, identity, files }) {
   const befores = runs.filter((run) => isInside(folder, run.folder)).map((run) => [run.id, startsOf(run)[wayTo(folder, run.folder)]?.changes ?? {}])
   const known = files.filter(({ path }) => befores.some(([, before]) => typeof before[path] === 'string'))
-  const marks = await Promise.all(known.map(async (file) => [file, `${file.state} ${await contentMark({ folder, real }, file.path)}`]))
+  const marks = await Promise.all(known.map(async (file) => [file, `${file.state} ${await contentMark({ folder, identity }, file.path)}`]))
   return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([{ path }, mark]) => before[path] === mark).map(([file]) => file)]))
 }
 

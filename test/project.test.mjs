@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { placeOf, projectAt } from '../src/project.mjs'
@@ -64,7 +65,43 @@ test("what somebody chose in Orca's project settings wins over what's in the fol
   const project = await projectAt(folder, known)
   assert.deepEqual([project.name, project.isMultiRepo, project.leftOut], ['Shop', true, ['old']])
   assert.deepEqual(reposOf(project), { api: join(folder, 'api'), shared: elsewhere, web: join(folder, 'web') })
-  assert.deepEqual(project.repos[0], { name: 'api', folder: join(folder, 'api'), remote: 'upstream', base: 'develop', about: 'The backend' })
+  assert.deepEqual(project.repos[0], { name: 'api', folder: join(folder, 'api'), remote: 'upstream', base: 'develop', about: 'The backend', checkout: join(folder, 'api') })
+})
+
+/** A project in the folder of another one, with a worktree of one of its repositories. */
+function newNested() {
+  const shop = newFolder('shop')
+  for (const name of ['api', 'lib']) newRepo(join(shop, name))
+  const client = join(shop, 'client')
+  mkdirSync(client)
+  newRepo(join(client, 'web'))
+  git(join(shop, 'lib'), 'worktree', 'add', '-qb', 'by-hand', join(client, 'lib'))
+  const known = [[shop, ['api', 'lib']], [client, ['web', 'lib']]].map(([folder, names], id) => ({ id: String(id), name: String(id), folder, members: names.map((name) => ({ name, folder: join(folder, name) })) }))
+  return { shop, client, known }
+}
+
+test('a project in the folder of another one is a project of its own, in whatever order Orca names them', async () => {
+  const { shop, client, known } = newNested()
+  for (const all of [known, known.toReversed()]) for (const [opened, folder] of [[shop, shop], [client, client], [join(shop, 'api'), shop], [join(shop, 'lib'), shop], [join(client, 'web'), client], [join(client, 'lib'), client]]) {
+    const project = await projectAt(opened, all)
+    assert.deepEqual([project.folder, project.here, project.isTask, project.leftOut], [folder, opened, false, folder === shop ? ['client/web'] : []], opened)
+    assert.deepEqual(reposOf(project), folder === shop ? { api: join(shop, 'api'), lib: join(shop, 'lib') } : { lib: join(client, 'lib'), web: join(client, 'web') })
+  }
+  // When both have the same repository, it's the closer one.
+  const both = known.map((project) => ({ ...project, members: [...project.members, { name: 'web', folder: join(client, 'web') }] }))
+  for (const all of [both, both.toReversed()]) assert.equal((await projectAt(join(client, 'web'), all)).folder, client)
+})
+
+test('knows where somebody works on each repository from the folder that is open', async () => {
+  const [folder, elsewhere] = [manyRepos('api', 'web'), manyRepos('lib')]
+  const checkoutsOf = async (opened, known = orcaProjects) => Object.fromEntries((await projectAt(opened, known)).repos.map(({ name, checkout }) => [name, checkout]))
+  // The name of a repository is the one of its own folder, whatever is next to it.
+  git(join(folder, 'web'), 'worktree', 'add', '-qb', 'stores', join(folder, 'a-new-web'))
+  assert.deepEqual(await checkoutsOf(folder), { api: join(folder, 'api'), web: join(folder, 'web') })
+  const shop = orcaProject(folder, { members: ['api', 'web'].map((name) => join(folder, name)).concat(join(elsewhere, 'lib')) })
+  assert.deepEqual(await checkoutsOf(folder), { api: join(folder, 'api'), lib: join(elsewhere, 'lib'), web: join(folder, 'web') })
+  const task = newTask(folder, 'login', ['api'], { project: shop.id })
+  assert.deepEqual(await checkoutsOf(task), { api: join(task, 'api'), lib: null, web: null })
 })
 
 test('a repository that is opened on its own belongs to the project that has it', async () => {

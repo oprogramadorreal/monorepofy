@@ -3,43 +3,48 @@
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isRepository, reposIn } from './git.mjs'
-import { isInside, isSame, wayTo } from './paths.mjs'
-import { originalOf } from './repository.mjs'
+import { isInside, isSame, keyOf, wayTo } from './paths.mjs'
+import { gitFolderOf, originalOf } from './repository.mjs'
 
 /** Orca leaves this in every task folder. */
 const MANIFEST = '.orca-task-folder.json'
 
 /**
  * The project that an open folder belongs to. It's the same one from the original folder and from any
- * of its task folders.
+ * of its task folders. The panel and the agents both ask this, so they see the same one.
  * @param {{ id: string, name: string, folder: string, members: object[] | null }[]} known Orca's projects, see
  *   `projectsInOrca`.
+ * @returns {Promise<{ id: string | null, name: string, folder: string, here: string, isTask: boolean, isMultiRepo: boolean, repos: { name: string, folder: string, checkout: string | null, remote: string | null, base: string | null, about: string | null }[], leftOut: string[] }>}
+ *   The `folder` of a repository is the one that the project has. `checkout` is where somebody works on it who has this
+ *   folder open, or null when that's in another one.
  */
 export async function projectAt(opened, known = []) {
   const real = await realpath(opened)
   const around = await taskAround(real)
   const task = (await readTask(real)) ?? (around?.isPart ? around : null)
   const here = task?.root ?? real
-  const inside = await repositoriesIn(here)
+  const inside = await checkoutsIn(here)
   // Somebody can also open only one repository of a project, or a worktree of it.
-  const alone = !inside.length && isRepository(here) ? ((await originalOf(here)) ?? here) : null
-  const fitting = known.filter(({ id, folder, members }) => {
-    // Orca writes into a task folder which project it's for. Its repositories can all be from somewhere else.
-    if (task) return id === task.project
-    if (alone) return members?.some((member) => isSame(member.folder, alone))
-    // Worktrees that somebody made by hand are in the same places as their originals.
-    return isSame(folder, here) || inside.some((repo) => isSame(join(folder, repo.way), repo.folder))
-  })
-  // Several projects can have the same repository. Then it's most likely the one that this folder is in.
-  const project = fitting.find(({ id, folder }) => id === around?.project || isInside(here, folder)) ?? fitting[0]
-  const isTask = Boolean(task) || (alone ? !isSame(alone, here) : inside.length > 0 && !inside.some((repo) => isInside(repo.folder, here)))
+  const alone = !inside.length && isRepository(here) ? await checkoutAt(here, '') : null
+  const project = closest(await fittingIn(known, { task, here, inside, alone }), here, around?.project)
+  // What somebody chose for a project is the original there, also when it's a worktree of something else.
+  const isChosen = Boolean(project) && (isSame(project.folder, here) || Boolean(alone && project.members?.some((member) => isSame(member.folder, here))))
+  const isTask = Boolean(task) || (!isChosen && (alone ? !isSame(alone.original, here) : inside.length > 0 && !inside.some(({ original }) => isInside(original, here))))
   // Without a word from Orca, it's only what's here. The originals can be in a folder with all kinds of others.
   const folder = project?.folder ?? here
-  const scanned = isSame(folder, here) ? inside : await repositoriesIn(folder)
+  const isHome = isSame(folder, here)
+  const scanned = isHome ? inside : await checkoutsIn(folder)
   // What somebody chose in Orca's project settings wins over what happens to be in the folder.
-  const chosen = project?.members ? membersOf(project) : scanned
+  const chosen = project?.members
+    ? await Promise.all(membersOf(project).map(async (member) => ({ ...(await checkoutAt(member.folder, '')), ...member })))
+    : isTask && isHome ? [] : scanned.map((item) => ({ ...item, folder: isInside(item.original, folder) ? item.original : item.at }))
   // A task can still have a repository that isn't in the project anymore.
-  const repos = withoutDoubles(isTask ? [...chosen, ...inside] : chosen)
+  const repos = distinct(isTask ? [...chosen, ...inside.map((item) => ({ ...item, folder: item.original }))] : chosen)
+  const isOf = ({ git }) => (item) => isSame(item.git, git)
+  const checkoutOf = (repo) => {
+    const all = (alone ? [alone] : inside).filter(isOf(repo))
+    return (all.find(({ way }) => way === repo.name) ?? all[0])?.at ?? null
+  }
   return {
     id: task?.project ?? project?.id ?? null,
     name: project?.name ?? basename(folder),
@@ -47,30 +52,69 @@ export async function projectAt(opened, known = []) {
     here,
     isTask,
     isMultiRepo: Boolean(project?.members),
-    repos,
-    leftOut: project?.members ? scanned.filter((repo) => !repos.some((item) => isSame(item.folder, repo.folder))).map(({ name }) => name) : []
+    repos: repos.map((repo) => ({
+      name: repo.name,
+      folder: repo.folder,
+      checkout: isHome && !isTask ? repo.folder : checkoutOf(repo),
+      remote: repo.remote ?? null,
+      base: repo.base ?? null,
+      about: repo.about ?? null
+    })),
+    leftOut: project?.members ? scanned.filter((item) => !repos.some(isOf(item))).map(({ name }) => name) : []
   }
 }
 
-/** The repositories of one of Orca's projects, with the names that they have there. In a plain folder, nobody chose any. */
-export const membersOf = ({ folder, members }) => withoutDoubles((members ?? []).map((member) => ({ ...member, name: isInside(member.folder, folder) ? nameOf(member.folder, folder) : member.name })))
+/** Every one of Orca's projects that what's open can be from. Where one is says more than what else is in there. */
+async function fittingIn(known, { task, here, inside, alone }) {
+  // Orca writes into a task folder which project it's for. Its repositories can all be from somewhere else.
+  if (task) return known.filter(({ id }) => id === task.project)
+  const exact = known.filter(({ folder }) => isSame(folder, here))
+  if (exact.length) return exact
+  // Worktrees that somebody made by hand are in the same places as their originals.
+  if (!alone) {
+    const alike = ({ folder }) => inside.filter(({ way, original }) => isSame(join(folder, way), original)).length
+    const most = Math.max(1, ...known.map(alike))
+    return known.filter((project) => alike(project) === most)
+  }
+  const withMember = (isIts) => known.filter(({ members }) => members?.some(({ folder }) => isIts(folder)))
+  const chosen = withMember((folder) => isSame(folder, here))
+  if (chosen.length) return chosen
+  const gitFolders = new Map(await Promise.all(known.flatMap(({ members }) => members ?? []).map(async ({ folder }) => [folder, await gitFolderOf(folder)])))
+  return withMember((folder) => isSame(gitFolders.get(folder), alone.git))
+}
 
-/** A folder that is a repository can still hold others. Then it's one of them, under its own name. */
-async function repositoriesIn(folder) {
-  const names = await reposIn(folder)
-  if (names.length && isRepository(folder)) names.unshift('')
-  return Promise.all(names.map(async (way) => {
-    const checkout = join(folder, way)
-    return { name: way || basename(folder), way, folder: (await originalOf(checkout)) ?? checkout, remote: null, base: null, about: null }
-  }))
+/**
+ * Several projects can have the same repository, and one can be in the folder of another one. Then it's most likely the
+ * one that's closest around this folder, in whatever order Orca names them. A task folder says whose it is.
+ */
+function closest(projects, here, around) {
+  const rank = ({ id, folder }) => [Number(id === around), Number(isInside(here, folder)), folder.length]
+  return projects.toSorted((a, b) => rank(b).map((value, index) => value - rank(a)[index]).find(Boolean) ?? 0)[0] ?? null
+}
+
+/** The repositories of one of Orca's projects, with the names that they have there. In a plain folder, nobody chose any. */
+export const membersOf = ({ folder, members }) => distinct((members ?? []).map((member) => ({ ...member, name: isInside(member.folder, folder) ? nameOf(member.folder, folder) : member.name })))
+
+/** Every checkout in a folder. One that is a repository can still hold others. Then it's one of them, under its own name. */
+async function checkoutsIn(folder) {
+  const ways = await reposIn(folder)
+  if (ways.length && isRepository(folder)) ways.unshift('')
+  return Promise.all(ways.map((way) => checkoutAt(folder, way)))
+}
+
+/** `original` is the folder of the repository itself, and `git` is where that keeps everything. All its worktrees have the same. */
+async function checkoutAt(folder, way) {
+  const at = join(folder, way)
+  return { name: way || basename(folder), way, at, original: (await originalOf(at)) ?? at, git: await gitFolderOf(at) }
 }
 
 const nameOf = (path, folder) => wayTo(path, folder) || basename(folder)
 
-function withoutDoubles(repos) {
+/** Each repository once, with a name of its own. A worktree next to its repository isn't another one. */
+function distinct(repos) {
   const kept = []
-  for (const repo of repos) {
-    if (kept.some((item) => isSame(item.folder, repo.folder))) continue
+  for (const same of Map.groupBy(repos, ({ git, folder }) => keyOf(git ?? folder)).values()) {
+    const repo = same.find(({ at, original }) => at && original && isSame(at, original)) ?? same[0]
     let name = repo.name
     // Two repositories in different folders can have the same name.
     for (let number = 2; kept.some((item) => item.name === name); number++) name = `${repo.name} (${number})`

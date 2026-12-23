@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { projectsInOrca } from '../src/orca.mjs'
@@ -41,6 +42,15 @@ test("knows Orca's projects on this computer, and which repositories somebody ch
     ] },
     { id: 'two', name: 'Plain', folder: shop, members: null }
   ])
+})
+
+test('knows where a project really is when it is behind a link', async () => {
+  const link = join(newFolder(), 'shop')
+  write(shop, 'api/app.js', 'x\n')
+  symlinkSync(shop, link, 'junction')
+  fakeOrca({ repo: { repos: [repo('shop', link)] }, project: { projects: [{ id: 'one', displayName: 'Shop', kind: 'folder', sourceRepoIds: ['shop'], members: [member('api', { sourcePath: join(link, 'api') })] }] } })
+  const [{ folder, members }] = await projectsInOrca()
+  assert.deepEqual([folder, members.map((item) => item.folder)], [shop, [join(shop, 'api')]])
 })
 
 test("without an answer from Orca, nobody knows its projects", async () => {

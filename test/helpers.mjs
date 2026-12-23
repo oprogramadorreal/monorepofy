@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { after } from 'node:test'
-import { whereIs } from '../src/disk.mjs'
+import { identityOf } from '../src/disk.mjs'
 import { lookAt, workOn } from '../src/git.mjs'
 import { Session } from '../src/session.mjs'
 
@@ -98,8 +98,8 @@ export function newFeature() {
   return { folder, base: git(folder, 'rev-parse', 'main') }
 }
 
-/** A folder as right after a look at it. */
-export const asSeen = (folder) => ({ folder, real: whereIs(folder) })
+/** A folder as right after a look at it, with the checkouts of these repositories in it. */
+export const asSeen = (folder, names = []) => ({ folder, identity: identityOf(folder), checkouts: names.map((name) => asSeen(join(folder, name))) })
 
 /** What's different now, by path. */
 export async function seen(folder, base, more = {}) {
@@ -146,9 +146,16 @@ export const pull = (more = {}) => ({
   createdAt: 1000, endedAt: null, mergedAs: null, updatedAt: 1000, ...more
 })
 
-/** Answers for GitHub. `pulls` has a list for each repository, by its name there. */
-export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted) => ({
-  repos: new Map(wanted.filter(({ slug }) => pulls[slug]).map(({ slug }) => [slug, { name: slug, visibility: visibility[slug] ?? visibility, pulls: pulls[slug] }])),
+/**
+ * Answers for GitHub. `pulls` has a list for each repository, by its name there. As there, nobody hears about the ones
+ * that aren't from a branch that the question is about, except for what the person has open.
+ */
+export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted, { withOwn = true } = {}) => ({
+  repos: new Map(wanted.filter(({ slug }) => pulls[slug]).map(({ slug, branches }) => [slug, {
+    name: slug,
+    visibility: visibility[slug] ?? visibility,
+    pulls: pulls[slug].filter(({ branch, isOwn, state }) => branches.includes(branch) || (withOwn && isOwn && ['open', 'draft'].includes(state)))
+  }])),
   missing: wanted.filter(({ slug }) => !pulls[slug]).map(({ slug }) => slug),
   problem: null
 })

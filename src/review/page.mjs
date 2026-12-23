@@ -251,7 +251,8 @@ class FileView {
     this.isOpen ??= file.seen !== 'viewed' && !file.isFolded && file.status !== 'deleted'
     if (isNew && this.loadedMark && file.seen !== 'viewed') this.isOpen ||= file.seen === 'changed'
     this.drawHead()
-    if (isNew && this.patch) void this.load()
+    // What nobody could read before can be there again.
+    if (this.patch && (isNew || this.patch.isMissing)) void this.load()
     else if (!this.patch) this.wait()
   }
 
@@ -296,23 +297,25 @@ class FileView {
   }
 
   async load() {
-    const { mark, path } = this.file
+    const { file: { mark, path }, isWhole } = this
     seenSoon.unobserve(this.element)
-    if (this.isLoading === mark + this.isWhole) return
-    this.isLoading = mark + this.isWhole
+    const wanted = mark + isWhole
+    if (this.isLoading === wanted) return
+    this.isLoading = wanted
     try {
-      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole: this.isWhole }))
-      // It changed again meanwhile, and another answer is on its way.
-      if (this.file.mark !== mark) return
+      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole }))
+      // It changed again meanwhile, or somebody wants to see more or less of it, and another answer is on its way.
+      if (this.isLoading !== wanted) return
       this.loadedMark = mark
       this.patch = { ...answer, ...readPatch(answer.text), isBinary: answer.isBinary || readPatch(answer.text).isBinary }
       if (this.isOpen) this.draw()
       this.drawHead()
     } catch (error) {
+      if (this.isLoading !== wanted) return
       this.body.style.minHeight = ''
       this.body.replaceChildren(el('p', { className: 'file-note' }, error?.message || "This didn't work.", ' ', el('button', { type: 'button', className: 'quiet', on: { click: () => void this.load() } }, 'Try again')))
     } finally {
-      this.isLoading = null
+      if (this.isLoading === wanted) this.isLoading = null
     }
   }
 

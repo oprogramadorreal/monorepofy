@@ -118,7 +118,16 @@ test('asks GitHub for the new commits only where nobody can tell without it, and
   assert.equal(session.lists.size, 1)
   // Somebody fetches it, and then this computer can tell.
   assert.deepEqual([await again({ baseHead: main }), asked, session.lists.size], ['api #1 is ready to merge', [], 0])
-  assert.ok(api)
+  // On GitHub, somebody added something, and then it ended. Whether that's about the branch here is only a question while there is one.
+  const theirs = 'c'.repeat(40)
+  answer = [head, theirs]
+  assert.deepEqual([await again({ head: theirs, state: 'merged', endedAt: now, mergedAs: 'b'.repeat(40) }), asked.splice(0)], ['Merged', [[['example/api', 1, theirs, main, 'merged']]]])
+  assert.deepEqual([await again(), asked, session.lists.size], ['Merged', [], 1])
+  git(api, 'switch', '-q', 'main')
+  git(api, 'branch', '-qm', 'login', 'another')
+  await session.look()
+  await session.askGitHub({ isUrgent: true, now: (now += 100_000) })
+  assert.deepEqual(asked, [])
 })
 
 test("from somebody's own copy, a pull request is compared with the original and not with the copy", async () => {
@@ -148,14 +157,74 @@ test("an approval isn't for what a pull request got by going into another branch
   assert.deepEqual([after.files, after.approval], [['login.js', 'theirs.js'], "api has earlier commits that aren't part of it."])
 })
 
+test("without its commits here, an approval is only exact when GitHub says what else is in the pull request", async () => {
+  // Git throws away what no branch has after a while, or somebody cloned the repository again.
+  const folder = manyRepos('api', 'web')
+  const [base, id, later] = ['b', 'c', 'd'].map((letter) => letter.repeat(40))
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id, branch: 'login', base }] }] })
+  const baseHead = git(join(folder, 'api'), 'rev-parse', 'main')
+  const said = async (...asked) => (({ next, approval }) => [next, approval])(await seenWith(folder, ...asked))
+  assert.deepEqual(await said({ head: id, baseHead }), ['Fetch api', 'api can have more than that.'])
+  assert.deepEqual(await said({ head: id, baseHead }, [id]), ['Fetch api', 'Exactly as it is now.'])
+  assert.deepEqual(await said({ head: id, baseHead }, [id, base]), ['Fetch api', "api has earlier commits that aren't part of it."])
+  assert.deepEqual(await said({ head: later, baseHead }, [later, id]), ['Fetch api', 'Codex approved an older version of api.'])
+  assert.deepEqual(await said({ head: id, baseHead, state: 'merged', endedAt: Date.now() }), ['Merged', 'api can have more than that.'])
+  // Nobody needs to know it about the others.
+  const asked = []
+  const pulls = [pull({ branch: 'login', head: id, baseHead }), pull({ number: 2, branch: 'other', head: later, baseHead })]
+  const session = openSession(folder, { 'example/api': pulls, 'example/web': [] }, { askCommits: async (some) => some.map(({ number }) => (asked.push(number), null)) })
+  await session.look()
+  await session.askGitHub()
+  assert.deepEqual(asked, [1])
+})
+
+test('after somebody merged a branch by hand and deleted it, an approval is only exact when Git wrote down what came along', async () => {
+  const cases = { api: {}, docs: { hasEarlier: true }, web: { hasLater: true }, app: { isForward: true }, shop: { isForward: true, hasEarlier: true }, cart: { isForward: true, hasLater: true }, mail: { isFetched: true }, jobs: { isTwice: true } }
+  const folder = manyRepos(...Object.keys(cases))
+  for (const [name, { hasEarlier, hasLater, isForward, isFetched, isTwice }] of Object.entries(cases)) {
+    const repo = join(folder, name)
+    git(repo, 'switch', '-qc', name)
+    if (hasEarlier) commit(repo, { 'earlier.js': 'x\n' })
+    const base = git(repo, 'rev-parse', 'HEAD')
+    const id = commit(repo, { 'feature.js': 'x\n' })
+    if (hasLater) commit(repo, { 'later.js': 'x\n' })
+    saveRun({ title: name, workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: name, id, branch: name, base }] }] })
+    git(repo, 'switch', '-q', 'main')
+    if (!isForward) commit(repo, { 'theirs.js': 'x\n' })
+    git(repo, 'merge', '-q', '--no-edit', name)
+    if (isTwice) {
+      git(repo, 'switch', '-q', name)
+      commit(repo, { 'later.js': 'x\n' })
+      git(repo, 'switch', '-q', 'main')
+      git(repo, 'merge', '-q', '--no-edit', name)
+    }
+    git(repo, 'branch', '-qD', name)
+    push(repo, 'main')
+    if (isFetched) write(repo, '.git/logs/refs/heads/main', '')
+  }
+  const { changes } = await openSession(folder, Object.fromEntries(Object.keys(cases).map((name) => [`example/${name}`, []]))).look()
+  const said = Object.fromEntries(changes.map((change) => [change.title, [nextOf(change).title, change.parts[0].files.map(({ path }) => path).join(), approvalOf(change).text]]))
+  assert.deepEqual(said, {
+    api: ['On main', 'feature.js', 'Exactly as it is now.'],
+    docs: ['On main', 'earlier.js,feature.js', "docs has earlier commits that aren't part of it."],
+    web: ['On main', 'feature.js,later.js', 'Codex approved an older version of web.'],
+    app: ['On main', 'feature.js', 'Exactly as it is now.'],
+    shop: ['On main', 'earlier.js,feature.js', "shop has earlier commits that aren't part of it."],
+    cart: ['On main', 'feature.js,later.js', 'Codex approved an older version of cart.'],
+    // Somebody merged it on another computer.
+    mail: ['On main', 'feature.js', 'mail can have more than that.'],
+    jobs: ['On main', 'feature.js', 'jobs can have more than that.']
+  })
+})
+
 test("a pull request into a branch that isn't here is compared with another one, and says so", async () => {
   const { folder, api, older, main, head } = newLogin()
   const into = 'release/2'
   assert.deepEqual(await seenWith(folder, { head, into, baseHead: 'f'.repeat(40) }), {
-    files: ['login.js'], next: 'Fetch api', approval: 'api can have more than that.', notes: ["Can differ from the pull request, because the newest release/2 isn't here yet", 'Checks passed']
+    files: ['login.js'], next: 'Fetch api', approval: 'api can have more than that.', notes: ['Goes into release/2, not into main', "Can differ from the pull request, because the newest release/2 isn't here yet", 'Checks passed']
   })
   // Its newest commit is as good as its name.
-  assert.deepEqual(await seenWith(folder, { head, into, baseHead: main }), { files: ['login.js'], next: 'api #1 is ready to merge', approval: 'Exactly as it is now.', notes: ['Checks passed'] })
+  assert.deepEqual(await seenWith(folder, { head, into, baseHead: main }), { files: ['login.js'], next: 'api #1 is ready to merge', approval: 'Exactly as it is now.', notes: ['Goes into release/2, not into main', 'Checks passed'] })
   // As after a fetch, and there's more by now.
   git(api, 'update-ref', `refs/remotes/origin/${into}`, older)
   const fetched = await seenWith(folder, { head, into, baseHead: 'f'.repeat(40) })

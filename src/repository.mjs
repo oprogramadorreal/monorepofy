@@ -1,7 +1,8 @@
 // Reads branches and remotes from the files in .git, without Git. Starting a program takes about a
 // tenth of a second on some Windows computers, and a folder can hold dozens of repositories.
 import { readdir, readFile, stat } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
+import { isSame } from './paths.mjs'
 
 const readText = (file) => readFile(file, 'utf8').catch(() => null)
 const timeOf = (file) => stat(file).then(({ mtimeMs }) => mtimeMs, () => null)
@@ -12,10 +13,13 @@ export const LONG_LIVED = ['main', 'master', 'trunk', 'develop', 'development', 
 /**
  * What a repository has: its branches, its remotes and what's checked out. Null when it can't tell, and
  * then Git has to be asked.
- * @param {{ remote?: string | null, base?: string | null }} [chosen] What Orca's project settings say.
+ * @param {{ folder?: string, remote?: string | null, base?: string | null }} [chosen] The repository as the project has
+ *   it: its folder, and what Orca's project settings say.
  */
 export async function readRepository(folder, chosen = {}) {
   const { own, shared, isLinked } = await gitFolders(folder)
+  // Somebody can also have chosen a worktree. In that project, it stands for the whole repository.
+  const isMain = chosen.folder ? isSame(chosen.folder, folder) : !isLinked
   const [headText, configText, packed, inside, fetchedAt] = await Promise.all([
     readText(join(own, 'HEAD')),
     readText(join(shared, 'config')),
@@ -46,31 +50,46 @@ export async function readRepository(folder, chosen = {}) {
     const made = first < 0 ? [] : steps.slice(first).filter((step) => isCommit(step) || /^(rebase|pull)\b.* onto /.test(step.what))
     return made.map((step) => ({ id: step.after, isNew: isCommit(step) || !step.what.endsWith(` ${step.after}`) }))
   }
+  /** Whether a branch was at a commit at some time, or can have been when Git doesn't remember all of its steps. */
+  const wasAt = async (name, id) => {
+    const steps = await stepsOn(name)
+    return !/^0+$/.test(steps[0]?.before ?? '') || steps.some(({ after }) => after === id)
+  }
+  /** Whether a branch had another name before, as far as Git remembers. */
+  const wasCalled = async (name, before) => (await stepsOn(name)).some(({ what }) => what.startsWith(`Branch: renamed refs/heads/${before} to `))
+  /** Whether somebody pushed to a branch of a remote from here. */
+  const wasPushed = async (ref) => /\tupdate by push$/m.test((await readText(join(shared, 'logs', ref))) ?? '')
   /** When somebody made a branch here and with which commit, or null when Git doesn't remember that. */
   const madeFrom = async (name) => {
     const [first] = await stepsOn(name)
     return first && /^0+$/.test(first.before) ? { at: first.at, id: first.after } : null
   }
-  /** Where a branch was before and after somebody merged another one into it here, or null. That can be gone since. */
-  const mergedInto = async (name, other, since) => {
+  /**
+   * Where a branch was before and after each time that somebody merged another one into it here, the newest first. With
+   * `isForward`, it had nothing of its own, so Git only moved it. What was merged can be gone since.
+   */
+  const mergesInto = async (name, other, since) => {
     const names = ['', 'refs/heads/', ...remotes.flatMap((remote) => [`${remote.name}/`, `refs/remotes/${remote.name}/`])].map((start) => `${start}${other}`)
     // Git names it at the end of the command, or in the usual message after conflicts.
     const nameIn = (what) => (what.match(/^(?:merge|pull) (?:.* )?(\S+): /) ?? what.match(/^commit \(merge\): Merge (?:remote-tracking )?branch '([^']+)'/))?.[1]
     // Git only writes down the second.
-    const step = (await stepsOn(name)).findLast(({ at, what }) => at + 1000 > since && names.includes(nameIn(what)))
-    return step ? { base: step.before, head: step.after } : null
+    return (await stepsOn(name)).filter(({ at, what }) => at + 1000 > since && names.includes(nameIn(what))).map(({ before, after, what }) => ({ base: before, head: after, isForward: what.endsWith(': Fast-forward') })).reverse()
   }
   const busy = busyWith(inside)
-  const target = headText.match(/^ref: refs\/heads\/(.+?)\s*$/)?.[1]
+  const target = branchIn(headText)
   // In the middle of a rebase there's no branch, but everybody knows which one it is.
   const rebased = busy === 'rebase' ? await rebasedBranch(own) : null
   const branch = target ?? rebased
   const head = target ? await tipOf(`refs/heads/${target}`) : headText.trim()
   const { remotes, remote, isFollowed } = remotesIn(config, chosen)
-  const worktrees = isLinked ? [] : await worktreesOf(shared)
+  // Then there are no files in it, only in its worktrees.
+  const hasNoFiles = config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
+  const original = isMain && isLinked && !hasNoFiles ? await originalOf(folder) : null
+  const others = isMain ? await worktreesOf(shared) : []
+  const worktrees = [original && { folder: original, branch: await branchAt(shared) }, ...others].filter((other) => other && !isSame(other.folder, folder))
   const elsewhere = new Set(worktrees.map((worktree) => worktree.branch))
   // A worktree only answers for its own branch. The others are the original's.
-  const names = isLinked ? [branch].filter(Boolean) : await branchNames(shared, packed)
+  const names = isMain ? await branchNames(shared, packed) : [branch].filter(Boolean)
   const branches = await Promise.all(names.filter((name) => name === branch || !elsewhere.has(name)).map(async (name) => ({
     name,
     head: name === branch ? head : await tipOf(`refs/heads/${name}`),
@@ -78,10 +97,8 @@ export async function readRepository(folder, chosen = {}) {
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
     ...settingsOf(config, name, remotes)
   })))
-  // Then there are no files in it, only in its worktrees.
-  const isBare = !isLinked && config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
-  const look = { folder, gitFolder: shared, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, fetchedAt, tipOf, madeOn, madeFrom, mergedInto }
-  return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isLinked ? await branchNames(shared, packed) : names)) }
+  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, fetchedAt, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
+  return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isMain ? names : await branchNames(shared, packed))) }
 }
 
 const readSteps = (text) => [...(text ?? '').matchAll(/^(\S+) (\S+) .*? (\d+) [+-]\d+\t(.*)$/gm)].map(([, before, after, time, what]) => ({ before, after, at: Number(time) * 1000, what }))
@@ -105,6 +122,20 @@ function busyWith(inside) {
   if (inside.includes('CHERRY_PICK_HEAD')) return 'cherry-pick'
   return inside.includes('REVERT_HEAD') ? 'revert' : null
 }
+
+/**
+ * Whether somebody has another branch checked out in a folder by now. Where Git keeps its branches in another way, the
+ * files don't say so.
+ */
+export async function isSwitched(folder, branch) {
+  const now = await branchAt((await gitFolders(folder)).own)
+  return now !== branch && now !== '.invalid'
+}
+
+/** The branch that's checked out where Git keeps this. */
+const branchAt = async (own) => branchIn(await readText(join(own, 'HEAD'))) ?? rebasedBranch(own)
+
+const branchIn = (headText) => headText?.match(/^ref: refs\/heads\/(.+?)\s*$/)?.[1] ?? null
 
 async function rebasedBranch(own) {
   const name = (await readText(join(own, 'rebase-merge/head-name'))) ?? (await readText(join(own, 'rebase-apply/head-name')))
@@ -135,27 +166,31 @@ async function branchNames(shared, packed) {
 }
 
 /**
- * The other folders that have a branch of this repository checked out. A folder only counts when it says
- * so itself: it can be gone, or belong to another repository by now.
+ * The worktrees of a repository. A folder only counts when it says so itself: it can be gone, or belong to another
+ * repository by now.
  */
 async function worktreesOf(shared) {
   const names = await readdir(join(shared, 'worktrees')).catch(() => [])
   const found = await Promise.all(names.map(async (name) => {
     const own = join(shared, 'worktrees', name)
-    const [link, head] = await Promise.all([readText(join(own, 'gitdir')), readText(join(own, 'HEAD'))])
+    const link = await readText(join(own, 'gitdir'))
     if (!link) return null
     const folder = dirname(resolve(own, link.trim()))
     const back = (await readText(join(folder, '.git')))?.match(/^gitdir: (.+?)\s*$/m)?.[1]
     if (!back || relative(resolve(folder, back), own) !== '') return null
-    return { folder, branch: head?.match(/^ref: refs\/heads\/(.+?)\s*$/)?.[1] ?? (await rebasedBranch(own)) }
+    return { folder, branch: await branchAt(own) }
   }))
   return found.filter(Boolean)
 }
 
+/** Where a repository keeps everything. It's the same folder for all its worktrees. */
+export const gitFolderOf = async (folder) => (await gitFolders(folder)).shared
+
 /** The folder of the repository that a worktree was made from, or null when it isn't a worktree of one. */
 export async function originalOf(folder) {
   const { shared, isLinked } = await gitFolders(folder)
-  return isLinked && basename(shared) === '.git' ? dirname(shared) : null
+  const around = dirname(shared)
+  return isLinked && isSame((await gitFolders(around)).shared, shared) ? around : null
 }
 
 /** Every setting in a Git configuration file, in order. */

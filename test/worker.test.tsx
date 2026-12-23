@@ -75,7 +75,7 @@ test('writes nothing when the workspace leads somewhere else than when somebody 
   await open([opened])
   const { view } = await worker.request('look', {})
   leadElsewhere(opened, theirs)
-  await assert.rejects(worker.request('openReview', { id: view!.loose[0].id, parts: [] }), /isn't where it was/)
+  await assert.rejects(worker.request('openReview', { id: view!.loose[0].id, parts: [] }), /isn't the same folder as at the last look/)
   assert.equal(isThere(`${theirs}/.orca`), false)
 })
 

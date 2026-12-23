@@ -31,7 +31,7 @@ test('a branch belongs to the folder that has it checked out', async () => {
   assert.deepEqual(names(original), ['main'])
   assert.deepEqual(original.worktrees, [{ folder: other, branch: 'task' }])
   const linked = await readRepository(other)
-  assert.deepEqual([linked.isLinked, linked.branch, names(linked), linked.mainBranch], [true, 'task', ['task'], 'main'])
+  assert.deepEqual([linked.branch, names(linked), linked.mainBranch, linked.worktrees], ['task', ['task'], 'main', []])
   assert.equal(await originalOf(other), folder)
   assert.equal(await originalOf(folder), null)
   // Somebody deleted the folder by hand. Git still has it on its list.

@@ -21,6 +21,8 @@ test('says the one thing to do next, from the first commit to the last merge', (
   assert.deepEqual(next({ api: { uncommitted: 2 }, web: {} }), ['warning', "Commit what's left in api", "2 files aren't in a commit yet."])
   assert.deepEqual(next({ api: {}, web: {} }), ['neutral', 'Open 2 pull requests', 'For api and web. Do it in Source Control, or ask the agent.'])
   assert.deepEqual(next({ api: open(1), web: {} }), ['neutral', 'Open a pull request for web', 'Do it in Source Control, or ask the agent.'])
+  // There, only what's here can get one.
+  assert.deepEqual(next({ api: open(1), web: { isAway: true } }), ['neutral', 'Open a pull request for web', 'Do it on GitHub, or ask the agent.'])
   assert.deepEqual(next({ api: { ...open(1), notInPull: 1 }, web: open(2) }), ['warning', 'Push api', "1 commit isn't in the pull request yet."])
   const failed = open(1, { checks: { state: 'failed', failed: [{ name: 'test' }, { name: 'lint' }] } })
   assert.deepEqual(next({ api: failed, web: open(2) }), ['danger', 'Checks failed in api #1', 'test and lint.'])
@@ -123,6 +125,21 @@ test('says where a review is, until nobody works on it anymore', () => {
   assert.equal(next({ api: {} }, running({ ...round(null), updatedAt: Date.now() - 24 * 60 * 60_000 }))[1], 'Open a pull request for api')
 })
 
+test('a review that goes on is in the second line when something else is more urgent', () => {
+  const both = (parts, more) => {
+    const change = changeOf(parts, { runs: [run({ status: 'running', rounds: [{ number: 1, result: null, commits: ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename', base: 'b' })) }], ...more })] })
+    return [nextOf(change).title, approvalOf(change)?.title ?? null]
+  }
+  const merged = open(1, { state: 'merged' })
+  assert.deepEqual(both({ api: open(1), web: open(2) }), ['In review, round 1 of 3', null])
+  assert.deepEqual(both({ api: merged, web: { ...merged } }), ['Merged', 'In review, round 1 of 3'])
+  assert.deepEqual(both({ api: open(1), web: { ...open(2, { state: 'merged' }), after: ['api'] } }), ['web was merged too soon', 'In review, round 1 of 3'])
+  assert.deepEqual(both({ api: open(1, { state: 'closed' }), web: { ...open(2), after: ['api'] } }), ['api #1 was closed', 'In review, round 1 of 3'])
+  assert.deepEqual(both({ api: { busy: 'rebase' } }), ['api is in the middle of a rebase', 'In review, round 1 of 3'])
+  // Nobody had a look yet, and then the chats were closed.
+  assert.deepEqual(both({ api: merged }, { updatedAt: Date.now() - 24 * 60 * 60_000 }), ['Merged', 'The review ended without an approval'])
+})
+
 test('a disagreement comes first, until somebody decided', () => {
   const stopped = { runs: [run({ status: 'needs-human', rounds: [{ number: 3, result: 'blocked', commits: [{ repo: 'api', id: 'h', branch: 'rename' }] }] })] }
   const both = (api) => {
@@ -150,6 +167,111 @@ test('an approval says what it is still worth', () => {
   // Nobody wrote down what they compared it with.
   assert.deepEqual(approval({ api: {} }, null), ['neutral', 'Approved by Codex', 'api can have more than that.'])
   assert.equal(approvalOf(changeOf({ api: {} })), null)
+})
+
+test('an approval says where the approved version is, when what is here is another one', () => {
+  const said = (part) => approvalOf(changeOf({ api: part }, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id: 'h', branch: 'rename', base: 'b' }] }] })] })).text
+  const later = { head: 'later', notPushed: 1 }
+  assert.equal(said({ ...later, ...open(1, { head: 'h' }), notInPull: 1 }), "The version of api that Codex approved is in the pull request, and not what's here now.")
+  assert.equal(said({ ...open(1, { head: 'h' }), uncommitted: 1 }), "The version of api that Codex approved is in the pull request, and not what's here now.")
+  assert.equal(said({ ...later, pushed: { remote: 'origin', name: 'rename', head: 'h' } }), "The version of api that Codex approved is on origin/rename, and not what's here now.")
+  assert.equal(said({ ...later, pushed: { remote: 'origin', name: 'main', head: 'newer' }, reviewedOn: 'origin/main' }), "The version of api that Codex approved is on origin/main, and not what's here now.")
+  // The other way around, somebody pushed more from somewhere else.
+  assert.equal(said({ ...open(1, { head: 'later' }), onlyInPull: 1 }), "The version of api that Codex approved is here, and not what's in the pull request.")
+  assert.equal(said({ ...open(1, { head: 'later' }), notInPull: null, onlyInPull: null }), "The version of api that Codex approved is here, and not what's in the pull request.")
+  // It's in neither of them.
+  for (const part of [later, { uncommitted: 1 }, { ...open(1, { head: 'later' }), head: 'later' }, { ...open(1, { head: 'later' }), uncommitted: 1, onlyInPull: 1 }]) assert.equal(said(part), 'Codex approved an older version of api.')
+  const both = changeOf({ api: { ...later, ...open(1, { head: 'h' }), notInPull: 1 }, web: { ...later, ...open(2, { head: 'h' }), notInPull: 1 } }, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits: ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename', base: 'b' })) }] })] })
+  assert.equal(approvalOf(both).text, "The versions of api and web that Codex approved are in their pull requests, and not what's here now.")
+})
+
+test('a review stays with all of its work, also when that is in several changes', () => {
+  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename', base: 'b' }))
+  /** The same review of both, and what each of the two changes says. */
+  const both = (parts, more = {}, about = {}) => {
+    const pieces = Object.entries(parts).map(([repo, part]) => piece(repo, 'rename', { place: original, notInPull: 0, onlyInPull: 0, ...part }))
+    const descriptions = [['api', 'API'], ['web', 'Web']].map(([name, title]) => described({ id: name, title, repositories: [{ name, branch: 'rename', what: '', after: [] }], ...about }))
+    const { changes, looseRuns } = groupWork({ pieces, project, descriptions, runs: [run({ rounds: [{ number: 1, result: 'approved', commits }], ...more })] })
+    assert.deepEqual(looseRuns, [])
+    return Object.fromEntries(changes.map((change) => {
+      const [next, approval] = [nextOf(change), approvalOf(change)]
+      return [change.title, [`${next.tone}: ${next.title}`, approval && `${approval.tone}: ${approval.title}. ${approval.text}`]]
+    }))
+  }
+  const [api, web] = [open(1, { head: 'h' }), open(2, { head: 'h' })]
+  assert.deepEqual(both({ api, web }), {
+    API: ['success: api #1 is ready to merge', 'success: Approved by Codex. Exactly as it is now. It was also for web in “Web”.'],
+    Web: ['success: web #2 is ready to merge', 'success: Approved by Codex. Exactly as it is now. It was also for api in “API”.']
+  })
+  assert.deepEqual(both({ api, web: { ...open(2, { head: 'later' }), head: 'later' } }), {
+    API: ['neutral: api #1 is ready to merge', 'neutral: Approved by Codex. It was also for web in “Web”, which has changed since.'],
+    Web: ['neutral: web #2 is ready to merge', 'warning: Changed after the approval. Codex approved an older version of web. It was also for api in “API”.']
+  })
+  // The other change is gone with its work.
+  const gone = piece('web', 'rename', { isAway: true, isEmpty: true, head: null, commits: [], files: [] })
+  assert.deepEqual(both({ api, web: gone }), { API: ['neutral: api #1 is ready to merge', "neutral: Approved by Codex. It was also for web, which isn't here anymore."] })
+  assert.deepEqual(both({ api, web: { ...gone, isAway: false, github: 'unreadable', problem: 'Broken.' } }).API[1], 'neutral: Approved by Codex. It was also for web in “Web”, which can have changed since.')
+  // Before that, they're both in review, and nobody merges one of them.
+  assert.deepEqual(both({ api, web }, { status: 'running', rounds: [{ number: 2, result: null, commits }] }), { API: ['accent: In review, round 2 of 3', null], Web: ['accent: In review, round 2 of 3', null] })
+  // Two of them in the same other change are named together.
+  const three = groupWork({
+    pieces: ['api', 'docs', 'web'].map((repo) => piece(repo, 'rename', { place: original })), project,
+    descriptions: [['API', ['api']], ['Rest', ['docs', 'web']]].map(([title, names]) => described({ id: title, title, repositories: names.map((name) => ({ name, branch: 'rename', what: '', after: [] })) })),
+    runs: [run({ rounds: [{ number: 1, result: 'approved', commits: ['api', 'docs', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename', base: 'b' })) }] })]
+  }).changes.find(({ title }) => title === 'API')
+  assert.equal(approvalOf(three).text, 'Exactly as it is now. It was also for docs and web in “Rest”.')
+  const undecided = 'warning: The agents didn\'t agree. They stopped after 1 round without an approval.'
+  assert.deepEqual(both({ api, web }, { status: 'needs-human', rounds: [{ number: 1, result: 'blocked', commits }] }), { API: ['neutral: api #1 is ready to merge', undecided], Web: ['neutral: web #2 is ready to merge', undecided] })
+  // The lead described both of them. What it didn't show to anybody yet isn't in review.
+  const own = [{ status: 'running', chat: 'mine', createdAt: 3 }, { chats: [{ id: 'mine', at: 4 }] }]
+  assert.deepEqual(both({ api, web }, { ...own[0], rounds: [] }, own[1]), { API: ['accent: Claude is on it', null], Web: ['accent: Claude is on it', null] })
+  assert.deepEqual(both({ api, web }, { ...own[0], rounds: [{ number: 1, result: null, commits: commits.slice(0, 1) }] }, own[1]), { API: ['accent: In review, round 1 of 3', null], Web: ['accent: Claude is on it', null] })
+  assert.deepEqual(both({ api, web }, { ...own[0], rounds: [{ number: 1, result: null, commits: commits.slice(0, 1) }] }), { API: ['accent: In review, round 1 of 3', null], Web: ['success: web #2 is ready to merge', null] })
+  // A later round can be about less, whatever the reviewers said about the rest before.
+  const first = { number: 1, result: 'blocked', commits }
+  const then = (result) => ({ rounds: [first, { number: 2, result, commits: commits.slice(1) }] })
+  assert.deepEqual(both({ api, web }, { status: 'running', ...then(null) }), { API: ['accent: Review round 1 of 3 is over', null], Web: ['accent: In review, round 2 of 3', null] })
+  const leftOut = 'neutral: Not part of the approval. Codex saw it in an earlier round, and then approved other work of the same task.'
+  const exact = ['success: web #2 is ready to merge', 'success: Approved by Codex. Exactly as it is now.']
+  assert.deepEqual(both({ api, web }, then('approved')), { API: ['neutral: api #1 is ready to merge', leftOut], Web: exact })
+  assert.deepEqual(both({ api, web }, { status: 'needs-human', ...then('blocked') }).API, ['neutral: api #1 is ready to merge', undecided.replace('1 round', '2 rounds')])
+})
+
+test('what the reviewers saw in an earlier round never looks as if nobody reviewed it', () => {
+  const [api, web] = [piece('api', 'one', { place: original, ...open(1, { head: 'h' }), notInPull: 0, onlyInPull: 0 }), piece('web', 'two', { place: original, ...open(2, { head: 'h' }), notInPull: 0, onlyInPull: 0 })]
+  const commitOf = ({ repo, branch }) => ({ repo, id: 'h', branch, base: 'b' })
+  const runs = [run({ rounds: [{ number: 1, result: 'blocked', commits: [api, web].map(commitOf) }, { number: 2, result: 'approved', commits: [commitOf(web)] }] })]
+  const said = (pieces) => Object.fromEntries(groupWork({ pieces, project, runs }).changes.map((change) => [titleOf(change), [nextOf(change).tone, approvalOf(change)?.title ?? null]]))
+  assert.deepEqual(said([api, web]), { 'Fix the login': ['success', 'Approved by Codex'], 'A pull request': ['neutral', 'Not part of the approval'] })
+  // Also when nothing is left of what they approved.
+  assert.deepEqual(said([api]), { 'A pull request': ['neutral', 'Not part of the approval'] })
+})
+
+test('a review that ended without an approval leaves nothing green, and hides no approval when it said nothing', () => {
+  const commits = [{ repo: 'api', id: 'h', branch: 'login', base: 'b' }]
+  /** In a task folder, so what runs there is about what's there. */
+  const said = (...runs) => {
+    const { changes: [change] } = groupWork({ pieces: [piece('api', 'login', { place: task(), ...open(1, { head: 'h' }), notInPull: 0, onlyInPull: 0 })], project: { ...project, here: TASK, isTask: true }, runs: runs.map((more, index) => run({ id: `run-${index}`, folder: TASK, createdAt: 9 - index, ...more })) })
+    const [next, approval] = [nextOf(change), approvalOf(change)]
+    return [next.tone, next.title, approval && `${approval.tone}: ${approval.title}. ${approval.text}`]
+  }
+  const ready = 'api #1 is ready to merge'
+  const approved = { rounds: [{ number: 1, result: 'approved', commits }] }
+  const blocked = { rounds: [{ number: 1, result: 'blocked', commits }] }
+  const dead = { status: 'running', updatedAt: Date.now() - 24 * 60 * 60_000 }
+  const ended = ['neutral', ready, 'neutral: The review ended without an approval. It stopped after 1 round.']
+  assert.deepEqual(said({ status: 'failed', ...blocked }), ended)
+  assert.deepEqual(said({ ...dead, ...blocked }), ended)
+  assert.deepEqual(said({ status: 'failed', rounds: [{ number: 1, result: null, commits }] }), ended)
+  // Nobody reviewed anything.
+  assert.deepEqual(said({ status: 'failed', rounds: [] }), ['success', ready, null])
+  assert.deepEqual(said({ ...dead, rounds: [] }), ['success', ready, null])
+  // The newest word counts, and one that stopped before anybody said something is none.
+  const exact = ['success', ready, 'success: Approved by Codex. Exactly as it is now.']
+  assert.deepEqual(said({ status: 'failed', rounds: [] }, approved), exact)
+  assert.deepEqual(said({ ...dead, rounds: [{ number: 1, result: null, commits }] }, approved), exact)
+  assert.deepEqual(said({ status: 'failed', ...blocked }, approved), ended)
+  assert.deepEqual(said({ status: 'running', rounds: [] }, approved), ['accent', 'Claude is on it', null])
 })
 
 test('a green light is only for what the reviewers saw, when there were any', () => {
@@ -187,6 +309,7 @@ test("says what's only on GitHub, or on the remote", () => {
   assert.deepEqual(notes({ ...open(1, { files: 12, added: 1200, removed: 3 }), isAway: true, files: [], commits: [] }), ['12 files on GitHub, +1,200 −3', 'Checks passed'])
   assert.deepEqual(notes({ ...open(1), otherPulls: [pull({ number: 4, into: 'release' })] }), ['#4 into release is open too', 'Checks passed'])
   assert.deepEqual(notes({ pushed: { remote: 'origin', head: 'x' }, notPushed: 0, notHere: 2 }), ['2 commits only on origin'])
+  assert.deepEqual(notes({ isAway: true, pushed: { remote: 'origin', name: 'login', head: 'x' }, notPushed: 0 }), ['Only on origin/login'])
 })
 
 test('a long list of commits is only cut in the list', () => {
@@ -197,7 +320,7 @@ test('a long list of commits is only cut in the list', () => {
 })
 
 test('says why these are one change, and when that is a guess', () => {
-  const because = (...hows) => reasonOf({ by: 'Claude', parts: hows.map((how, index) => ({ how, repo: ['api', 'docs', 'web'][index] })) })
+  const because = (...hows) => reasonOf({ by: 'Claude', moved: [], parts: hows.map((how, index) => ({ how, repo: ['api', 'docs', 'web'][index] })) })
   assert.equal(because('described', 'described'), 'Claude described them as one change.')
   assert.equal(because('run', 'run'), "They're from the same task of Adversarial Collab.")
   assert.equal(because('since', 'since'), 'They changed in this folder since the task started, so this is a guess.')

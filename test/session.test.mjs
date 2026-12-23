@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
+import { patchOf } from '../src/git.mjs'
 import { report } from '../src/report.mjs'
+import { outlineOf, patchFor } from '../src/review.mjs'
 import { approvalOf, nextOf, notesOf, viewOf } from '../src/view.mjs'
 import { commit, git, gitHub, home, isThere, linesOf, manyRepos, newFolder, newRepo, newTask, openSession, orcaProject, orcaProjects, pull, push, saveRun, write } from './helpers.mjs'
 
@@ -206,6 +208,35 @@ test("a task of one repository is there for every project that has it, but not f
   }
 })
 
+test('a patch is about the checkout and the branch that somebody looked at, and not about whatever is there now', async () => {
+  const folder = manyRepos('api', 'web')
+  const [api, there] = [join(folder, 'api'), join(folder, 'api-login')]
+  git(api, 'worktree', 'add', '-qb', 'login', there)
+  commit(there, { 'login.js': 'x\n' })
+  write(there, 'login.js', 'mine\n')
+  write(there, 'notes.txt', 'mine\n')
+  const session = openSession(folder)
+  const { changes: [change] } = await session.look()
+  assert.deepEqual(session.seenFrom(folder).checkouts.map((item) => item.folder), [api, there, join(folder, 'web')])
+  const patches = async () => (await Promise.all(['all', 'loose'].flatMap((view) => ['login.js', 'notes.txt'].map(async (path) => {
+    const { parts: [{ id, groups: [group] }] } = await outlineOf(change, { view, session })
+    return patchFor(change, { view, part: id, group: group.id, path }, session)
+  })))).map(({ text, isMissing }) => (isMissing ? 'missing' : text.match(/^\+(?!\+)(.*)$/m)[1]))
+  const all = (what) => Array(4).fill(what)
+  assert.deepEqual(await patches(), all('mine'))
+  // Git takes along what isn't committed, and then it's part of something else.
+  git(there, 'switch', '-qc', 'other')
+  assert.deepEqual(await patches(), all('missing'))
+  git(there, 'switch', '-q', 'login')
+  assert.deepEqual(await patches(), all('mine'))
+  git(api, 'worktree', 'move', there, join(newFolder(), 'api'))
+  git(api, 'worktree', 'add', '-qb', 'strange', there)
+  commit(there, { 'login.js': 'x\n' })
+  for (const path of ['login.js', 'notes.txt']) write(there, path, 'a password\n')
+  const range = { from: change.parts[0].base, to: null }
+  assert.deepEqual(await Promise.all(change.parts[0].files.map(async (file) => (await patchOf(change.parts[0], range, file)).isMissing)), [true, true])
+})
+
 test('a worktree that somebody made by hand is where they work, unless that is in the folder of another project', async () => {
   const { one, two } = twoProjects()
   const lib = join(one, 'lib')
@@ -347,6 +378,34 @@ test("a repository that Git can't read isn't one without changes", async () => {
   assert.deepEqual([quiet, problems], [['api'], ["Git can't read web. Run git status in it to see why."]])
 })
 
+test('a project can have a worktree in place of a repository, and then its tasks and the other checkouts are there too', async () => {
+  const shop = manyRepos('api', 'lib')
+  const client = join(shop, 'client')
+  newRepo(join(client, 'web'))
+  git(join(shop, 'lib'), 'worktree', 'add', '-qb', 'by-hand', join(client, 'lib'))
+  const [outer, inner] = [['api', 'lib'].map((name) => join(shop, name)), ['web', 'lib'].map((name) => join(client, name))]
+  const projects = [orcaProject(shop, { members: outer }), orcaProject(client, { members: inner })]
+  const task = newTask(client, 'login', ['web', 'lib'], { project: projects[1].id })
+  for (const [folder, file] of [[join(task, 'lib'), 'login.js'], [join(client, 'lib'), 'hand.js']]) commit(folder, { [file]: 'x\n' })
+  write(join(shop, 'lib'), 'loose.js', 'x\n')
+  const placesIn = ({ changes, notOnABranch }) => [...changes.flatMap(({ parts }) => parts), ...notOnABranch].filter(({ isEmpty }) => !isEmpty).map(({ repo, branch, files, place }) => `${repo} ${branch} ${files.map(({ path }) => path)}: ${place.elsewhere ?? place.kind}`).sort()
+  for (const all of [projects, projects.toReversed()]) {
+    for (const folder of [client, task]) assert.deepEqual(placesIn(await openSession(folder, {}, { projects: async () => all }).look()), ['lib by-hand hand.js: original', 'lib login login.js: task', 'lib main loose.js: another project'], folder)
+    assert.deepEqual(placesIn(await openSession(shop, {}, { projects: async () => all }).look()), ['lib by-hand hand.js: another project', 'lib login login.js: another project', 'lib main loose.js: original'])
+  }
+})
+
+test("it's the same project when somebody opens it through a link", async () => {
+  const shop = manyRepos('api', 'web')
+  const link = join(newFolder(), 'shop')
+  symlinkSync(shop, link, 'junction')
+  git(join(shop, 'api'), 'switch', '-qc', 'login')
+  const id = commit(join(shop, 'api'), { 'login.js': 'x\n' })
+  saveRun({ workspace: link, title: 'Fix the login', status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', id, branch: 'login', base: git(join(shop, 'api'), 'rev-parse', 'main') }] }] })
+  const { changes } = await openSession(link, {}, { projects: async () => [orcaProject(shop)] }).look()
+  assert.deepEqual(changes.map((change) => [change.title, change.isHere, approvalOf(change).text]), [['Fix the login', true, 'Exactly as it is now.']])
+})
+
 test('a repository can have all of its files in worktrees', async () => {
   const folder = manyRepos('web')
   const api = join(folder, 'api')
@@ -449,8 +508,8 @@ test('as long as nothing changes, another look starts no program', async (t) => 
   await session.look({ isWatched: true })
   // Every Git that starts writes something in here.
   const log = join(newFolder(), 'started.txt')
-  process.env.GIT_TRACE = log
-  t.after(() => delete process.env.GIT_TRACE)
+  const settings = write(home, '.gitconfig', `[trace2]\n\tnormalTarget = ${JSON.stringify(log.replaceAll('\\', '/'))}\n`)
+  t.after(() => rmSync(settings))
   await session.look({ isWatched: true })
   assert.equal(isThere(log), false)
   session.touch(write(api, 'loose.js', 'x\n'))

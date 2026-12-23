@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "monorepofy",
   "name": "Monorepofy",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands, in one place.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/monorepofy",

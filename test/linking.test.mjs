@@ -29,6 +29,34 @@ test('writes the texts that link the pull requests, once there are at least two'
   assert.match(await again('related_pull_requests'), /## https:\/\/github\.com\/example\/api\/pull\/7\nSome people who can read this one don't know about web\. Don't name it there\.\n<!-- monorepofy: related pull requests -->\nPart of a change in several repositories\. The pull requests belong together:\n\n- example\/api#7 \(this one\)\n- example\/docs#9\n<!-- \/monorepofy -->/)
 })
 
+test('after its server was started again, an agent still gets the texts for what it described last', async () => {
+  const folder = manyRepos('api', 'docs', 'shop', 'web')
+  const pulls = {}
+  for (const [branch, names] of Object.entries({ ship: ['api', 'web'], guides: ['docs', 'shop'] })) for (const name of names) {
+    const repo = join(folder, name)
+    git(repo, 'switch', '-qc', branch)
+    const head = commit(repo, { 'x.js': 'x\n' })
+    push(repo, branch)
+    pulls[`example/${name}`] = [pull({ branch, head, baseHead: git(repo, 'rev-parse', 'main'), from: `example/${name}`, url: `https://github.com/example/${name}/pull/1` })]
+  }
+  const agent = (chat) => {
+    const { call } = startServer(folder, pulls)
+    return (...asked) => {
+      process.env.ORCA_AGENT_SESSION_ID = chat
+      return call(...asked)
+    }
+  }
+  const all = (names) => names.map((name) => ({ name, what: 'x' }))
+  const [one, two] = [agent('chat-1'), agent('chat-2')]
+  await one('describe_change', { title: 'Release', repositories: all(['api', 'web']) })
+  await one('describe_change', { title: 'Guides', repositories: all(['docs', 'shop']) })
+  // Somebody else goes on with the first one.
+  await two('describe_change', { title: 'Release 2', repositories: all(['api', 'web']) })
+  for (const same of [one, agent('chat-1')]) assert.match(await same('related_pull_requests'), /^These texts are for “Guides”\./)
+  for (const other of [two, agent('chat-2')]) assert.match(await other('related_pull_requests'), /^These texts are for “Release 2”\./)
+  delete process.env.ORCA_AGENT_SESSION_ID
+})
+
 test("an agent only gets the texts for its own change, whoever else works in the same folder", async () => {
   const folder = manyRepos('api', 'checkout', 'orders', 'web')
   const pulls = {}

@@ -4,8 +4,8 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
-import { nextOf, notesOf, viewOf } from '../src/view.mjs'
-import { commit, git, manyRepos, newFolder, newRepo, newTask, openSession, pull, push, write } from './helpers.mjs'
+import { approvalOf, nextOf, notesOf, viewOf, whereOf } from '../src/view.mjs'
+import { commit, git, manyRepos, newFolder, newRepo, newTask, openSession, pull, push, saveRun, write } from './helpers.mjs'
 
 const NAMES = ['api', 'web']
 
@@ -129,6 +129,7 @@ test('an earlier pull request with the same name says nothing about this one', a
   const { at, pulls, session, next } = await newPay()
   git(at('payroll'), 'switch', '-q', 'main')
   git(at('payroll'), 'branch', '-qD', 'pay')
+  git(at('payroll'), 'update-ref', '-d', 'refs/remotes/origin/pay')
   const merged = { number: 9, state: 'merged', branch: 'pay', head: 'f'.repeat(40), from: 'example/payroll' }
   const { createdAt } = session.descriptions?.[0] ?? { createdAt: Date.now() - 60_000 }
   pulls['example/payroll'] = [pull({ ...merged, endedAt: createdAt - 60_000 })]
@@ -150,10 +151,70 @@ test('a branch that somebody merged and deleted is where it went', async () => {
   assert.deepEqual(await next(), ['Merge api #1 next', 'web waits for it.'])
   const [part] = session.found.changes[0].parts
   assert.deepEqual([part.repo, part.isMerged, part.files.map(({ path }) => path), notesOf(part, []).map(({ text }) => text)], ['payroll', true, ['pay.js'], ['On main']])
-  // Somebody took it back.
+  // Somebody took it back. The branch is still where they pushed it.
   git(payroll, 'reset', '-q', '--hard', 'HEAD~1')
   push(payroll, 'main')
+  assert.equal((await next())[0], 'Open a pull request for payroll')
+  git(payroll, 'update-ref', '-d', 'refs/remotes/origin/pay')
   assert.equal((await next())[0], "Can't find pay in payroll anymore")
+})
+
+test('a branch that somebody only deleted here is still on the remote', async () => {
+  const { at, pulls, session, next } = await newPay()
+  const payroll = at('payroll')
+  const onRemote = (name) => `refs/remotes/${name}/pay`
+  const head = git(payroll, 'rev-parse', 'pay')
+  git(payroll, 'switch', '-q', 'main')
+  git(payroll, 'branch', '-qD', 'pay')
+  const there = ['Open a pull request for payroll', 'Do it on GitHub, or ask the agent.']
+  const lost = "Can't find pay in payroll anymore"
+  assert.deepEqual(await next(), there)
+  assert.equal(session.found.changes.length, 1)
+  const [part] = session.found.changes[0].parts
+  assert.deepEqual([part.repo, part.files.map(({ path }) => path), part.commits.length, notesOf(part, []).map(({ text }) => text), whereOf(part)], ['payroll', ['pay.js'], 1, ['Only on origin/pay'], 'Not on this computer'])
+  // That's from an earlier pull request, and nobody deleted it there.
+  for (const state of ['merged', 'closed']) {
+    pulls['example/payroll'] = [pull({ number: 9, state, branch: 'pay', head, from: 'example/payroll', endedAt: 1000 })]
+    assert.equal((await next())[0], lost)
+  }
+  pulls['example/payroll'] = []
+  assert.deepEqual(await next(), there)
+  // Everybody has it already.
+  const start = git(payroll, 'rev-parse', 'main')
+  git(payroll, 'update-ref', 'refs/remotes/origin/main', head)
+  assert.equal((await next())[0], lost)
+  git(payroll, 'update-ref', 'refs/remotes/origin/main', start)
+  // Somebody can have pushed it to their own copy. Somebody else's only has the same name.
+  git(payroll, 'update-ref', '-d', onRemote('origin'))
+  git(payroll, 'remote', 'add', 'mine', 'https://github.com/me/payroll.git')
+  git(payroll, 'update-ref', onRemote('mine'), head)
+  pulls['me/payroll'] = []
+  assert.equal((await next())[0], lost)
+  git(payroll, 'update-ref', '-d', onRemote('mine'))
+  git(payroll, 'update-ref', '--create-reflog', '-m', 'update by push', onRemote('mine'), head)
+  assert.deepEqual([await next(), notesOf(session.found.changes[0].parts[0], []).map(({ text }) => text)], [there, ['Only on mine/pay']])
+})
+
+test('a branch on the remote is only what is left of one that has no other name here', async () => {
+  const { at, session, next } = await newPay()
+  const payroll = at('payroll')
+  const cards = () => session.found.changes.map(({ parts }) => parts.map(({ repo, branch }) => `${repo} ${branch}`))
+  // On top of it, there's something else.
+  git(payroll, 'switch', '-qc', 'more')
+  commit(payroll, { 'more.js': 'x\n' })
+  git(payroll, 'branch', '-qD', 'pay')
+  assert.equal((await next())[0], 'Open a pull request for payroll')
+  assert.deepEqual(cards(), [['payroll pay', 'api pay', 'web pay'], ['payroll more']])
+  // And this is the same branch, also when it goes on.
+  git(payroll, 'branch', '-q', 'pay', 'origin/pay', '--no-track')
+  git(payroll, 'switch', '-q', 'pay')
+  git(payroll, 'branch', '-qD', 'more')
+  git(payroll, 'branch', '-qm', 'pay', 'salaries')
+  for (const file of ['', 'more.js']) {
+    if (file) commit(payroll, { [file]: 'x\n' })
+    assert.equal((await next())[0], "Can't find pay in payroll anymore")
+    assert.deepEqual(cards(), [['payroll pay', 'api pay', 'web pay'], ['payroll salaries']])
+  }
 })
 
 test("a change can end without knowing what became of something that nobody waits for", async () => {
@@ -182,6 +243,123 @@ test('what somebody merged without a pull request is finished', async () => {
   git(join(folder, 'web'), 'merge', '-q', '--ff-only', 'login')
   const found = await session.look()
   assert.deepEqual([found.changes[0].isFinished, ...nextIn(found)], [true, 'On main', 'In every repository.'])
+})
+
+test("what's left here of a branch after the merge is only new work when its pull request didn't have all of it", async () => {
+  const folder = manyRepos('web')
+  const web = join(folder, 'web')
+  const idOf = (name) => git(web, 'rev-parse', name)
+  const start = idOf('main')
+  git(web, 'switch', '-qc', 'login')
+  commit(web, { 'login.js': 'x\n' }, 'Add a login')
+  const head = commit(web, { 'form.js': 'x\n' }, 'Add a form')
+  push(web, 'login')
+  // Somebody else works on main, and then the pull request gets there as one commit. After that, they took it back.
+  git(web, 'switch', '-q', '--detach', 'main')
+  const newer = commit(web, { 'other.js': 'x\n' })
+  git(web, 'merge', '-q', '--squash', 'login')
+  const mergedAs = commit(web, {}, 'Add a login (#7)')
+  git(web, 'revert', '--no-edit', mergedAs)
+  const without = idOf('HEAD')
+  const look = async (doIt, { main = newer, state = 'merged' } = {}) => {
+    git(web, 'switch', '-qC', 'login', head)
+    git(web, 'update-ref', 'refs/remotes/origin/main', main)
+    doIt()
+    const session = openSession(folder, { 'example/web': [pull({ number: 7, repo: 'example/web', from: 'example/web', branch: 'login', head, baseHead: start, state, endedAt: Date.now(), mergedAs: state === 'merged' ? mergedAs : null })] })
+    await session.look()
+    await session.askGitHub()
+    return session.found.changes[0]
+  }
+  const after = async (...how) => {
+    const change = await look(...how)
+    git(web, 'reset', '-q', '--hard')
+    return change && [nextOf(change).title, ...notesOf(change.parts[0], change.parts).map(({ text }) => text)]
+  }
+  const onto = (commit) => () => git(web, 'rebase', '-q', commit)
+  const withMain = (commit) => () => git(web, 'merge', '-q', '--no-edit', commit)
+  const sayItBetter = () => git(web, 'commit', '-q', '--amend', '-m', 'Add a better form')
+  // Nobody pushed any of this, and there's nothing in it that isn't merged.
+  for (const [doIt, main] of [[() => {}], [onto(newer)], [sayItBetter], [withMain(newer)], [onto(newer), mergedAs], [withMain(mergedAs), mergedAs]]) assert.deepEqual(await after(doIt, { main }), ['Merged'], String(doIt))
+  assert.equal((await after(onto(newer), { state: 'closed' }))[0], 'Closed')
+  // Here, there is: another form, one more file, and something that somebody did in the middle of a merge.
+  const another = () => { onto(newer)(); write(web, 'form.js', 'y\n'); git(web, 'commit', '-qa', '--amend', '-m', 'Add a form') }
+  const more = () => { onto(newer)(); commit(web, { 'more.js': 'x\n' }) }
+  const inside = () => { git(web, 'merge', '-q', '--no-commit', newer); commit(web, { 'form.js': 'y\n', 'other.js': 'y\n' }) }
+  for (const doIt of [another, more, inside]) assert.equal((await after(doIt))[0], 'Open a pull request for web', String(doIt))
+  assert.equal((await after(() => { onto(newer)(); write(web, 'form.js', 'y\n') }))[0], "Commit what's left in web")
+  // And here somebody wants it back, or starts again.
+  assert.equal((await after(() => { git(web, 'reset', '-q', '--hard', without); git(web, 'cherry-pick', `${start}..${head}`) }, { main: without }))[0], 'Open a pull request for web')
+  assert.equal(await after(() => git(web, 'reset', '-q', '--hard', mergedAs), { main: mergedAs }), undefined)
+
+  // What counts for the approval is what was merged.
+  const approved = async (id, doIt = onto(newer)) => {
+    let version = id
+    const change = await look(() => {
+      doIt()
+      version ??= idOf('login')
+      saveRun({ id: 'login', workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'web', branch: 'login', id: version, base: idOf(`${version}~2`) }] }] })
+    })
+    const { title, text } = approvalOf(change)
+    return [nextOf(change).title, title, text]
+  }
+  assert.deepEqual(await approved(head), ['Merged', 'Approved by Codex', 'Exactly as it is now.'])
+  assert.deepEqual(await approved(null), ['Merged', 'Changed after the approval', "The version of web that Codex approved is here, and not what's in the pull request."])
+})
+
+test('a pull request that somebody changed on GitHub before the merge is merged, also when nobody fetched that', async () => {
+  const folder = manyRepos('web')
+  const web = join(folder, 'web')
+  const start = git(web, 'rev-parse', 'main')
+  const again = 'e'.repeat(40)
+  /** What GitHub does with the branch: all of it in one commit, together with these files, or each commit by itself. */
+  const squash = (files = {}) => (name) => { git(web, 'merge', '-q', '--squash', name); return commit(web, files, `Add ${name}`) }
+  const oneByOne = (name) => { git(web, 'cherry-pick', `${start}..${name}`); return git(web, 'rev-parse', 'HEAD') }
+  const something = (name) => commit(web, { [`${name}.js`]: 'x\n' })
+  const cases = {
+    // Somebody took a suggestion there, or a program tidied up. What's here was in it too.
+    suggestion: { count: 2, finish: squash({ 'suggestion-1.js': 'y\n' }), had: (own, head) => [...own, head], next: 'Merged' },
+    closed: { state: 'closed', had: (own, head) => [...own, head], next: 'Closed' },
+    // Somebody had it written again on top of the newest main. It still changes the same.
+    rebased: { finish: squash(), had: (own, head) => [head], next: 'Merged' },
+    'rebased-all': { count: 2, finish: squash(), had: (own, head) => [again, head], next: 'Merged' },
+    'rebased-each': { count: 2, finish: oneByOne, had: (own, head) => [again, head], next: 'Merged' },
+    // GitHub doesn't always say what was in it.
+    'nobody-knows': { finish: squash(), next: 'Merged' },
+    // And here is something that wasn't, or can be: one more commit, or a new branch with an old name.
+    more: { count: 2, finish: (name) => squash()(`${name}~1`), had: ([first], head) => [first, head], next: 'Open a pull request for web' },
+    another: { state: 'closed', had: (own, head) => [head], next: 'Open a pull request for web' },
+    'not-sure': { finish: squash({ 'not-sure-1.js': 'y\n' }), next: 'Open a pull request for web' },
+    // Nobody did anything on this one yet.
+    'new-one': { count: 0, finish: something, had: (own, head) => [head] }
+  }
+  const [pulls, lists] = [[], new Map()]
+  let main = something('before')
+  let id
+  for (const [name, { count = 1, finish = null, state = 'merged', had }] of Object.entries(cases)) {
+    git(web, 'switch', '-qc', name, start)
+    const own = Array.from({ length: count }, (_, index) => commit(web, { [`${name}-${index + 1}.js`]: 'x\n' }, `Add ${name} ${index + 1}`))
+    id ??= own.at(-1)
+    if (finish) git(web, 'switch', '-q', '--detach', main)
+    const mergedAs = finish?.(name) ?? null
+    main = mergedAs ?? main
+    const number = pulls.length + 1
+    const head = String(number).padStart(40, '0')
+    pulls.push(pull({ number, repo: 'example/web', from: 'example/web', branch: name, head, baseHead: start, state, endedAt: Date.now(), mergedAs }))
+    lists.set(number, had?.(own, head) ?? null)
+  }
+  git(web, 'update-ref', 'refs/remotes/origin/main', main)
+  git(web, 'switch', '-qC', 'main', start)
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'web', branch: 'suggestion', id, base: start }] }] })
+  const session = openSession(folder, { 'example/web': pulls }, { askCommits: async (some) => some.map(({ number }) => lists.get(number)) })
+  await session.look()
+  await session.askGitHub()
+  const found = new Map(session.found.changes.map((change) => [change.parts[0].branch, change]))
+  assert.deepEqual(Object.fromEntries([...found].map(([name, change]) => [name, nextOf(change).title]).sort()), Object.fromEntries(Object.entries(cases).filter(([, { next }]) => next).map(([name, { next }]) => [name, next]).sort()))
+  // There's nothing left to do about what only GitHub had. But the reviewer never saw it.
+  const { parts } = found.get('suggestion')
+  assert.deepEqual([parts[0].pull.number, notesOf(parts[0], parts).map(({ text }) => text)], [1, [`Changed after the approval of ${id.slice(0, 7)}`]])
+  const { title, text } = approvalOf(found.get('suggestion'))
+  assert.deepEqual([title, text], ['Changed after the approval', "The version of web that Codex approved is here, and not what's in the pull request."])
 })
 
 test("a branch that only follows the main one isn't finished work", async () => {

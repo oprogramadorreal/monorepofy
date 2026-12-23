@@ -193,11 +193,14 @@ test('reads the same, whatever somebody likes to see in their terminal', async (
 })
 
 test('a program never hears about settings that would change its answers', async () => {
-  const names = ['GIT_DIR', 'GIT_ICASE_PATHSPECS', 'CLICOLOR_FORCE', 'GH_FORCE_TTY']
-  for (const name of names) process.env[name] = '1'
+  const names = ['GIT_DIR', 'GIT_ICASE_PATHSPECS', 'GIT_LITERAL_PATHSPECS', 'GIT_ATTR_SOURCE', 'GIT_CONFIG_PARAMETERS', 'GIT_TRACE', 'GIT_SOMETHING_NEW', 'CLICOLOR_FORCE', 'GH_FORCE_TTY']
+  // These only say where Git is, and what the person wants from it everywhere.
+  const kept = ['GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']
+  for (const name of [...names, ...kept]) process.env[name] = '1'
   const { stdout } = await run(process.execPath, ['-p', 'Object.keys(process.env).join()'], { cwd: newFolder() })
-  for (const name of names) delete process.env[name]
-  assert.deepEqual(names.filter((name) => stdout.trim().split(',').includes(name)), [])
+  for (const name of [...names, ...kept]) delete process.env[name]
+  const heard = stdout.trim().split(',')
+  assert.deepEqual([...names, ...kept].filter((name) => heard.includes(name)), kept)
 })
 
 test("doesn't run a program that somebody put in the repository", async () => {

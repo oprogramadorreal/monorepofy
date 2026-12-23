@@ -1,15 +1,17 @@
 // The tools that agents get, over MCP. An agent can see the work in every repository, and say what its
 // own change is about. Nothing here writes to a repository or to GitHub.
 import { readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { isAt } from './changes.mjs'
 import { describe } from './descriptions.mjs'
-import { reposIn } from './git.mjs'
+import { isRepository, isShared, reposIn } from './git.mjs'
+import { isInside, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
-import { readTask } from './project.mjs'
+import { projectAt, readTask } from './project.mjs'
 import { afterDescribing, relatedTexts, report } from './report.mjs'
-import { LONG_LIVED } from './repository.mjs'
 import { Session } from './session.mjs'
-import { isInside } from './paths.mjs'
 
 /** Since 2026 every request says which version it speaks. Before that, both sides agreed on one at the start. */
 const VERSIONS = ['2026-07-28']
@@ -18,20 +20,22 @@ const META = 'io.modelcontextprotocol/'
 
 const serverInfo = { name: 'monorepofy', title: 'Monorepofy', version: JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')).version }
 
-/** How long an agent can keep the list of tools. It only depends on the folder. */
+/** How long an agent can keep the list of tools. It only depends on the project. */
 const LIST_IS_FRESH_MS = 5 * 60_000
+/** An agent waits for this before it starts. Without an answer from Orca in time, the folder has to speak for itself. */
+const PATIENCE_MS = 3000
 
 /**
- * @param {{ input: NodeJS.ReadableStream, output: NodeJS.WritableStream, folder: string, others?: object }} how
+ * @param {{ input: NodeJS.ReadableStream, output: NodeJS.WritableStream, folder: string, others?: object, patienceMs?: number }} how
  *   `others` is what the session asks, for the tests.
  */
-export function serve({ input, output, folder, others }) {
-  const place = placeAt(folder)
+export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS }) {
+  const session = new Session(folder, others)
+  const place = placeAt(folder, session, patienceMs).catch(() => null)
   /** The agent on the other side, when it said its name at the start. */
   let agent = null
   /** The change that it described last. */
   let last = null
-  let session
 
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
   const fail = (id, code, message, data) => send({ id, error: { code, message, ...(data && { data }) } })
@@ -44,11 +48,10 @@ export function serve({ input, output, folder, others }) {
     },
     'server/discover': async () => ({ supportedVersions: VERSIONS, capabilities: { tools: {} }, ...(await instructions()), ttlMs: LIST_IS_FRESH_MS, cacheScope: 'private' }),
     ping: async () => ({}),
-    'tools/list': async (_, isNew) => ({ tools: (await place).repos.length > 1 ? TOOLS.map(({ run: _, ...tool }) => tool) : [], ...(isNew && { ttlMs: LIST_IS_FRESH_MS, cacheScope: 'private' }) }),
+    'tools/list': async (_, isNew) => ({ tools: (await place) ? TOOLS.map(({ run: _, ...tool }) => tool) : [], ...(isNew && { ttlMs: LIST_IS_FRESH_MS, cacheScope: 'private' }) }),
     async 'tools/call'({ name, arguments: said = {}, _meta }) {
       const tool = TOOLS.find((item) => item.name === name)
       if (!tool) throw Object.assign(new Error(`There's no tool called ${name}.`), { code: -32602 })
-      session ??= new Session(folder, others)
       try {
         // Orca says which chat this server is for, but not to every agent.
         const me = { by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent), chat: process.env.ORCA_AGENT_SESSION_ID ?? null, last, remember: (id) => (last = id) }
@@ -62,7 +65,7 @@ export function serve({ input, output, folder, others }) {
 
   async function instructions() {
     const here = await place
-    return here.repos.length > 1 ? { instructions: howTo(here) } : {}
+    return here ? { instructions: howTo(here) } : {}
   }
 
   createInterface({ input }).on('line', async (line) => {
@@ -89,10 +92,19 @@ export function serve({ input, output, folder, others }) {
   })
 }
 
-/** The repositories where the agent works. This has to be quick, because the agent waits for it to start. */
-async function placeAt(folder) {
-  const [repos, task] = await Promise.all([reposIn(folder), readTask(folder)])
-  return { repos, task }
+/**
+ * The repositories where the agent works, as the panel knows them. Null when there aren't several, and then nobody needs
+ * any of this. In a single repository, that's clear without a question to Orca.
+ */
+async function placeAt(folder, session, patienceMs) {
+  if (isInRepository(folder) && !(await reposIn(folder)).length) return null
+  const { here, repos } = (await Promise.race([session.projectOf(folder).catch(() => null), sleep(patienceMs, null, { ref: false })])) ?? (await projectAt(folder))
+  const mine = repos.filter(({ checkout }) => checkout)
+  return mine.length > 1 ? { here, repos: mine, task: await readTask(here) } : null
+}
+
+function isInRepository(folder) {
+  for (let at = folder; ; at = dirname(at)) if (isRepository(at) || at === dirname(at)) return isRepository(at)
 }
 
 /** Agents call themselves claude-code or codex-mcp-client. People don't. */
@@ -105,12 +117,17 @@ function nameOf(client) {
 const MOST_NAMES = 40
 
 /** Every agent in the folder reads this before anything else, so it's short. */
-function howTo({ repos, task }) {
-  const names = repos.length > MOST_NAMES ? `${repos.slice(0, MOST_NAMES).join(', ')} and ${repos.length - MOST_NAMES} more` : repos.join(', ')
+function howTo({ here, repos, task }) {
+  const all = repos.map(({ name, checkout }) => {
+    const way = isInside(checkout, here) ? wayTo(checkout, here) : checkout
+    return way === name ? name : `${name} (${way ? `in ${way}` : 'this folder itself'})`
+  })
+  const names = all.length > MOST_NAMES ? `${all.slice(0, MOST_NAMES).join(', ')} and ${all.length - MOST_NAMES} more` : all.join(', ')
+  const where = repos.every(({ checkout }) => isInside(checkout, here)) ? 'folder' : 'project'
   const branch = task
     ? `Every repository here is already on ${task.branch ? `the branch ${task.branch}, which` : 'a branch that'} Orca made for this task. Stay on it.`
     : 'Before you edit, create a branch in each repository that you change, with the same name in all of them. Only stay on the branch that is there when the person wants that.'
-  return `This folder holds ${repos.length} Git repositories that belong together: ${names}. Each one keeps its own branches, commits and pull requests. The person you work with follows them as one change, in Orca's Monorepofy panel.
+  return `This ${where} holds ${repos.length} Git repositories that belong together: ${names}. Each one keeps its own branches, commits and pull requests. The person you work with follows them as one change, in Orca's Monorepofy panel.
 
 When a task needs changes in more than one repository:
 1. ${branch}
@@ -150,7 +167,7 @@ const TOOLS = [
           items: {
             type: 'object',
             properties: {
-              name: text('The folder of the repository.'),
+              name: text("The name of the repository. That's its folder, or its name in Orca when it's somewhere else."),
               what: text('What this repository adds to the change, in one sentence. Leave it empty to take the repository out again, when nothing has to change there after all.'),
               after: { type: 'array', items: { type: 'string' }, description: "The repositories that have to be merged before this one, because it doesn't work without them. Leave it out when the order doesn't matter." }
             },
@@ -165,7 +182,7 @@ const TOOLS = [
     async run(said, session, { by, chat, remember }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), task: task && `task:${task.id}`, by, chat, checkouts: checkoutsIn(session, project.here) })
+      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), task: task && `task:${task.id}`, place: task && project.here, by, chat, checkouts: checkoutsIn(session) })
       remember(id)
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
@@ -199,12 +216,19 @@ async function lookAgain(session, { withGitHub = true } = {}) {
  * What's checked out where the agent works, by the name of the repository. People also put worktrees next to
  * the repository, and then the work is in the one that's on a branch of its own.
  */
-function checkoutsIn(session, here) {
+function checkoutsIn(session) {
   const checkouts = new Map()
   for (const { repo, looks } of session.seen.values()) {
-    const all = looks.map(({ look }) => look).filter(({ folder, isBare }) => !isBare && isInside(folder, here))
-      .map(({ branch, mainBranch }) => ({ branch, isLoose: !branch || branch === mainBranch || LONG_LIVED.includes(branch) }))
+    const all = looks.filter(({ look, place }) => !look.isBare && isAt({ folder: look.folder, place: session.shown(place) }, session.project))
+      .map(({ look }) => ({ branch: look.branch, isLoose: !look.branch || isShared(look, look.branch), goesTo: nameThere(look, session.pieces) }))
     if (all.length) checkouts.set(repo.name, all.find(({ isLoose }) => !isLoose) ?? all[0])
   }
   return checkouts
+}
+
+/** The name that the branch in a checkout has on the remote, when that's another one and only for this work. */
+function nameThere(look, pieces) {
+  const { pull, pushed } = pieces.find(({ folder, branch }) => folder === look.folder && branch === look.branch) ?? {}
+  const name = pull?.branch ?? pushed?.name ?? look.branch
+  return name === look.branch || isShared(look, name) ? null : name
 }
