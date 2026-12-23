@@ -323,6 +323,8 @@ test('a pull request that somebody changed on GitHub before the merge is merged,
     rebased: { finish: squash(), had: (own, head) => [head], next: 'Merged' },
     'rebased-all': { count: 2, finish: squash(), had: (own, head) => [again, head], next: 'Merged' },
     'rebased-each': { count: 2, finish: oneByOne, had: (own, head) => [again, head], next: 'Merged' },
+    // And here too, after somebody changed it there.
+    'both-ways': { count: 2, finish: squash({ 'both-ways-1.js': 'y\n' }), had: (own, head) => [...own, head], then: () => git(web, 'commit', '-q', '--amend', '-m', 'Say it better'), next: 'Merged' },
     // GitHub doesn't always say what was in it.
     'nobody-knows': { finish: squash(), next: 'Merged' },
     // And here is something that wasn't, or can be: one more commit, or a new branch with an old name.
@@ -335,7 +337,7 @@ test('a pull request that somebody changed on GitHub before the merge is merged,
   const [pulls, lists] = [[], new Map()]
   let main = something('before')
   let id
-  for (const [name, { count = 1, finish = null, state = 'merged', had }] of Object.entries(cases)) {
+  for (const [name, { count = 1, finish = null, state = 'merged', had, then }] of Object.entries(cases)) {
     git(web, 'switch', '-qc', name, start)
     const own = Array.from({ length: count }, (_, index) => commit(web, { [`${name}-${index + 1}.js`]: 'x\n' }, `Add ${name} ${index + 1}`))
     id ??= own.at(-1)
@@ -346,6 +348,8 @@ test('a pull request that somebody changed on GitHub before the merge is merged,
     const head = String(number).padStart(40, '0')
     pulls.push(pull({ number, repo: 'example/web', from: 'example/web', branch: name, head, baseHead: start, state, endedAt: Date.now(), mergedAs }))
     lists.set(number, had?.(own, head) ?? null)
+    if (then) git(web, 'switch', '-q', name)
+    then?.()
   }
   git(web, 'update-ref', 'refs/remotes/origin/main', main)
   git(web, 'switch', '-qC', 'main', start)

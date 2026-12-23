@@ -84,9 +84,11 @@ test("an agent only hears about its own project, and not about the one around it
 })
 
 test('starts without Orca when that takes too long', async () => {
-  const { send, call } = startServer(manyRepos('api', 'web'), {}, { projects: () => new Promise(() => {}), patienceMs: 50 })
+  // The input of a real server is always open. Here, only Orca's late answer keeps Node running.
+  const { send } = startServer(manyRepos('api', 'web'), {}, { projects: () => sleep(3000, []), patienceMs: 50 })
+  const started = Date.now()
   assert.match((await send('initialize', {})).result.instructions, /2 Git repositories that belong together: api, web\./)
-  assert.ok(call)
+  assert.ok(Date.now() - started < 3000)
 })
 
 test('in the original folder, work has to be on a branch before anybody can describe it', async () => {

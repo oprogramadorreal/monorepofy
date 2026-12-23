@@ -91,7 +91,7 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
   const reviewed = new Set([...named.values()].flatMap(({ commits }) => commits.map(({ id }) => id)))
   // About a commit that isn't here, Git has nothing to say.
   const isHere = await hasCommits(looks[0].look.folder, [
-    ...every.flatMap(({ head, baseHead, mergedAs }) => [head, baseHead, mergedAs]),
+    ...every.flatMap(({ head, baseHead, mergedAs, commits }) => [head, baseHead, mergedAs, ...(commits ?? [])]),
     ...[...named.values()].flatMap(({ commits }) => commits.map(({ id }) => id)),
     ...tasks.flatMap(({ base, until }) => [base, until])
   ])
@@ -102,6 +102,8 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     isHere: isHere(pull.head),
     baseHead: isHere(pull.baseHead) ? pull.baseHead : null,
     mergedAs: isHere(pull.mergedAs) ? pull.mergedAs : null,
+    /** The newest commit of it that this computer has. Somebody can have added more on GitHub. */
+    newestHere: isHere(pull.head) ? pull.head : (pull.commits?.findLast(isHere) ?? null),
     onward: await onwardFrom(looks[0].look, pull, every, isHere)
   })))
   const wanted = new Map([...named].map(([name, about]) => [name, { ...about, ids: about.commits.map(({ id }) => id), commits: about.commits.filter(({ id, isEarlier }) => !isEarlier && isHere(id)) }]))
@@ -446,16 +448,15 @@ async function isSameWork(look, pull, { name, head }) {
 /**
  * Whether a branch has work, and all of that was in its pull request too. On top of the merge, that's only so without
  * any difference: when somebody took it back there, others can want it again. When the last commit of the pull request
- * isn't here, GitHub's list says it, or what was merged.
+ * isn't here, one from before that can say it, or what was merged.
  */
 async function addsNothing(look, pull, { name, head }) {
   const { folder } = look
   const base = await startOf(folder, head, await sharedTips(look, name))
   if (!base || base === head) return false
   if (pull.mergedAs && (await isBefore(folder, pull.mergedAs, head))) return hasSameFiles(folder, base, head)
-  if (pull.commits?.includes(head)) return true
-  if (pull.isHere) return !(await hasMoreThan(folder, { base, head }, pull.head))
-  return pull.mergedAs !== null && (!(await hasMoreThan(folder, { base, head }, pull.mergedAs)) || isAllIn(folder, { base, head }, pull.mergedAs))
+  if (pull.newestHere && !(await hasMoreThan(folder, { base, head }, pull.newestHere))) return true
+  return !pull.isHere && pull.mergedAs !== null && (!(await hasMoreThan(folder, { base, head }, pull.mergedAs)) || isAllIn(folder, { base, head }, pull.mergedAs))
 }
 
 /**
