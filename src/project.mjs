@@ -14,9 +14,9 @@ const MANIFEST = '.orca-task-folder.json'
  * of its task folders. The panel and the agents both ask this, so they see the same one.
  * @param {{ id: string, name: string, folder: string, members: object[] | null }[]} known Orca's projects, see
  *   `projectsInOrca`.
- * @returns {Promise<{ id: string | null, name: string, folder: string, here: string, isTask: boolean, isMultiRepo: boolean, repos: { name: string, folder: string, checkout: string | null, remote: string | null, base: string | null, about: string | null }[], leftOut: string[] }>}
+ * @returns {Promise<{ id: string | null, name: string, folder: string, here: string, isTask: boolean, isMultiRepo: boolean, repos: { name: string, folder: string, checkout: string | null, remote: string | null, base: string | null, about: string | null, task: { branch: string | null } | null }[], leftOut: string[] }>}
  *   The `folder` of a repository is the one that the project has. `checkout` is where somebody works on it who has this
- *   folder open, or null when that's in another one.
+ *   folder open, or null when that's in another one. In a task folder, `task` has the branch that it's for.
  */
 export async function projectAt(opened, known = []) {
   const real = await realpath(opened)
@@ -42,9 +42,12 @@ export async function projectAt(opened, known = []) {
   const repos = distinct(isTask ? [...chosen, ...inside.map((item) => ({ ...item, folder: item.original }))] : chosen)
   const isOf = ({ git }) => (item) => isSame(item.git, git)
   const checkoutOf = (repo) => {
+    if (isHome && !isTask) return repo.folder
     const all = (alone ? [alone] : inside).filter(isOf(repo))
     return (all.find(({ way }) => way === repo.name) ?? all[0])?.at ?? null
   }
+  /** Where everybody works in a task folder. Only Orca writes that down. */
+  const taskIn = (checkout) => ({ branch: (checkout && task?.branches.find(({ folder: at }) => isSame(at, checkout))?.branch) ?? task?.branch ?? null })
   return {
     id: task?.project ?? project?.id ?? null,
     name: project?.name ?? basename(folder),
@@ -55,10 +58,11 @@ export async function projectAt(opened, known = []) {
     repos: repos.map((repo) => ({
       name: repo.name,
       folder: repo.folder,
-      checkout: isHome && !isTask ? repo.folder : checkoutOf(repo),
+      checkout: checkoutOf(repo),
       remote: repo.remote ?? null,
       base: repo.base ?? null,
-      about: repo.about ?? null
+      about: repo.about ?? null,
+      task: isTask ? taskIn(checkoutOf(repo)) : null
     })),
     leftOut: project?.members ? scanned.filter((item) => !repos.some(isOf(item))).map(({ name }) => name) : []
   }
@@ -130,7 +134,8 @@ export async function readTask(root) {
     if (!(await lstat(file)).isFile()) return null
     const { id, projectId, branchName, members } = JSON.parse(await readFile(file, 'utf8'))
     if (typeof id !== 'string' || !Array.isArray(members)) return null
-    return { root, id, project: projectId ?? null, branch: branchName ?? null, checkouts: members.map(({ checkoutPath }) => checkoutPath).filter((path) => typeof path === 'string') }
+    const there = members.filter(({ checkoutPath }) => typeof checkoutPath === 'string')
+    return { root, id, project: projectId ?? null, branch: branchName ?? null, branches: there.map(({ checkoutPath, branch }) => ({ folder: checkoutPath, branch: branch ?? null })), checkouts: there.map(({ checkoutPath }) => checkoutPath) }
   } catch {
     return null
   }

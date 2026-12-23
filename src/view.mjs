@@ -6,7 +6,7 @@ import { isRunning } from './collab.mjs'
 /** The most files or branches in one list of the panel. The review page has them all. */
 const LONGEST_LIST = 100
 
-const number = (value) => value.toLocaleString('en-US')
+export const number = (value) => value.toLocaleString('en-US')
 export const plural = (count, one, many = `${one}s`) => `${number(count)} ${count === 1 ? one : many}`
 
 /** "api", "api and web", "api, web and docs". With many of them, only how many more. */
@@ -365,6 +365,11 @@ export function approvalOf(change, now = Date.now()) {
 /** Merged is the only state that means that something is done. An open one can still have any problem. */
 const PULL_STATES = { draft: ['Draft', 'neutral'], open: ['Open', 'neutral'], merged: ['Merged', 'success'], closed: ['Closed', 'danger'] }
 
+export function pullView(pull) {
+  const [label, tone] = PULL_STATES[pull.state] ?? []
+  return { number: pull.number, url: pull.url, title: pull.title, label, tone: isHalfway(pull) ? 'neutral' : tone }
+}
+
 /** What to know about one repository, the most urgent first. */
 export function notesOf(part, parts) {
   const { pull, busy, github } = part
@@ -458,8 +463,6 @@ export function sizeOf(parts, seen = () => 'new') {
 }
 
 export function partView(part, change, { seen, names, withFiles = false } = {}) {
-  const { pull } = part
-  const [label, tone] = PULL_STATES[pull?.state] ?? []
   return {
     id: part.id,
     repo: part.repo,
@@ -470,7 +473,7 @@ export function partView(part, change, { seen, names, withFiles = false } = {}) 
     where: change.place ? '' : whereOf(part, names),
     size: sizeOf([part], seen),
     commits: commitsIn(part),
-    pull: pull && { number: pull.number, url: pull.url, title: pull.title, label, tone: isHalfway(pull) ? 'neutral' : tone },
+    pull: part.pull && pullView(part.pull),
     notes: notesOf(part, change.parts),
     ...(withFiles && {
       files: part.files.slice(0, LONGEST_LIST).map((file) => ({ path: file.path, status: file.status, added: file.added, removed: file.removed, seen: seen?.(part, file) ?? 'new', isLoose: Boolean(file.isLoose) })),

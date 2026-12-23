@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRepo, newTask, orcaProject, orcaProjects, pull, read, write } from './helpers.mjs'
+import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, orcaProject, orcaProjects, pull, read, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -91,8 +91,9 @@ test("a review file from somebody else can't show a folder that isn't a workspac
 
 test('looks nowhere outside of this computer', async () => {
   const { host } = await open([newFolder()], { hostId: 'ssh:server' })
-  assert.deepEqual(await worker.request('look', {}), { workspace: { id: 'identity:0', name: 'Workspace 0', isOnThisComputer: false }, view: null, againInMs: canWatch ? 30_000 : 5_000 })
+  assert.deepEqual(await worker.request('look', {}), { workspace: { id: 'identity:0', name: 'Workspace 0', isOnThisComputer: false }, view: null, job: null, againInMs: canWatch ? 30_000 : 5_000 })
   await assert.rejects(worker.request('openReview', { id: 'x', parts: [] }), /only works with projects on this computer/)
+  await assert.rejects(worker.request('act', { workspaceId: 'identity:0', action: 'fetch', isOne: false, sure: [], repos: [] }), /only works with projects on this computer/)
   assert.deepEqual(host.callsOf('editor.open'), [])
 })
 
@@ -176,4 +177,109 @@ test("puts the agents' server where Orca looks for it, and does it again when a 
   write(home!, '.monorepofy/mcp.mjs', 'await import("file:///another/copy.mjs")\n')
   await worker.emit('workspace.changed', { context: null })
   await until(isMine)
+})
+
+// ---- Fetching, pulling and other branches --------------------------------------------------------
+
+/** A folder with two repositories that somebody else works on too. */
+function newShared() {
+  const folder = manyRepos('api', 'web')
+  const [api, web] = ['api', 'web'].map((name) => {
+    const others = newRemote(`${folder}/${name}`)
+    git(`${folder}/${name}`, 'branch', '-q', '-u', 'origin/main')
+    return others
+  })
+  const branches = () => ['api', 'web'].map((name) => git(`${folder}/${name}`, 'branch', '--show-current'))
+  return { folder, api, web, branches }
+}
+const workspaceId = 'identity:0'
+const rowsOf = async () => (await worker.request('look', {})).view!.repositories.rows
+/** What the panel sends when somebody presses a button about these. */
+const wish = async (action: 'fetch' | 'pull' | 'switch', to: string | null = null, names = ['api', 'web'], isOne = false) => {
+  const rows = await rowsOf()
+  return { workspaceId, action, isOne, sure: [], repos: names.map((repo) => ({ repo, mark: rows.find((row) => row.repo === repo)!.mark, ...(to && { to }) })) }
+}
+const progress = () => worker.posts.filter(({ event }) => event === 'progress').map(({ payload }) => (payload as any).job)
+/** Waits for the end of what somebody started, and says what the panel shows then. */
+async function ended() {
+  await until(() => progress().at(-1)?.isRunning === false)
+  return (await worker.request('look', {})).job!
+}
+
+test('fetches and pulls every repository on its branch, and says how far it is', async () => {
+  const { folder, api, web } = newShared()
+  await open([folder])
+  const head = api.pushTheirs('main', { 'new.js': 'x\n' })
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  write(`${folder}/web`, 'app.js', 'mine\n')
+  const { job, question } = await worker.request('act', await wish('fetch'))
+  assert.deepEqual([job?.isRunning, job?.total, question], [true, 2, null])
+  assert.deepEqual([(await ended()).title, (await rowsOf()).map(({ repo, notes }) => [repo, ...notes.map(({ text }) => text)])], ['2 fetched', [['api', '1 to pull'], ['web', '1 file not committed', '1 to pull']]])
+  const before = progress().length
+  await worker.request('act', await wish('pull'))
+  // Somebody can press twice, and then it's still only once.
+  assert.equal((await worker.request('act', await wish('pull')).catch(({ message }) => message)).question, null)
+  await until(() => progress().length > before && progress().at(-1)?.isRunning === false)
+  const done = (await worker.request('look', {})).job!
+  assert.deepEqual([done.tone, done.title, done.fine, done.open], ['warning', '1 updated · 1 skipped', [{ repo: 'api', text: '1 new commit' }], [{ repos: ['web'], tone: 'warning', text: '1 file not committed. To pull it anyway, press it in the list.' }]])
+  assert.equal(git(`${folder}/api`, 'rev-parse', 'HEAD'), head)
+  assert.deepEqual((await rowsOf()).find(({ repo }) => repo === 'api')?.notes, [])
+  await worker.request('forget', { workspaceId })
+  assert.equal((await worker.request('look', {})).job, null)
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('sends all of them to their main branch after a yes, and one of them to a branch from the remote', async () => {
+  const { folder, api, branches } = newShared()
+  await open([folder])
+  for (const name of ['api', 'web']) git(`${folder}/${name}`, 'switch', '-qc', 'login')
+  const { question } = await worker.request('act', await wish('switch', 'main'))
+  assert.deepEqual([question?.title, question?.moves, branches()], ['Switch 2 repositories to main?', [{ repo: 'api', text: 'login → main' }, { repo: 'web', text: 'login → main' }], ['login', 'login']])
+  await worker.request('act', { workspaceId, ...question!.ask! })
+  assert.deepEqual([(await ended()).title, branches()], ['2 switched', ['main', 'main']])
+
+  api.pushTheirs('theirs', { 'theirs.js': 'x\n' })
+  git(`${folder}/api`, 'fetch', '-q')
+  const { branches: some } = await worker.request('branches', { workspaceId, repo: 'api' })
+  assert.deepEqual(some.map(({ name, remote, isCurrent }) => [name, remote, isCurrent]).sort(), [['login', null, false], ['main', null, true], ['theirs', 'origin', false]])
+  const before = progress().length
+  await worker.request('act', await wish('switch', 'theirs', ['api'], true))
+  await until(() => progress().length > before && progress().at(-1)?.isRunning === false)
+  assert.deepEqual([(await worker.request('look', {})).job?.text, branches()], ['main → theirs', ['theirs', 'main']])
+})
+
+test('leaves branches alone while an agent is at work there, unless somebody says yes', async () => {
+  const { folder, branches } = newShared()
+  const { host } = await open([folder, `${folder}/web`])
+  /** What Orca says about the agents in the folder, and in web. */
+  const work = (...states: string[]) => host.respond('workspace.list', {
+    workspaces: [folder, `${folder}/web`].map((path, index) => ({ id: `identity:${index}`, kind: 'folder', name: `Workspace ${index}`, path, branch: null, hostId: 'local', status: { state: states[index], unread: false, terminalCount: 1, lastActivityAt: null } })), truncated: false
+  })
+  work('permission', 'inactive')
+  assert.equal((await worker.request('act', await wish('pull'))).question?.confirm, 'Pull anyway')
+  for (const name of ['api', 'web']) git(`${folder}/${name}`, 'switch', '-qc', 'login')
+  const all = await worker.request('act', await wish('switch', 'main'))
+  assert.deepEqual([all.question?.title, all.question?.ask], ['An agent is at work here', null])
+  const one = await worker.request('act', await wish('switch', 'main', ['api'], true))
+  assert.deepEqual([one.question?.confirm, one.question?.ask?.sure], ['Switch anyway', ['agent']])
+  // This one has an agent of its own.
+  work('inactive', 'working')
+  const web = await worker.request('act', await wish('switch', 'main', ['web'], true))
+  assert.deepEqual([web.question?.title, web.question?.ask], ['An agent is at work in web', null])
+  assert.deepEqual(branches(), ['login', 'login'])
+  work('permission', 'inactive')
+  await worker.request('act', { workspaceId, ...one.question!.ask! })
+  await ended()
+  assert.deepEqual(branches(), ['main', 'login'])
+  assert.deepEqual(host.callsOf('workspace.list').at(-1), {})
+  assert.ok(host.callsOf('workspace.list').some((params) => (params as any).includeStatus))
+})
+
+test('does nothing with a repository that is another one by now', async () => {
+  const { folder, branches } = newShared()
+  await open([folder])
+  const old = await wish('switch', 'main', ['api'], true)
+  git(`${folder}/api`, 'switch', '-qc', 'login')
+  await worker.request('act', old)
+  assert.deepEqual([[await ended()].map(({ tone, title, text }) => [tone, title, text])[0], branches()], [['warning', 'api stays as it is', 'It changed after the panel showed it. Look at it, and press once more.'], ['login', 'main']])
 })

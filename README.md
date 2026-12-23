@@ -4,7 +4,7 @@
 
 A plugin for [Orca](https://orca.dev) that makes several Git repositories feel like one.
 
-One change often needs more than one repository. Monorepofy shows it as the one change that it is: what your agents did in each repository, what's still missing, and which pull request to merge first.
+One change often needs more than one repository. Monorepofy shows it as the one change that it is: what your agents did in each repository, what's still missing, and which pull request to merge first. And it pulls all of your repositories, or takes them back to their main branch, with one button.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/panel-dark.png">
@@ -38,6 +38,21 @@ You need Orca 1.4.316 or newer, Git, and [Node.js](https://nodejs.org) 22 or new
 
 To commit, push or open pull requests, press **Open Source Control**. That's Orca's own, and it does all of these.
 
+### All repositories at once
+
+The **Repositories** tab of the panel shows which branch each repository is on, and what's new on its remote.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/repositories-dark.png">
+  <img src="images/repositories-light.png" alt="The Repositories tab. On the left, all repositories with the buttons Pull all, Fetch all and Switch to main, first the ones that aren't on main. On the right, one repository with its branches.">
+</picture>
+
+- **Pull all** gets what's new for the branch that each repository is on. **Fetch all** only looks what's there.
+- **Switch to main** takes every repository back to its main branch, whatever that's called. In a task folder it's **Back to** the branch of the task. You see what will happen before it does.
+- **Press a repository** to do the same only there, or to go to another of its branches.
+
+None of this can lose your work. A repository with something in the way stays as it is, for example with files that aren't committed, or with commits on both sides. Then the panel says why.
+
 ### What your agents get
 
 There's nothing to set up. Agents that you start in Orca can look at the work in all repositories, and they describe their own: what the change is for, what each repository adds, and what has to be merged first. If one forgets, ask it to describe its change for Monorepofy.
@@ -50,7 +65,7 @@ They can also link the pull requests of a change to each other. In a public pull
 
 ## Good to know
 
-- **It only looks.** It never changes your repositories or anything on GitHub. For the review tab, it adds a small folder to your workspace, `.orca/monorepofy`, and Git ignores it.
+- **It only looks, until you press a button.** Fetching, pulling and going to another branch are all that it can change. It never merges, rebases, stashes, forces or deletes anything, and your agents can't press these buttons. It changes nothing on GitHub. For the review tab, it adds a small folder to your workspace, `.orca/monorepofy`, and Git ignores it.
 - **It says why repositories belong together.** An agent said so, they're in the same workspace, or they're from the same task of Adversarial Collab. When only their branches have the same name, it says that this is a guess.
 - **“Merge this first” isn't a promise.** It means that nothing is in the way, as far as GitHub and the agents say. Whether the change is right is still up to you.
 - **It needs your project on this computer**, not on a server or in WSL. Pull requests only come from github.com. Everything else also works with repositories from somewhere else, or without a remote.

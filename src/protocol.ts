@@ -52,6 +52,78 @@ export type Part = {
 
 export type Detail = Card & { why: string; reason: string; untouched: string[]; parts: Part[] }
 
+/** A repository, and the branch that's checked out in this workspace. */
+export type Repo = {
+  repo: string
+  /** Null when no branch is checked out. Then there can still be a commit. */
+  branch: string | null
+  commit: string | null
+  /** Another one as soon as a button would mean something else. */
+  mark: string
+  /** Where it belongs: its main branch, or the one of the task in a task folder. Null when nobody knows. */
+  home: string | null
+  isHome: boolean
+  /** The branch that it pulls from. */
+  follows: string | null
+  notes: Note[]
+  pull: Pull | null
+  /** The change that this branch is in. Without a title, it's work that isn't on a branch of its own. */
+  work: { id: string; title: string | null } | null
+  fetchedAt: number | null
+  /** Why a button can't do anything, or nothing when it can. */
+  whyNoPull: string
+  whyNoFetch: string
+}
+
+export type Repositories = {
+  rows: Repo[]
+  /** Null when it isn't the same for all of them. */
+  home: string | null
+  isTask: boolean
+  /** The oldest of all. Null when nobody knows. */
+  fetchedAt: number | null
+  /** The ones of the project that aren't in this workspace. */
+  away: string[]
+}
+
+export type Branch = {
+  name: string
+  /** Null when it's here. Otherwise only that remote has it, as far as this computer knows. */
+  remote: string | null
+  at: number | null
+  isCurrent: boolean
+  /** The other place where it's checked out. Git doesn't let two have the same one. */
+  where: string | null
+}
+
+export type Action = 'fetch' | 'pull' | 'switch'
+/** What somebody pressed. With `isOne`, it's only about this repository. `sure` is what they said yes to already. */
+export type Wish = { action: Action; isOne: boolean; sure: string[]; repos: { repo: string; mark: string; to?: string; remote?: string }[] }
+/** What to ask before something happens. Without `ask`, the answer is no, and this says why. */
+export type Question = Line & {
+  moves: { repo: string; text: string }[]
+  stays: { repos: string[]; text: string }[]
+  confirm: string | null
+  /** What to send after a yes. */
+  ask: Wish | null
+}
+/** What somebody started, and what became of it. */
+export type Job = Line & {
+  kind: Action
+  at: number
+  /** The repository, when it's about a single one. */
+  only: string | null
+  isRunning: boolean
+  isStopping: boolean
+  done: number
+  total: number
+  /** What somebody has to look at. */
+  open: { repos: string[]; tone: Tone; text: string }[]
+  fine: { repo: string; text: string }[]
+  /** The ones that can work another time. */
+  failed: string[]
+}
+
 export type View = {
   project: { name: string; repos: number; isTask: boolean; isMultiRepo: boolean }
   changes: Card[]
@@ -66,6 +138,7 @@ export type View = {
   problems: string[]
   github: { at: number | null; problem: string | null; missing: string[]; isUsed: boolean }
   detail: Detail | null
+  repositories: Repositories
   at: number
 }
 
@@ -74,14 +147,23 @@ export type Workspace = { id: string; name: string; isOnThisComputer: boolean }
 declare module 'orca' {
   interface PluginRequests {
     /** Without an ID, it's the workspace in front. `open` is the change that the panel shows all of. */
-    look: { input: { workspaceId?: string; open?: { id: string; parts: string[] }; isRefresh?: boolean }; output: { workspace: Workspace | null; view: View | null; againInMs: number } }
+    look: { input: { workspaceId?: string; open?: { id: string; parts: string[] }; isRefresh?: boolean }; output: { workspace: Workspace | null; view: View | null; job: Job | null; againInMs: number } }
     /** Shows a change in a tab, from the start or at one of its repositories or files. */
     openReview: { input: { workspaceId?: string; id: string; parts: string[]; part?: string; path?: string }; output: null }
     openWorkspace: { input: { root: string }; output: null }
     openSourceControl: { input: { workspaceId?: string; root?: string }; output: null }
+    /** Fetches, pulls, or goes to another branch. The ID is the one of the workspace that the panel shows. */
+    act: { input: Wish & { workspaceId: string }; output: { job: Job | null; question: Question | null } }
+    /** Leaves the ones alone that it didn't start yet. */
+    stop: { input: { workspaceId: string }; output: null }
+    /** Somebody read what became of it. */
+    forget: { input: { workspaceId: string }; output: null }
+    branches: { input: { workspaceId: string; repo: string }; output: { branches: Branch[]; more: number } }
   }
   interface PluginPanelEvents {
     /** Something is different now. Ask again. */
     changed: null
+    /** How far something is that somebody started in this workspace. */
+    progress: { workspaceId: string; job: Job }
   }
 }

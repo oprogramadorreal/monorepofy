@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
 import { byPath, namesOf } from './paths.mjs'
-import { LONG_LIVED, readRepository, remotesIn, settingsOf, withoutRemote } from './repository.mjs'
+import { LONG_LIVED, readRepository, remotesIn, settingsOf, stateAt, USUAL_MAIN, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
 /**
@@ -114,7 +114,8 @@ export function readStatus(text) {
       // Somebody took it out of Git, and it's still there. Git has two lines about that, and it's one file.
       if (!byName.has(path)) found.files.push(file)
       byName.set(path, file)
-      Object.assign(file, kind === '?' ? { state: '?', isNew: true } : { state: second })
+      // One that Git calls S is another repository inside of this one, and what's different is the commit that it's at.
+      Object.assign(file, kind === '?' ? { state: '?', isNew: true } : { state: second, ...(fields[2].startsWith('S') && { isInner: true }) })
     }
   }
   return found
@@ -136,9 +137,13 @@ export async function lookAt(folder, chosen = {}) {
   if (!repository) return null
   const disk = filesIn(at)
   const files = await withLfs(repository, now.files, disk)
+  const isLone = repository.branch === null && repository.head !== null && (await isOnNoBranch(at, repository.head))
   // Without this, some of it could be about one folder and the rest about another one.
-  return isMoved(at) ? null : { ...repository, ...at, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
+  return isMoved(at) ? null : { ...repository, ...at, isLone, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
 }
+
+/** Whether nobody would find a commit again once something else is checked out. When Git doesn't answer, it can be. */
+const isOnNoBranch = async (at, id) => (await gitHere(at, ['rev-list', '-n1', id, '--not', '--branches', '--remotes', '--tags'])) !== ''
 
 /**
  * Next to a file with conflicts, `git status` can leave out one that's gone from the disk: when their texts are alike,
@@ -205,9 +210,29 @@ async function askRepository(folder, { branch, head }, chosen) {
   }
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
-  const usual = ['main', 'master', 'trunk', 'develop'].find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
+  const usual = USUAL_MAIN.find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
   const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, mergesInto: async () => [] }
-  return { folder, gitFolder: join(folder, '.git'), isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  return { folder, isBare: false, ...(await stateAt(folder)), branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+}
+
+/**
+ * Every branch of a repository, the newest first: the ones here, and the ones that only a remote has, as far as this
+ * computer knows. `folder` is where one is checked out. Null when Git doesn't answer.
+ * @param {string} folder
+ * @param {string[]} remotes Their names.
+ * @returns {Promise<{ name: string, remote: string | null, at: number, folder: string | null }[] | null>}
+ */
+export async function branchesIn(folder, remotes) {
+  const text = await git(folder, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(symref)%00%(worktreepath)', 'refs/heads', 'refs/remotes'])
+  if (text === null) return null
+  // A remote can have a slash in its name, and then it can look like the start of another one.
+  const starts = [...remotes].sort((a, b) => b.length - a.length).map((remote) => ({ remote, start: `refs/remotes/${remote}/` }))
+  const all = text.split('\n').filter(Boolean).map((line) => line.split('\0')).filter(([, , target]) => !target).map(([ref, date, , worktree]) => {
+    const { remote, start } = ref.startsWith('refs/heads/') ? { remote: null, start: 'refs/heads/' } : starts.find((item) => ref.startsWith(item.start)) ?? {}
+    return start ? { name: ref.slice(start.length), remote, at: Number(date) * 1000, folder: worktree || null } : null
+  }).filter(Boolean)
+  const here = new Set(all.filter(({ remote }) => !remote).map(({ name }) => name))
+  return all.filter(({ name, remote }) => !remote || !here.has(name))
 }
 
 // ---- What a branch is compared with ------------------------------------------------------------

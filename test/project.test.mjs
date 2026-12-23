@@ -65,7 +65,7 @@ test("what somebody chose in Orca's project settings wins over what's in the fol
   const project = await projectAt(folder, known)
   assert.deepEqual([project.name, project.isMultiRepo, project.leftOut], ['Shop', true, ['old']])
   assert.deepEqual(reposOf(project), { api: join(folder, 'api'), shared: elsewhere, web: join(folder, 'web') })
-  assert.deepEqual(project.repos[0], { name: 'api', folder: join(folder, 'api'), remote: 'upstream', base: 'develop', about: 'The backend', checkout: join(folder, 'api') })
+  assert.deepEqual(project.repos[0], { name: 'api', folder: join(folder, 'api'), remote: 'upstream', base: 'develop', about: 'The backend', checkout: join(folder, 'api'), task: null })
 })
 
 /** A project in the folder of another one, with a worktree of one of its repositories. */
@@ -102,6 +102,9 @@ test('knows where somebody works on each repository from the folder that is open
   assert.deepEqual(await checkoutsOf(folder), { api: join(folder, 'api'), lib: join(elsewhere, 'lib'), web: join(folder, 'web') })
   const task = newTask(folder, 'login', ['api'], { project: shop.id })
   assert.deepEqual(await checkoutsOf(task), { api: join(task, 'api'), lib: null, web: null })
+  // And which branch a task folder is for, also when somebody goes to another one in it.
+  git(join(task, 'api'), 'switch', '-qc', 'something-else')
+  assert.deepEqual((await projectAt(task, orcaProjects)).repos[0].task, { branch: 'login' })
 })
 
 test('a repository that is opened on its own belongs to the project that has it', async () => {

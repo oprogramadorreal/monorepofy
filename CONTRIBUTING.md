@@ -13,15 +13,18 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 
 | To change | Edit |
 | --- | --- |
-| What the panel looks like | [src/panel.tsx](src/panel.tsx) |
+| What the panel looks like | [src/panel.tsx](src/panel.tsx), and [src/repositories.tsx](src/repositories.tsx) for its second tab |
 | What the panel, the review and the agents' tools say about the work | [src/view.mjs](src/view.mjs) |
 | What counts as one change, and what's in the way of a merge | [src/changes.mjs](src/changes.mjs) |
+| What the second tab says about each repository | [src/rows.mjs](src/rows.mjs) |
+| What its buttons do, and when they leave a repository alone | [src/actions.mjs](src/actions.mjs) and [src/standing.mjs](src/standing.mjs) |
 | The review tab | [src/review](src/review) for the page, and [src/review.mjs](src/review.mjs) for what's in it |
 | What agents are told, and their tools | [src/server.mjs](src/server.mjs), and [src/report.mjs](src/report.mjs) for the answers |
 
 A few rules hold it together:
 
-- **Only look.** Nothing in here changes a repository or anything on GitHub. Commits, pushes and pull requests are Orca's job and the agents'.
+- **Only look, until a person presses a button.** Fetching, pulling and going to another branch are in [src/actions.mjs](src/actions.mjs), and nothing else in here changes a repository. Agents have no tool for it. Commits, pushes and pull requests are Orca's job and the agents', and nothing in here changes GitHub.
+- **Never lose anything.** No merges, rebases, stashes or force, and nothing gets deleted, whatever somebody's Git settings say. When there's a doubt, a repository stays as it is, and the panel says why.
 - **Never sound more certain than you are.** A guess says that it is one. When GitHub doesn't answer, the panel says that too, and nothing looks ready to merge.
 - **Treat what's in a repository as somebody else's.** File names, titles and branches can say anything, so they only ever travel as values and show up as text.
 - **Starting Git is slow on Windows.** One look at a project with 30 repositories has to stay fast, so ask Git once for many things, and only again for what changed.
@@ -51,7 +54,7 @@ node demo/together.mjs ../adversarial-collab
 
 ## Draw the pictures again
 
-The README and **Settings → Plugins** show the same pictures. The panel in them is really Orca's, with two states from [src/panel.check.ts](src/panel.check.ts), `list` and `ready to merge`. The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
+The README and **Settings → Plugins** show the same pictures. The panel in them is really Orca's, with four of the states from [src/panel.check.ts](src/panel.check.ts). The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
 
 ```
 gh workflow run pictures.yml
@@ -73,7 +76,8 @@ An update that needs new access has to be approved again by everyone who uses th
 | File | What it does |
 | --- | --- |
 | `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the agents' server and the access it needs |
-| `src/panel.tsx`, `src/worker.mjs` | The panel, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
+| `src/panel.tsx`, `src/repositories.tsx`, `src/pieces.tsx` | What the panel draws: its first tab, its second one, and what both have |
+| `src/live.ts`, `src/worker.mjs` | What the panel knows and asks for, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `src/review/`, `src/review.mjs` | The page in the review tab, and what it shows. `src/tab.mjs` writes the file behind the tab |
 | `src/mcp.mjs`, `src/server.mjs`, `src/report.mjs` | The server that every agent gets, and what it answers |
@@ -81,6 +85,8 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/project.mjs` | Which repositories belong to a project, and where people work on them |
 | `src/repository.mjs`, `src/work.mjs` | The branches and checkouts of one repository, and what each one adds |
 | `src/changes.mjs`, `src/view.mjs` | Puts the work of all repositories together into changes, and says it in words |
+| `src/standing.mjs`, `src/rows.mjs` | Where each repository stands and whether it can move, and that in words |
+| `src/actions.mjs` | Fetches, pulls and goes to other branches. Nothing else changes a repository |
 | `src/git.mjs`, `src/github.mjs`, `src/orca.mjs` | Every call to Git, to GitHub's command line and to Orca's. If an update of one of them breaks something, look here first |
 | `src/lfs.mjs`, `src/disk.mjs` | Large files that Git keeps somewhere else, and reading files without following links out of a repository |
 | `src/run.mjs`, `src/paths.mjs`, `src/problem.mjs` | Small helpers: starting a program, comparing paths, and problems that a person should read about |

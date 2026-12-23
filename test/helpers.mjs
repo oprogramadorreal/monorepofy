@@ -86,6 +86,31 @@ export function newRepo(folder, { url = `https://github.com/example/${folder.spl
   return folder
 }
 
+/**
+ * Gives a repository a remote that's really there, in another folder on this disk, and somebody else who works with it.
+ * @returns {{ remote: string, theirs: string, pushTheirs: (branch: string, files: object) => string }} The last one makes
+ *   a commit there, pushes it, and says which one it is.
+ */
+export function newRemote(folder) {
+  const remote = join(newFolder('remotes'), `${basename(folder)}.git`)
+  const theirs = join(newFolder('theirs'), basename(folder))
+  git(folder, 'clone', '-q', '--bare', folder, remote)
+  git(folder, 'remote', 'set-url', 'origin', remote)
+  git(folder, 'clone', '-q', remote, theirs)
+  const config = join(theirs, '.git', 'config')
+  writeFileSync(config, `${readFileSync(config, 'utf8')}${CONFIG}`)
+  return {
+    remote,
+    theirs,
+    pushTheirs(branch, files) {
+      if (git(theirs, 'branch', '--show-current') !== branch) git(theirs, 'switch', '-q', ...(git(theirs, 'branch', '-a', '--list', branch, `origin/${branch}`) ? [branch] : ['-c', branch]))
+      const head = commit(theirs, files)
+      git(theirs, 'push', '-q', '-u', 'origin', branch)
+      return head
+    }
+  }
+}
+
 /** Leaves what a push leaves behind: this computer knows that the remote has the branch. */
 export function push(folder, branch, as = branch) {
   git(folder, 'update-ref', `refs/remotes/origin/${as}`, `refs/heads/${branch}`)

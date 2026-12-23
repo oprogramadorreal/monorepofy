@@ -2,14 +2,17 @@
 // idle and starts it again when somebody asks for something, so nothing important is only in here.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { CHANGED, fetchOne, pullOne, startJob, switchOne } from './actions.mjs'
 import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
 import { filesIn } from './disk.mjs'
+import { branchesIn } from './git.mjs'
 import { homeFolder, installServer } from './home.mjs'
 import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
+import { branchRows, jobView, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
 import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
@@ -23,6 +26,12 @@ const MOST_SESSIONS = 4
  * and Linux needs it for everything.
  */
 const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
+/** How long to show that something worked. After that, only what somebody has to do something about. */
+const GOOD_NEWS_MS = 60_000
+/** Orca takes 200 messages from a plugin in 10 seconds. */
+const TELL_AGAIN_MS = 250
+/** What Orca says about a workspace while its agents do something, or wait for an answer before they go on. */
+const AT_WORK = ['working', 'permission']
 
 /** Ends what the last start of the worker left running. */
 let stop = () => {}
@@ -36,6 +45,8 @@ export const workerWith = (cli, others = {}) => (orca) => {
   const sessions = []
   /** What each of them looked like when somebody last heard about it, by the folder it was seen from. */
   const marks = new WeakMap()
+  /** The last thing that somebody started in each workspace, by its ID, see `startJob`. */
+  const jobs = new Map()
 
   stop()
   const watcher = watchFolders((paths) => {
@@ -110,14 +121,14 @@ export const workerWith = (cli, others = {}) => (orca) => {
   // ---- Orca's workspaces -----------------------------------------------------------------------
 
   /** Orca keeps some IDs from panels, because there's a path in them. Then it's the workspace in front. */
-  async function workspaces(workspaceId) {
-    const { workspaces: all } = await orca.host.call('workspace.list')
+  async function workspaces(workspaceId, options = {}) {
+    const { workspaces: all } = await orca.host.call('workspace.list', options)
     const id = workspaceId ?? (await orca.host.call('workspace.readContext'))?.workspaceId
     return { all: all.filter(isLocal), front: all.find((item) => item.id === id) ?? null }
   }
 
-  async function localWorkspace(workspaceId) {
-    const { all, front } = await workspaces(workspaceId)
+  async function localWorkspace(workspaceId, options) {
+    const { all, front } = await workspaces(workspaceId, options)
     if (!front) throw new Problem('This workspace is no longer open in Orca.')
     if (!isLocal(front)) throw new Problem('This only works with projects on this computer.')
     return { all, front }
@@ -131,13 +142,15 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.panels.handle('look', async ({ workspaceId, open, isRefresh }) => {
     const { all, front } = await workspaces(workspaceId)
-    if (!front) return { workspace: null, view: null, againInMs: LOOK_AGAIN_MS }
+    const nothing = { view: null, job: null, againInMs: LOOK_AGAIN_MS }
+    if (!front) return { workspace: null, ...nothing }
     const workspace = { id: front.id, name: front.name, isOnThisComputer: isLocal(front) }
-    if (!workspace.isOnThisComputer) return { workspace, view: null, againInMs: LOOK_AGAIN_MS }
+    if (!workspace.isOnThisComputer) return { workspace, ...nothing }
     const { session, found } = await lookFrom(front.path, { isRefresh })
     // GitHub takes a second or two. What's here is worth seeing before that.
     void askGitHub(session, isRefresh)
-    return { workspace, view: viewOf(found, { open, names: namesOf(all), seen: stateOf }), againInMs: LOOK_AGAIN_MS }
+    const names = namesOf(all)
+    return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front), againInMs: LOOK_AGAIN_MS }
   })
 
   orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
@@ -166,6 +179,67 @@ export const workerWith = (cli, others = {}) => (orca) => {
     if (!found) throw new Problem("Orca doesn't have this folder as a workspace.")
     await orca.host.call('workspace.open', { workspaceId: found.id })
   }
+
+  // ---- Fetching, pulling and other branches ----------------------------------------------------
+
+  /** What became of the last thing that somebody started in a workspace, as long as that's worth knowing. */
+  function jobIn({ id }) {
+    const job = jobs.get(id)
+    if (!job) return null
+    const shown = jobView(job)
+    return !job.isRunning && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
+  }
+
+  orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
+    const { all, front } = await localWorkspace(workspaceId, { includeStatus: true })
+    const { session, found } = await lookFrom(front.path)
+    // Somebody can press twice.
+    if (jobs.get(front.id)?.isRunning) return { job: jobIn(front), question: null }
+    const items = repos.map((item) => ({ to: null, remote: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
+    const busy = all.filter(({ status }) => AT_WORK.includes(status?.state)).map(({ path }) => path)
+    const agentsAt = (folder) => (busy.some((path) => isInside(path, folder)) ? 'in' : busy.some((path) => isInside(folder, path)) ? 'around' : null)
+    const isAsSeen = ({ mark, standing }) => mark === standing?.mark
+    // The plan for many of them says what they're on, so it can be newer than what somebody saw before that.
+    const isPlan = action === 'switch' && !isOne && !sure.includes('plan')
+    const known = items.filter((item) => item.standing && (isPlan || isAsSeen(item)))
+    const question = known.length ? questionFor({ action, isOne, sure }, known, { isTask: found.project.isTask, agentsAt }) : null
+    if (question) return { job: null, question }
+
+    const repoOf = (name) => found.project.repos.find((repo) => repo.name === name)
+    const doing = {
+      fetch: ({ standing }) => fetchOne(standing),
+      pull: ({ repo, standing }) => pullOne(repoOf(repo), standing, { isOne }),
+      switch: ({ repo, to, remote, standing }) => switchOne(repoOf(repo), standing, { to, remote, isSure: sure.includes('files') })
+    }[action]
+    const isFine = (item) => item.standing && (action === 'fetch' || isAsSeen(item))
+    const work = items.map((item) => ({ repo: item.repo, gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
+    const tell = often(TELL_AGAIN_MS, (job) => orca.panels.post('progress', { workspaceId: front.id, job: jobView(job) }))
+    const job = startJob(action, work, tell, async () => {
+      for (const { folder } of found.standings) session.touch(folder)
+      await refresh(session)
+    })
+    jobs.set(front.id, job)
+    return { job: jobView(job), question: null }
+  })
+
+  orca.panels.handle('stop', ({ workspaceId }) => {
+    jobs.get(workspaceId)?.stop()
+    return null
+  })
+
+  orca.panels.handle('forget', ({ workspaceId }) => {
+    if (!jobs.get(workspaceId)?.isRunning) jobs.delete(workspaceId)
+    return null
+  })
+
+  orca.panels.handle('branches', async ({ workspaceId, repo }) => {
+    const { all, front } = await localWorkspace(workspaceId)
+    const { found } = await lookFrom(front.path)
+    const standing = found.standings.find((item) => item.repo === repo)
+    const branches = standing && !standing.isUnreadable ? await branchesIn(standing.folder, standing.remotes) : null
+    if (!branches) throw new Problem(`Git can't say which branches ${repo} has.`)
+    return branchRows(branches, standing, all)
+  })
 
   // ---- The review page -------------------------------------------------------------------------
 
@@ -230,6 +304,21 @@ export const workerWith = (cli, others = {}) => (orca) => {
 export default workerWith(realOrca)
 
 export const deactivate = () => stop()
+
+/** Calls it right away, and then not again before this time is over. After that comes the last of what happened in between. */
+function often(ms, call) {
+  let timer = null
+  let next = null
+  return function now(...about) {
+    if (timer) return void (next = about)
+    call(...about)
+    timer = setTimeout(() => {
+      const later = next
+      timer = next = null
+      if (later) now(...later)
+    }, ms)
+  }
+}
 
 const isLocal = ({ hostId, path }) => (hostId ?? 'local') === 'local' && !/^[\\/]{2}wsl/i.test(path)
 

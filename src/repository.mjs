@@ -20,12 +20,11 @@ export async function readRepository(folder, chosen = {}) {
   const { own, shared, isLinked } = await gitFolders(folder)
   // Somebody can also have chosen a worktree. In that project, it stands for the whole repository.
   const isMain = chosen.folder ? isSame(chosen.folder, folder) : !isLinked
-  const [headText, configText, packed, inside, fetchedAt] = await Promise.all([
+  const [headText, configText, packed, state] = await Promise.all([
     readText(join(own, 'HEAD')),
     readText(join(shared, 'config')),
     readPacked(join(shared, 'packed-refs')),
-    readdir(own).catch(() => []),
-    timeOf(join(own, 'FETCH_HEAD'))
+    stateIn(own)
   ])
   const config = readConfig(configText ?? '')
   const isOtherFormat = config.some(({ section, key, value }) => section === 'extensions' && key === 'refstorage' && value !== 'files')
@@ -75,7 +74,7 @@ export async function readRepository(folder, chosen = {}) {
     // Git only writes down the second.
     return (await stepsOn(name)).filter(({ at, what }) => at + 1000 > since && names.includes(nameIn(what))).map(({ before, after, what }) => ({ base: before, head: after, isForward: what.endsWith(': Fast-forward') })).reverse()
   }
-  const busy = busyWith(inside)
+  const { busy } = state
   const target = branchIn(headText)
   // In the middle of a rebase there's no branch, but everybody knows which one it is.
   const rebased = busy === 'rebase' ? await rebasedBranch(own) : null
@@ -97,8 +96,35 @@ export async function readRepository(folder, chosen = {}) {
     date: (await timeOf(join(shared, 'logs/refs/heads', name))) ?? (await timeOf(join(shared, 'refs/heads', name))),
     ...settingsOf(config, name, remotes)
   })))
-  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, fetchedAt, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
+  const look = { folder, gitFolder: shared, isBare: !isLinked && hasNoFiles, ...state, branch, head, branches, worktrees, remotes, remote, isFollowed, tipOf, madeOn, madeFrom, wasAt, wasCalled, wasPushed, mergesInto }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isMain ? names : await branchNames(shared, packed))) }
+}
+
+/**
+ * What somebody is in the middle of in a checkout, and when Git got something from a remote there last. `fetchedFrom` is
+ * the address of that one. Every worktree has its own answer, although all of them get what came.
+ */
+async function stateIn(own) {
+  const inside = await readdir(own).catch(() => [])
+  // When it didn't work, Git leaves an empty file.
+  const fetched = inside.includes('FETCH_HEAD') ? await readText(join(own, 'FETCH_HEAD')) : null
+  if (fetched) return { busy: busyWith(inside), fetchedAt: await timeOf(join(own, 'FETCH_HEAD')), fetchedFrom: fetched.match(/^\S+\t[^\t]*\t(?:[a-z -]+ '.+' of )?(.+)$/m)?.[1] ?? null }
+  // A new clone has everything, and Git only writes down that it's one.
+  const [first] = readSteps((await readText(join(own, 'logs/HEAD')))?.split('\n', 1)[0].concat('\n'))
+  const cloned = first?.what.match(/^clone: from (.+)$/)?.[1]
+  return { busy: busyWith(inside), fetchedAt: cloned ? first.at : null, fetchedFrom: cloned ?? null }
+}
+
+/** The same for a repository that keeps its branches in another way, and where it keeps everything. */
+export async function stateAt(folder) {
+  const { own, shared } = await gitFolders(folder)
+  return { gitFolder: shared, ...(await stateIn(own)) }
+}
+
+/** The commit of each branch that the last fetch in a checkout got, by its name on the remote. */
+export async function fetchedIn(folder) {
+  const text = await readText(join((await gitFolders(folder)).own, 'FETCH_HEAD'))
+  return new Map([...(text ?? '').matchAll(/^([0-9a-f]{40,})\t[^\t]*\tbranch '(.+)' of /gm)].map(([, id, name]) => [name, id]))
 }
 
 const readSteps = (text) => [...(text ?? '').matchAll(/^(\S+) (\S+) .*? (\d+) [+-]\d+\t(.*)$/gm)].map(([, before, after, time, what]) => ({ before, after, at: Number(time) * 1000, what }))
@@ -120,7 +146,8 @@ function busyWith(inside) {
   if (inside.includes('rebase-merge') || inside.includes('rebase-apply')) return 'rebase'
   if (inside.includes('MERGE_HEAD')) return 'merge'
   if (inside.includes('CHERRY_PICK_HEAD')) return 'cherry-pick'
-  return inside.includes('REVERT_HEAD') ? 'revert' : null
+  if (inside.includes('REVERT_HEAD')) return 'revert'
+  return inside.includes('BISECT_LOG') ? 'bisect' : null
 }
 
 /**
@@ -257,13 +284,33 @@ export function settingsOf(config, branch, remotes) {
   }
 }
 
-/** The branch that the others go into. The remote says which one, when somebody cloned it. */
-async function mainBranchOf({ remote, tipOf }, names) {
+/** What people call the branch that the others go into. */
+export const USUAL_MAIN = ['main', 'master', 'trunk', 'develop']
+
+/** The branch that the remote says is the main one. Git writes that down for a clone. */
+async function pointedAt({ remote, tipOf }) {
   const pointer = remote && (await tipOf(`refs/remotes/${remote}/HEAD`))
-  const named = pointer?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
-  if (named) return named
-  for (const name of ['main', 'master', 'trunk', 'develop']) {
-    if (names.includes(name) || (remote && (await tipOf(`refs/remotes/${remote}/${name}`)))) return name
-  }
-  return names.length === 1 ? names[0] : null
+  return pointer?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1] ?? null
+}
+
+/** The branch that the others go into. The remote says which one, when somebody cloned it. */
+async function mainBranchOf(look, names) {
+  const [first] = await usualIn(look, names)
+  return (await pointedAt(look)) ?? first ?? (names.length === 1 ? names[0] : null)
+}
+
+/** The ones with a usual name that are here or on the remote. */
+async function usualIn({ remote, tipOf }, names) {
+  const isThere = await Promise.all(USUAL_MAIN.map(async (name) => names.includes(name) || Boolean(remote && (await tipOf(`refs/remotes/${remote}/${name}`)))))
+  return USUAL_MAIN.filter((_, index) => isThere[index])
+}
+
+/**
+ * The branch where a repository belongs while nobody works on something else in it. To compare some work with, a good
+ * guess is enough, see `mainBranch`. This is for going there, so it's null unless somebody said which one it is, or only
+ * one has a usual name.
+ */
+export async function defaultBranchOf(look, names, base) {
+  const usual = await usualIn(look, names)
+  return withoutRemote(base, look.remote) ?? (await pointedAt(look)) ?? (usual.length === 1 ? usual[0] : null)
 }
