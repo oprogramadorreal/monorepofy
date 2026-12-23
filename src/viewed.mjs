@@ -7,7 +7,7 @@ const file = () => join(homeFolder(), 'viewed.json')
 /** Older marks go when there are more than this. */
 const MOST_MARKS = 10_000
 
-const keyOf = ({ source, branch }, { path }) => [source, branch ?? '', path].join('\n')
+const keyOf = ({ source, branch, apart }, { path }) => [source, branch ?? '', path, ...(apart ? [apart] : [])].join('\n')
 const markOf = ({ before, after }) => `${before ?? ''}..${after ?? ''}`
 
 let marks

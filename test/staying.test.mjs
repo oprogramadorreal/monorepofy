@@ -57,11 +57,73 @@ test('what a task does on main is one change, and it is over when all of it is p
   commit(api, { 'later.js': 'x\n' })
   git(web, 'switch', '-qc', 'other')
   const later = await session.look()
-  assert.deepEqual([linesOf(later)[0], looseIn(later)], [['api main run login.js in original', 'web main run form.js in original'], ['api later.js']])
-  // Once somebody writes the branch again, nobody can tell anymore.
+  assert.deepEqual([linesOf(later)[0], looseIn(later)], [['api main run login.js in original', 'web main run form.js'], ['api later.js']])
+  // It's still on the remote after somebody goes back to where it started.
   git(api, 'reset', '-q', '--hard', 'HEAD~2')
   commit(api, { 'login.js': 'y\n' })
-  assert.deepEqual(linesOf(await session.look())[0], ['web main run form.js in original'])
+  const again = await session.look()
+  assert.deepEqual([linesOf(again)[0], looseIn(again), again.changes[0].isFinished], [['api main run login.js in original', 'web main run form.js'], ['api login.js'], true])
+  // Until somebody writes the branch again there too.
+  push(api, 'main')
+  const gone = await session.look()
+  assert.deepEqual([linesOf(gone)[0], gone.changes[0].isFinished], [['api main run ', 'web main run form.js'], false])
+})
+
+test('an approval knows every repository that it was for, also after somebody wrote the work again', async () => {
+  const folder = manyRepos('api', 'web')
+  const [api, web] = ['api', 'web'].map((name) => join(folder, name))
+  const { approve } = newTaskIn(folder, ['api', 'web'])
+  commit(api, { 'login.js': 'x\n' })
+  commit(web, { 'form.js': 'x\n' })
+  approve('api', 'web')
+  push(api, 'main')
+  const session = openSession(folder, { 'example/api': [], 'example/web': [] })
+  const now = async () => {
+    await session.look()
+    await session.askGitHub()
+    const { changes: [change] } = session.found
+    const { title, text } = approvalOf(change)
+    return { lines: linesOf(session.found), loose: looseIn(session.found), approval: [title, text], next: nextIn(session.found), isFinished: change.isFinished }
+  }
+  const both = [['api main run login.js in original', 'web main run form.js in original']]
+  const onlyHere = '1 commit is only on this computer. For a pull request, move it to a branch first.'
+  assert.deepEqual(await now(), { lines: both, loose: [], approval: ['Approved by Codex', 'Exactly as it is now.'], next: ['Push web', onlyHere], isFinished: false })
+  write(web, 'form.js', 'y\n')
+  git(web, 'commit', '-qa', '--amend', '-m', 'Show another form')
+  const changed = ['Changed after the approval', 'Codex approved an older version of web.']
+  assert.deepEqual(await now(), { lines: both, loose: [], approval: changed, next: ['Push web', onlyHere], isFinished: false })
+  // As after a pull that puts it behind what somebody else pushed.
+  const mine = headOf(web)
+  git(web, 'reset', '-q', '--hard', 'HEAD~1')
+  commit(web, { 'theirs.js': 'x\n' })
+  push(web, 'main')
+  git(web, 'cherry-pick', mine)
+  assert.deepEqual(await now(), { lines: both, loose: [], approval: changed, next: ['Push web', onlyHere], isFinished: false })
+  push(web, 'main')
+  assert.deepEqual(await now(), { lines: both, loose: [], approval: changed, next: ['On main', 'In every repository.'], isFinished: true })
+})
+
+test("approved work that's gone keeps the change from looking approved or done", async () => {
+  const folder = manyRepos('api', 'web')
+  const [api, web] = ['api', 'web'].map((name) => join(folder, name))
+  const { approve } = newTaskIn(folder, ['api', 'web'])
+  commit(api, { 'login.js': 'x\n' })
+  const approved = commit(web, { 'form.js': 'x\n' })
+  approve('api', 'web')
+  push(api, 'main')
+  git(web, 'reset', '-q', '--hard', 'HEAD~1')
+  const session = openSession(folder, { 'example/api': [], 'example/web': [] })
+  const now = async () => {
+    await session.look()
+    await session.askGitHub()
+    const { changes: [change] } = session.found
+    return [approvalOf(change).text, nextIn(session.found)[0], change.isFinished]
+  }
+  assert.deepEqual(await now(), ["What Codex approved in web isn't here anymore.", "Can't find the approved work in web anymore", false])
+  // It's on a branch now, as for a pull request. That's the same commit.
+  git(web, 'branch', 'form', approved)
+  assert.deepEqual(await now(), ['Exactly as it is now.', 'Open a pull request for web', false])
+  assert.deepEqual(linesOf(session.found), [['api main run login.js in original', 'web form run form.js']])
 })
 
 test('a task ends where the next one starts in the same place', async () => {

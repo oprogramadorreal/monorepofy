@@ -28,12 +28,27 @@ export async function readRepository(folder, chosen = {}) {
 
   /** The commit of a branch, or null when there's no such branch. */
   const tipOf = async (ref) => (await readText(join(shared, ref)))?.trim() || packed.get(ref) || null
+  /** Every step of a branch that Git remembers, from the oldest to the newest. Many can ask about the same branch. */
+  const steps = new Map()
+  const stepsOn = (name) => {
+    if (!steps.has(name)) steps.set(name, readText(join(shared, 'logs/refs/heads', name)).then(readSteps))
+    return steps.get(name)
+  }
   /** The newest commit that somebody made on a branch, as far as Git remembers. What only came from another branch isn't one. */
   const madeOn = async (name) => {
-    const steps = (await readText(join(shared, 'logs/refs/heads', name)))?.split('\n') ?? []
-    const isCommit = (step) => /\t(commit|cherry-pick|revert|am)\b/.test(step)
+    const steps = await stepsOn(name)
+    const isCommit = ({ what }) => /^(commit|cherry-pick|revert|am)\b/.test(what)
     // A rebase makes new ones out of them.
-    return steps.some(isCommit) ? steps.findLast((step) => isCommit(step) || /\trebase\b/.test(step)).split(' ')[1] : null
+    return steps.some(isCommit) ? steps.findLast((step) => isCommit(step) || /^rebase\b/.test(step.what)).after : null
+  }
+  /** Where a branch was before and after somebody merged another one into it here, or null. That can be gone since. */
+  const mergedInto = async (name, other, since) => {
+    const names = ['', 'refs/heads/', ...remotes.flatMap((remote) => [`${remote.name}/`, `refs/remotes/${remote.name}/`])].map((start) => `${start}${other}`)
+    // Git names it at the end of the command, or in the usual message after conflicts.
+    const nameIn = (what) => (what.match(/^(?:merge|pull) (?:.* )?(\S+): /) ?? what.match(/^commit \(merge\): Merge (?:remote-tracking )?branch '([^']+)'/))?.[1]
+    // Git only writes down the second.
+    const step = (await stepsOn(name)).findLast(({ at, what }) => at + 1000 > since && names.includes(nameIn(what)))
+    return step ? { base: step.before, head: step.after } : null
   }
   const busy = busyWith(inside)
   const target = headText.match(/^ref: refs\/heads\/(.+?)\s*$/)?.[1]
@@ -46,6 +61,8 @@ export async function readRepository(folder, chosen = {}) {
     .map(({ name, value }) => ({ name, url: value }))
     .sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'))
   const remote = (remotes.find(({ name }) => name === chosen.remote) ?? remotes[0])?.name ?? null
+  // Without this setting, Git doesn't remember what's on the remote. A clone made with --bare doesn't have it.
+  const isFollowed = config.some(({ section, name, key }) => section === 'remote' && name === remote && key === 'fetch')
   const worktrees = isLinked ? [] : await worktreesOf(shared)
   const elsewhere = new Set(worktrees.map((worktree) => worktree.branch))
   // A worktree only answers for its own branch. The others are the original's.
@@ -59,9 +76,11 @@ export async function readRepository(folder, chosen = {}) {
   })))
   // Then there are no files in it, only in its worktrees.
   const isBare = !isLinked && config.findLast(({ section, key }) => section === 'core' && key === 'bare')?.value === 'true'
-  const look = { folder, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, tipOf, madeOn }
+  const look = { folder, gitFolder: shared, isLinked, isBare, busy, branch, head, branches, worktrees, remotes, remote, isFollowed, tipOf, madeOn, mergedInto }
   return { ...look, mainBranch: withoutRemote(chosen.base, remote) ?? (await mainBranchOf(look, isLinked ? await branchNames(shared, packed) : names)) }
 }
+
+const readSteps = (text) => [...(text ?? '').matchAll(/^(\S+) (\S+) .*? (\d+) [+-]\d+\t(.*)$/gm)].map(([, before, after, time, what]) => ({ before, after, at: Number(time) * 1000, what }))
 
 /** People also write origin/develop when they mean develop. */
 export const withoutRemote = (branch, remote) => (branch && remote && branch.startsWith(`${remote}/`) ? branch.slice(remote.length + 1) : branch) || null

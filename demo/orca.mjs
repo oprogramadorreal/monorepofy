@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { multiRepoProjects } from '../src/orca.mjs'
+import { projectsInOrca } from '../src/orca.mjs'
 import { startAgent } from './agent.mjs'
 import { connectTo } from './browser.mjs'
 
@@ -70,11 +70,14 @@ const press = (words) => window.waitFor((wanted) => {
   found?.click()
   return Boolean(found)
 }, words)
-/** Takes a picture of the panel, of the review tab or of all of Orca. */
+/** Takes a picture of the panel or of all of Orca. */
 function shot(file, ...what) {
-  const { ok, result, error } = ask('plugin', 'shot', 'local.monorepofy', ...what, '--out', join(PICTURES, file))
-  assert.ok(ok, error?.message)
-  assert.deepEqual(result.errors, [])
+  // While nobody sees Orca's window, a picture shows how it was at the one before. So the first is for nobody.
+  for (let i = 0; i < 2; i++) {
+    const { ok, result, error } = ask('plugin', 'shot', 'local.monorepofy', ...what, '--out', join(PICTURES, file))
+    assert.ok(ok, error?.message)
+    assert.deepEqual(result.errors, [])
+  }
 }
 
 const newTask = () => orca('worktree', 'create', '--repo', `path:${shop}`, '--name', 'order-again', '--no-parent', '--activate').worktree.path
@@ -109,7 +112,7 @@ test('a folder with several repositories becomes one project', async () => {
   // Orca's command line can't do this. It's what the window calls when somebody imports a folder.
   const { importedCount } = await window.run((parentPath, projectPaths) => window.api.projectGroups.importNested({ parentPath, projectPaths, groupName: 'Shop', mode: 'project' }), shop, NAMES.map((name) => join(shop, name)))
   assert.equal(importedCount, 1)
-  const [project] = (await multiRepoProjects()).filter(({ folder }) => folder === shop)
+  const [project] = (await projectsInOrca()).filter(({ folder }) => folder === shop)
   assert.deepEqual([project.name, project.members.map(({ name }) => name)], ['Shop', NAMES])
 })
 
@@ -143,8 +146,6 @@ test('the panel shows it, and opens the review', async (t) => {
   const panel = ['--panel', 'changes', '--width', '400']
   openPanel()
   await sees(TITLE)
-  // Right after it starts, Orca draws its own window instead, so the first picture is for nobody.
-  shot('first.png', ...panel)
   shot('list.png', ...panel)
   await press(TITLE)
   await sees('Repositories, in merge order')

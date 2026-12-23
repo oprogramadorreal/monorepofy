@@ -18,10 +18,13 @@ const KEPT_FOR_MS = 180 * 24 * 60 * 60_000
 
 const files = () => readdirSync(changesFolder()).filter((name) => name.endsWith('.json')).map((name) => join(changesFolder(), name))
 
-/** Every description for a project, whoever wrote it. A file that nobody can read is as good as none. */
-export function descriptionsFor(folder) {
+/**
+ * Every description for a project, whoever wrote it. Somebody in a task folder knows the project's ID even when
+ * Orca doesn't say where it is. A file that nobody can read is as good as none.
+ */
+export function descriptionsFor(folder, id = null) {
   try {
-    return files().map(read).filter((item) => item && isSame(item.project, folder))
+    return files().map(read).filter((item) => item && (isSame(item.project, folder) || (id !== null && item.projectId === id)))
   } catch {
     return []
   }
@@ -29,7 +32,7 @@ export function descriptionsFor(folder) {
 
 function read(file) {
   try {
-    const { id, project, task, title, why, by, chats, createdAt, updatedAt, repositories } = JSON.parse(readIfThere(file))
+    const { id, project, projectId, task, title, why, by, chats, createdAt, updatedAt, repositories, without } = JSON.parse(readIfThere(file))
     if (typeof id !== 'string' || typeof project !== 'string' || typeof title !== 'string' || !Array.isArray(repositories)) return null
     const parts = repositories
       .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
@@ -37,6 +40,7 @@ function read(file) {
     return {
       id,
       project,
+      projectId: projectId ?? null,
       task: task ?? null,
       title,
       why: why ?? '',
@@ -44,7 +48,9 @@ function read(file) {
       chats: Array.isArray(chats) ? chats : [],
       createdAt: Number(createdAt) || 0,
       updatedAt: Number(updatedAt) || 0,
-      repositories: isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] }))
+      repositories: isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] })),
+      /** What somebody took out again. A review can still have been about it. */
+      without: Array.isArray(without) ? without : []
     }
   } catch {
     return null
@@ -66,27 +72,32 @@ function isOrder(parts) {
  * of them can each describe their own part.
  *
  * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
- * @param {{ folder: string, task: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
- *   `checkouts` is what's checked out where the agent works, by the name of the repository. `chat` is
- *   Orca's ID of the chat it works in, when somebody knows it.
+ * @param {{ folder: string, projectId?: string | null, task: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean }>, now?: number }} context
+ *   `folder` is the one of the project. `checkouts` is what's checked out where the agent works, by the name
+ *   of the repository. `chat` is Orca's ID of the chat it works in, when somebody knows it.
  */
-export async function describe(said, { folder, task, by, chat = null, checkouts, now = Date.now() }) {
+export async function describe(said, { folder, projectId = null, task, by, chat = null, checkouts, now = Date.now() }) {
   if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
   const parts = (said.repositories ?? []).map((part) => checkPart(part ?? {}, checkouts, task))
   const title = oneLine(said.title, 'title')
   const why = long(said.why, 'why')
   return withLock(async () => {
-    const known = descriptionsFor(folder).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
+    const known = descriptionsFor(folder, projectId).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
     const isAbout = (isIts) => ({ repositories }) => repositories.some((mine) => parts.some((part) => part.name === mine.name && isIts(part, mine)))
     // One that's taken out can be on any branch by now.
     const old = task ? known[0] : (known.find(isAbout((part, { branch }) => part.branch === branch)) ?? known.find(isAbout(({ what }) => what === '')))
+    const stranger = parts.find(({ name, what }) => what === '' && !checkouts.has(name) && !old?.repositories.some((part) => part.name === name))
+    if (stranger) throw noSuchRepository(stranger.name, checkouts)
     if (!old && !title) throw new Problem('Give the change a title: a few words that say what it does for the people who use it.')
     if (!old && !parts.length) throw new Problem('Name the repositories that this change touches.')
     const repositories = new Map((old?.repositories ?? []).map((part) => [part.name, part]))
+    const without = new Set(old?.without)
     for (const { name, branch, what, after } of parts) {
       const before = repositories.get(name)
       if (what === '') repositories.delete(name)
       else repositories.set(name, { name, branch, what: what ?? before?.what ?? '', after: after ?? before?.after ?? [] })
+      if (what === '') without.add(name)
+      else without.delete(name)
     }
     if (!repositories.size) throw new Problem('A change needs at least one repository.')
     checkOrder([...repositories.values()])
@@ -94,6 +105,7 @@ export async function describe(said, { folder, task, by, chat = null, checkouts,
       version: 1,
       id: old?.id ?? newId(title),
       project: folder,
+      projectId,
       task,
       title: title ?? old.title,
       why: why ?? old?.why ?? '',
@@ -101,7 +113,8 @@ export async function describe(said, { folder, task, by, chat = null, checkouts,
       chats: [...new Set([...(old?.chats ?? []), chat])].filter(Boolean),
       createdAt: old?.createdAt ?? now,
       updatedAt: now,
-      repositories: [...repositories.values()]
+      repositories: [...repositories.values()],
+      without: [...without]
     }
     await replaceFile(join(changesFolder(), `${next.id}.json`), `${JSON.stringify(next, null, 2)}\n`)
     for (const file of files()) if (now - (read(file)?.updatedAt ?? now) > KEPT_FOR_MS) rmSync(file, { force: true })
@@ -112,16 +125,19 @@ export async function describe(said, { folder, task, by, chat = null, checkouts,
 function checkPart({ name, what, after }, checkouts, task) {
   const clean = String(name ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
   const checkout = checkouts.get(clean)
-  if (!checkout) throw new Problem(`There's no repository "${clean}" here. There are: ${list([...checkouts.keys()])}`)
   const adds = oneLine(what, 'what')
-  if (adds === '') return { name: clean, branch: checkout.branch, what: adds }
+  // The change can still name one that isn't here anymore.
+  if (adds === '') return { name: clean, branch: checkout?.branch ?? null, what: adds }
+  if (!checkout) throw noSuchRepository(clean, checkouts)
   if (!checkout.branch || (checkout.isLoose && !task)) {
     const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
     throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again. If the person wants the work to stay where it is, go on without a description.`)
   }
   if (after !== undefined && !Array.isArray(after)) throw new Problem(`In ${clean}: "after" is a list of repository names.`)
-  return { name: clean, branch: checkout.branch, what: adds, after: after?.map((other) => String(other).trim()) }
+  return { name: clean, branch: checkout.branch, what: adds, after: after && [...new Set(after.map((other) => String(other).trim()))] }
 }
+
+const noSuchRepository = (name, checkouts) => new Problem(`There's no repository "${name}" here. There are: ${list([...checkouts.keys()])}`)
 
 function checkOrder(repositories) {
   if (repositories.length > MOST_REPOSITORIES) throw new Problem(`A change can have at most ${MOST_REPOSITORIES} repositories.`)
@@ -130,9 +146,13 @@ function checkOrder(repositories) {
     const stranger = after.find((other) => !byName.has(other))
     if (stranger) throw new Problem(`${name} waits for "${stranger}", which isn't part of this change. Describe it too, or leave it out of "after".`)
   }
+  // Many can wait for the same one, and it has to be looked at only once.
+  const isFine = new Set()
   const follow = (name, above) => {
     if (above.includes(name)) throw new Problem(`These wait for each other, so none of them can go first: ${[...above.slice(above.indexOf(name)), name].join(' → ')}`)
+    if (isFine.has(name)) return
     for (const other of byName.get(name).after) follow(other, [...above, name])
+    isFine.add(name)
   }
   for (const { name } of repositories) follow(name, [])
 }

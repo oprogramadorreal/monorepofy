@@ -1,15 +1,17 @@
 // The file behind the review tab. Orca only gives a plugin a whole tab for a file, and only for one in
 // the workspace. So there's one in .orca, which is Orca's own folder there. It says what to show.
-import { lstatSync, mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { isRepository } from './git.mjs'
+import { isRepository, isTracked } from './git.mjs'
 import { readIfThere, replaceFile } from './home.mjs'
 import { isInside } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { readTask } from './project.mjs'
 
+const FOLDER = '.orca/monorepofy'
 const FILE = 'Review.monorepofy'
-const IGNORE = '# Written by Monorepofy for its review tab.\n*\n'
+const OURS = '# Written by Monorepofy for its review tab.\n'
+const IGNORE = `${OURS}*\n`
 
 /**
  * Says what the tab shows from now on. A tab that's open follows.
@@ -18,15 +20,36 @@ const IGNORE = '# Written by Monorepofy for its review tab.\n*\n'
  * @returns {Promise<string>} The file.
  */
 export async function writeTab(root, shown) {
-  const folder = join(await homeOf(root), '.orca', 'monorepofy')
-  // A link could lead anywhere on the computer.
-  for (const path of [dirname(folder), folder]) if (isLink(path)) throw new Problem(`${path} is a link, so the review can't be opened there.`)
+  const home = await homeOf(root)
+  const folder = join(home, FOLDER)
+  await checkFolder(folder, home)
   mkdirSync(folder, { recursive: true })
   if (readIfThere(join(folder, '.gitignore')) !== IGNORE) await replaceFile(join(folder, '.gitignore'), IGNORE)
   const file = join(folder, FILE)
   // The time makes sure that pressing the same file again brings it into view again.
   await replaceFile(file, `${JSON.stringify({ version: 1, workspace: root, ...shown, at: Date.now() }, null, 2)}\n`)
   return file
+}
+
+/** The folders that Git has nothing in. It takes a moment to answer, and people open one file after the other. */
+const free = new Set()
+
+/** Somebody else can have something with the same names. Then it stays as it is. */
+async function checkFolder(folder, home) {
+  // A link could lead anywhere on the computer.
+  for (const path of [dirname(folder), folder]) {
+    if (isLink(path)) throw new Problem(`${path} is a link, so the review can't be opened there.`)
+    if (lookAt(path) && !lookAt(path).isDirectory()) throw new Problem(`The review needs the folder ${path}, and there's a file with that name. Move it somewhere else first.`)
+  }
+  const names = lookAt(folder) ? readdirSync(folder) : []
+  const ignore = readIfThere(join(folder, '.gitignore'))
+  const isOurs = Boolean(ignore?.startsWith(OURS))
+  // While there's no list of what to ignore, Git still shows everything else in there. With one, it wouldn't.
+  const strange = names.find((name) => (name === FILE ? !readTab(readIfThere(join(folder, FILE))) : !isOurs && !/^(Review\.monorepofy|\.gitignore)\.\d+$/.test(name)))
+  if (strange) throw new Problem(`The review needs the folder ${folder}, and ${strange} in it isn't from Monorepofy. Move it somewhere else first.`)
+  if (free.has(folder)) return
+  if (await isTracked(home, FOLDER)) throw new Problem(`The review needs the folder ${folder}, and somebody committed a file in it. Take it out of Git first.`)
+  free.add(folder)
 }
 
 /**
@@ -39,7 +62,8 @@ async function homeOf(root) {
   return task?.checkouts.find((path) => isInside(path, root) && isRepository(path) && !isLink(path)) ?? root
 }
 
-const isLink = (path) => Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+const lookAt = (path) => lstatSync(path, { throwIfNoEntry: false })
+const isLink = (path) => Boolean(lookAt(path)?.isSymbolicLink())
 
 /** What a file says, or null when it isn't one of these. Anybody can write one, so nothing in it is taken for granted. */
 export function readTab(text) {

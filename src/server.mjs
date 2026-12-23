@@ -161,7 +161,7 @@ const TOOLS = [
     async run(said, { session, by }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, task: task && `task:${task.id}`, by, chat: process.env.ORCA_AGENT_SESSION_ID, checkouts: checkoutsIn(session, project.here) })
+      const { id } = await describe(said, { folder: project.folder, projectId: project.id, task: task && `task:${task.id}`, by, chat: process.env.ORCA_AGENT_SESSION_ID, checkouts: checkoutsIn(session, project.here) })
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
   },

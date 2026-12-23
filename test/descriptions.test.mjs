@@ -24,8 +24,8 @@ test('two agents can each describe their own part', async () => {
   const [found, ...others] = descriptionsFor(folder)
   assert.deepEqual(others, [])
   assert.deepEqual(found, {
-    id: first.id, project: folder, task: null, title: 'Rename the seller', why: 'People say store.', by: 'Codex', chats: ['chat-1', 'chat-2'], createdAt: 1, updatedAt: 3,
-    repositories: [{ name: 'api', branch: 'rename', what: 'Renames the endpoints', after: [] }, { name: 'web', branch: 'rename', what: 'Uses the new endpoints', after: ['api'] }]
+    id: first.id, project: folder, projectId: null, task: null, title: 'Rename the seller', why: 'People say store.', by: 'Codex', chats: ['chat-1', 'chat-2'], createdAt: 1, updatedAt: 3,
+    repositories: [{ name: 'api', branch: 'rename', what: 'Renames the endpoints', after: [] }, { name: 'web', branch: 'rename', what: 'Uses the new endpoints', after: ['api'] }], without: []
   })
   assert.deepEqual(descriptionsFor(newFolder()), [])
 })
@@ -46,11 +46,28 @@ test('an agent can take a repository out again', async () => {
   // By now it's back on main there.
   const checkouts = new Map([['api', on('rename')], ['web', on('main')]])
   await describe({ repositories: [{ name: 'web', what: '' }] }, at({ checkouts }))
-  assert.deepEqual(descriptionsFor(folder).map(({ repositories }) => repositories.map(({ name }) => name)), [['api']])
+  const namesNow = () => descriptionsFor(folder).map(({ repositories, without }) => [repositories.map(({ name }) => name), without])
+  // A review can have been about it, so this isn't the same as never naming it.
+  assert.deepEqual(namesNow(), [[['api'], ['web']]])
   await assert.rejects(describe({ repositories: [{ name: 'api', what: '' }] }, at({ checkouts })), /A change needs at least one repository/)
   // Somebody else still waits for it.
   await describe({ repositories: [{ name: 'api' }, { name: 'web', what: 'x', after: ['api'] }] }, at())
+  assert.deepEqual(namesNow(), [[['api', 'web'], []]])
   await assert.rejects(describe({ repositories: [{ name: 'api', what: '' }] }, at()), /web waits for "api", which isn't part of this change/)
+  // The repository itself is gone.
+  checkouts.delete('web')
+  await assert.rejects(describe({ repositories: [{ name: 'app', what: '' }] }, at({ checkouts })), /no repository "app" here/)
+  await describe({ repositories: [{ name: 'web', what: '' }] }, at({ checkouts }))
+  assert.deepEqual(descriptionsFor(folder).map(({ repositories }) => repositories.map(({ name }) => name)), [['api']])
+})
+
+test('reads an order where everything waits for everything before it as fast as any other', async () => {
+  const names = Array.from({ length: 60 }, (_, index) => `repo-${index}`)
+  const repositories = names.map((name, index) => ({ name, what: 'x', after: names.slice(0, index) }))
+  const folder = newFolder()
+  // One path after the other, this would take longer than anybody lives.
+  await describe({ title: 'Everything', repositories }, context(folder, { checkouts: new Map(names.map((name) => [name, on('all')])) }))
+  assert.equal(descriptionsFor(folder)[0].repositories.at(-1).after.length, 59)
 })
 
 test('says what is wrong, and what to do about it', async () => {
@@ -73,7 +90,15 @@ test('a file that nobody can read is as good as none', () => {
   write(process.env.HOME, '.monorepofy/changes/broken.json', '{')
   write(process.env.HOME, '.monorepofy/changes/strange.json', JSON.stringify({ id: 1, project: folder }))
   write(process.env.HOME, '.monorepofy/changes/old.json', JSON.stringify({ id: 'old', project: folder, title: 'Old', repositories: [{ name: 'api', branch: 'x' }, { name: 8 }] }))
-  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: [] }] }])
+  assert.deepEqual(descriptionsFor(folder), [{ id: 'old', project: folder, projectId: null, task: null, title: 'Old', why: '', by: null, chats: [], createdAt: 0, updatedAt: 0, repositories: [{ name: 'api', branch: 'x', what: '', after: [] }], without: [] }])
+})
+
+test("a description from a task folder is found by the project's ID, also when Orca doesn't say where that is", async () => {
+  const [folder, task] = [newFolder(), newFolder()]
+  await describe({ title: 'Rename the seller', repositories: [{ name: 'api' }] }, context(task, { task: 'task:1', projectId: 'shop' }))
+  await describe({ repositories: [{ name: 'web' }] }, context(folder, { task: 'task:1', projectId: 'shop' }))
+  assert.deepEqual(descriptionsFor(folder, 'shop').map(({ repositories }) => repositories.map(({ name }) => name)), [['api', 'web']])
+  assert.deepEqual([descriptionsFor(newFolder(), 'other'), descriptionsFor(newFolder())], [[], []])
 })
 
 test('an order that somebody wrote by hand only counts when it is one', () => {

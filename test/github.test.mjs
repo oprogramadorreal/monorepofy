@@ -1,23 +1,45 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { askPulls, gitHubRepo } from '../src/github.mjs'
+import { askPulls, gitHubRepo, hostInSsh, learnHosts } from '../src/github.mjs'
 import { fakeGitHub } from './helpers.mjs'
 
 test('finds the repository in every kind of address', () => {
   const same = [
     'https://github.com/example/api.git', 'https://github.com/example/api', 'https://github.com/example/api/', 'http://www.github.com/example/api',
     'https://user:token@github.com/example/api.git', 'git@github.com:example/api.git', 'ssh://git@github.com/example/api.git', 'ssh://git@ssh.github.com:443/example/api.git',
-    'git://github.com/example/api.git', 'git@github-work:example/api.git', 'git@github.com-work:example/api.git', 'github.com:example/api'
+    'git://github.com/example/api.git', 'git+ssh://git@GitHub.com/example/api.git', 'git@GitHub.com:/example/api.git', 'github.com:example/api'
   ]
   for (const url of same) assert.equal(gitHubRepo(url), 'example/api', url)
-  const others = ['https://gitlab.com/example/api.git', 'https://notgithub.com/example/api', 'https://github.com.evil.com/example/api', '../api', 'C:\\code\\api', '/code/api', 'https://github.com/example', '']
+  const others = [
+    'https://gitlab.com/example/api.git', 'https://notgithub.com/example/api', 'https://notgithub/example/api.git', 'https://github.com.example.com/example/api', 'https://github.com-corp.example/example/api.git',
+    'https://github.com@example.com/example/api', 'https://example.com/github.com/example/api', 'git@example.com:github.com/example/api', 'helper::https://github.com/example/api', 'git@github-work:example/api.git', 'git@github.com-work:example/api.git',
+    '../api', '/code/github.com:example/api', 'C:\\code\\api', 'C:/code/api', '/code/api', 'file:///github.com/example/api', 'https://github.com/example', ''
+  ]
   for (const url of others) assert.equal(gitHubRepo(url), null, url)
+})
+
+test("only the person's SSH settings can say that another name is GitHub", async () => {
+  const asked = []
+  const settings = { 'github-work': 'github.com', 'github.com-work': 'ssh.github.com', 'github.com-corp.example': 'github.com-corp.example', broken: null }
+  const learn = (...urls) => learnHosts(urls, async (name) => (asked.push(name), settings[name] ?? null))
+  await learn('git@github-work:example/api.git', 'ssh://git@github.com-work/example/web.git', 'git@github.com-corp.example:example/api.git', 'git@broken:example/api.git', 'git@github.com:example/api.git', 'https://github-https/example/api.git', '/code/api')
+  assert.deepEqual([gitHubRepo('git@github-work:example/api.git'), gitHubRepo('ssh://git@github.com-work/example/web.git')], ['example/api', 'example/web'])
+  // SSH has no say in these.
+  for (const url of ['https://github-work/example/api.git', 'git@github.com-corp.example:example/api.git', 'git@broken:example/api.git']) assert.equal(gitHubRepo(url), null, url)
+  // Each name is one question, and only once.
+  await learn('git@github-work:example/docs.git', 'git@broken:example/docs.git')
+  assert.deepEqual(asked, ['github-work', 'github.com-work', 'github.com-corp.example', 'broken'])
+})
+
+test("asks SSH itself about a name, and never hands it something else", async () => {
+  assert.equal(await hostInSsh('monorepofy.example.com'), 'monorepofy.example.com')
+  for (const name of ['-oProxyCommand=x', 'a b', '']) assert.equal(await hostInSsh(name), null, name)
 })
 
 const PULL = {
   number: 7, title: 'Rename the seller', url: 'https://github.com/example/api/pull/7', state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
-  mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', baseRefName: 'main', baseRefOid: 'b1', headRefName: 'feature', headRefOid: 'h1',
-  headRepository: { nameWithOwner: 'example/api' }, additions: 3, deletions: 1, changedFiles: 2, mergedAt: null, closedAt: null, updatedAt: '2026-01-02T03:04:05Z',
+  mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', viewerDidAuthor: true, baseRefName: 'main', baseRefOid: 'b1', baseRef: { target: { oid: 'b2' } }, headRefName: 'feature', headRefOid: 'h1',
+  headRepository: { nameWithOwner: 'example/api' }, additions: 3, deletions: 1, changedFiles: 2, commits: { totalCount: 4 }, mergedAt: null, closedAt: null, updatedAt: '2026-01-02T03:04:05Z',
   statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }] } }
 }
 const repo = (pulls, more = {}) => ({ nameWithOwner: 'example/api', visibility: 'PRIVATE', b0: { nodes: pulls }, ...more })
@@ -31,9 +53,14 @@ test('says what GitHub knows about a pull request', async () => {
   assert.deepEqual(about, { name: 'example/api', visibility: 'private' })
   assert.deepEqual(found, {
     number: 7, title: 'Rename the seller', url: 'https://github.com/example/api/pull/7', state: 'open', checks: { state: 'passed', failed: [] },
-    review: 'approved', hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: 'b1', branch: 'feature', head: 'h1', from: 'example/api', added: 3, removed: 1, files: 2,
+    review: 'approved', hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: 'b2', branch: 'feature', head: 'h1', from: 'example/api', isOwn: true, commits: 4, added: 3, removed: 1, files: 2,
     endedAt: null, updatedAt: Date.parse('2026-01-02T03:04:05Z')
   })
+})
+
+test('a pull request starts where the other branch is now, and once it ended, where that was', async () => {
+  const start = async (more) => (await only({ data: { viewer: viewer(), r0: repo([{ ...PULL, ...more }]) } })).repos.get('example/api').pulls[0].baseHead
+  assert.deepEqual([await start({}), await start({ state: 'MERGED' }), await start({ state: 'CLOSED' }), await start({ baseRef: null })], ['b2', 'b1', 'b1', 'b1'])
 })
 
 test("nothing that GitHub doesn't say for sure looks like a green light", async () => {

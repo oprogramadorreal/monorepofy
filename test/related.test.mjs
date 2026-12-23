@@ -8,7 +8,7 @@ import { described, piece, project } from './pieces.mjs'
 /** A change with a pull request in each of these, one after the other. */
 const pieceOf = (repo, index, more = {}) => piece(repo, 'rename', { isAway: true, pull: pull({ number: index + 1, repo: `example/${repo}`, ...more }) })
 function changeOf(names, { title = 'Rename the seller', hasOrder = true, by = 'described', pulls = {} } = {}) {
-  const pieces = names.map((repo, index) => pieceOf(repo, index, pulls[repo]))
+  const pieces = names.map((repo, index) => (pulls[repo]?.pull === null ? piece(repo, 'rename', pulls[repo]) : pieceOf(repo, index, pulls[repo])))
   const repositories = names.map((name, index) => ({ name, branch: 'rename', what: '', after: hasOrder && index ? [names[index - 1]] : [] }))
   return groupWork({ pieces, project, descriptions: by === 'described' ? [described({ title, repositories })] : [] }).changes[0]
 }
@@ -46,6 +46,27 @@ test('a public pull request never names what only some people know about', () =>
   assert.match(forApi.text, /example\/shared#1[^]*example\/api#2 \(this one\)[^]*example\/web#3/)
   // Nobody knows who can read this one, so it could be everybody.
   assert.equal(relatedTo(change, change.parts[0], seenBy({ api: 'private', web: 'private' })), null)
+})
+
+test('a title is only for people who can know every part of the change', () => {
+  const title = 'Connect confidential-payroll'
+  const parts = { payroll: { pull: null, slug: 'example/payroll' } }
+  const change = changeOf(['payroll', 'api', 'web'], { title, pulls: parts })
+  const textsFor = (visibility) => change.parts.slice(1).map((part) => relatedTo(change, part, seenBy(visibility)))
+  // Without a pull request, nothing else tells that it's part of this. And nobody asked whether everybody can read the title.
+  for (const payroll of ['private', 'internal', undefined, 'public']) {
+    for (const { text, leftOut } of textsFor({ payroll, api: 'public', web: 'public' })) {
+      assert.doesNotMatch(text, /payroll/i)
+      assert.match(text, /Part of a change in several repositories/)
+      assert.deepEqual(leftOut, payroll === 'public' ? [] : ['payroll'])
+    }
+  }
+  // Everybody in the company can read these.
+  for (const { text, leftOut } of textsFor({ payroll: 'private', api: 'internal', web: 'internal' })) assert.deepEqual([/payroll/i.test(text), leftOut], [false, ['payroll']])
+  for (const { text, leftOut } of textsFor({ payroll: 'internal', api: 'internal', web: 'internal' })) assert.deepEqual([text.includes(title), leftOut], [true, []])
+  for (const { text } of textsFor({ payroll: 'private', api: 'private', web: 'private' })) assert.ok(text.includes(title))
+  // One of them is for more people than the other.
+  assert.deepEqual(textsFor({ payroll: 'private', api: 'internal', web: 'private' }).map((related) => related?.leftOut ?? null), [null, []])
 })
 
 test('names a pull request by where it is, not by where its branch comes from', () => {

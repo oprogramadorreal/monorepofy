@@ -61,7 +61,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
   async function lookFrom(folder, { isRefresh = false } = {}) {
     let session = sessions.find((item) => isSame(item.opened, folder) || item.hasPlace(folder))
     if (!session) {
-      session = new Session(folder, { projects: cli.multiRepoProjects, ...others })
+      session = new Session(folder, { projects: cli.projectsInOrca, ...others })
       sessions.unshift(session)
       sessions.splice(MOST_SESSIONS)
       // Before the first look, so nothing gets lost in between.

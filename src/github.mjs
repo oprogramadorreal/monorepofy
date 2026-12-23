@@ -7,13 +7,45 @@ const REPOS_AT_ONCE = 20
 /** A branch name can have been used before, so there can be older pull requests too. */
 const PULLS_PER_BRANCH = 3
 
+const isGitHub = (host) => /^(www\.|ssh\.)?github\.com$/i.test(host)
+
+/** The computer and the path that a remote's address names, or null when it isn't on another computer. */
+function readAddress(url) {
+  // As in git@github.com:example/api.git. One letter is a drive, and more after the colon is another kind of address.
+  const [, name, way] = url.match(/^(?:[^@/\\:]+@)?([^@/\\:]{2,}):(?!:|\/\/)(.+)$/) ?? []
+  if (name) return { host: name, path: way, isSsh: true }
+  try {
+    const { protocol, hostname, pathname } = new URL(url)
+    return { host: hostname, path: pathname, isSsh: /\bssh\b/.test(protocol) }
+  } catch {
+    return null
+  }
+}
+
+/** What the names in the person's SSH settings stand for, as far as somebody asked. */
+const hosts = new Map()
+
 /**
- * The repository on GitHub that a remote's address names, or null when it's somewhere else. People with
- * two accounts give GitHub another name in their SSH settings, such as github-work.
+ * Finds out which of these addresses lead to GitHub under another name. People with two accounts have one in
+ * their SSH settings, such as github-work. The name alone says nothing: anybody can call a computer that.
  */
+export async function learnHosts(urls, ask = hostInSsh) {
+  const names = urls.map(readAddress).filter((address) => address?.isSsh && !isGitHub(address.host) && !hosts.has(address.host)).map(({ host }) => host)
+  await Promise.all([...new Set(names)].map(async (name) => hosts.set(name, await ask(name))))
+}
+
+/** The computer that SSH would connect to. This only reads its settings. */
+export async function hostInSsh(name) {
+  // It comes from a repository, and must not look like one of the options.
+  if (!/^\w[\w.-]*$/.test(name)) return null
+  const { stdout } = await run(process.env.GIT_SSH || 'ssh', ['-G', name], { cwd: tmpdir(), timeoutMs: 5_000 })
+  return stdout.match(/^hostname (\S+)/m)?.[1] ?? null
+}
+
+/** The repository on GitHub that a remote's address names, or null when it's somewhere else. Comes after `learnHosts`. */
 export function gitHubRepo(url) {
-  const [, host, path] = url.match(/^(?:[a-z+]+:\/\/)?(?:[^@/]*@)?([^:/]+)(?::\d+)?[:/](.+)$/i) ?? []
-  if (!host || !/^(ssh\.|www\.)?github\.com$|^github\.com-|^[^.]*github[^.]*$/i.test(host)) return null
+  const { host, path, isSsh } = readAddress(url) ?? {}
+  if (!host || !(isGitHub(host) || (isSsh && isGitHub(hosts.get(host) ?? '')))) return null
   const [, owner, name] = path.match(/^\/?([^/]+)\/([^/]+?)(?:\.git)?\/?$/) ?? []
   return owner ? `${owner}/${name}` : null
 }
@@ -22,9 +54,9 @@ export function gitHubRepo(url) {
 const nodesOf = (list) => (list?.nodes ?? []).filter(Boolean)
 
 const PULL = `fragment pull on PullRequest {
-  number title url state isDraft mergeable mergeStateStatus reviewDecision
-  baseRefName baseRefOid headRefName headRefOid headRepository { nameWithOwner }
-  additions deletions changedFiles mergedAt closedAt updatedAt
+  number title url state isDraft mergeable mergeStateStatus reviewDecision viewerDidAuthor
+  baseRefName baseRefOid baseRef { target { oid } } headRefName headRefOid headRepository { nameWithOwner }
+  additions deletions changedFiles commits { totalCount } mergedAt closedAt updatedAt
   statusCheckRollup { state contexts(first: 60) { nodes {
     __typename
     ... on CheckRun { name conclusion }
@@ -154,10 +186,13 @@ function readPull(pull, problem) {
     // GitHub's own word on it: what its merge button would do now.
     canMerge: { CLEAN: 'yes', HAS_HOOKS: 'yes', UNSTABLE: 'yes', BLOCKED: 'no', DIRTY: 'no', BEHIND: 'behind' }[pull.mergeStateStatus] ?? 'unknown',
     into: pull.baseRefName,
-    baseHead: pull.baseRefOid,
+    // Where that branch is now. For one that ended, what counts is where it was then.
+    baseHead: (pull.state === 'OPEN' && pull.baseRef?.target?.oid) || pull.baseRefOid,
     branch: pull.headRefName,
     head: pull.headRefOid,
     from: pull.headRepository?.nameWithOwner ?? null,
+    isOwn: pull.viewerDidAuthor,
+    commits: pull.commits.totalCount,
     added: pull.additions,
     removed: pull.deletions,
     files: pull.changedFiles,

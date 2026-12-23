@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { statSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { approvedRound, filesFromBefore, isRunning, runsIn, spansOf } from '../src/collab.mjs'
@@ -62,5 +63,25 @@ test('knows which files were there before the task, as long as nobody touched th
     { id: 'strange', folder, start: { head: 'x', changes: 'another format' } },
     { id: 'elsewhere', folder: join(parent, 'web'), start: { head: 'x', changes } }
   ]
-  assert.deepEqual(await filesFromBefore(runs, folder, files), { many: ['same.js'], one: ['same.js'], unread: [], old: [], strange: [] })
+  const found = Object.entries(await filesFromBefore(runs, folder, files)).map(([id, these]) => [id, these.map(({ path }) => path)])
+  assert.deepEqual(Object.fromEntries(found), { many: ['same.js'], one: ['same.js'], unread: [], old: [], strange: [] })
+})
+
+test('a large file from before the task has another mark, and nobody follows a link out of the folder', async (t) => {
+  const [folder, elsewhere] = [newFolder('api'), newFolder()]
+  write(folder, 'large.bin', Buffer.alloc(20_000_001))
+  write(folder, 'inside/notes.txt', 'mine')
+  write(elsewhere, 'notes.txt', 'mine')
+  try {
+    // This kind works for everybody on Windows, and is a plain link everywhere else.
+    symlinkSync(join(folder, 'inside'), join(folder, 'near'), 'junction')
+    symlinkSync(elsewhere, join(folder, 'far'), 'junction')
+  } catch {
+    return t.skip('This computer makes no links.')
+  }
+  const { size, mtimeMs } = statSync(join(folder, 'large.bin'))
+  const mine = `? ${createHash('sha1').update('mine').digest('hex')}`
+  const changes = { 'large.bin': `? ${size}-${mtimeMs}`, 'near/notes.txt': mine, 'far/notes.txt': mine }
+  const { one } = await filesFromBefore([{ id: 'one', folder, start: { head: 'x', changes } }], folder, Object.keys(changes).map((path) => ({ path, state: '?' })))
+  assert.deepEqual(one.map(({ path }) => path), ['large.bin', 'near/notes.txt'])
 })

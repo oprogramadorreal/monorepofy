@@ -80,6 +80,8 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/repository.mjs`, `src/work.mjs` | The branches and checkouts of one repository, and what each one adds |
 | `src/changes.mjs`, `src/view.mjs` | Puts the work of all repositories together into changes, and says it in words |
 | `src/git.mjs`, `src/github.mjs`, `src/orca.mjs` | Every call to Git, to GitHub's command line and to Orca's. If an update of one of them breaks something, look here first |
+| `src/lfs.mjs`, `src/disk.mjs` | Large files that Git keeps somewhere else, and reading files without following links out of a repository |
+| `src/run.mjs`, `src/paths.mjs`, `src/problem.mjs` | Small helpers: starting a program, comparing paths, and problems that a person should read about |
 | `src/collab.mjs` | Reads what Adversarial Collab writes down about its tasks |
 | `src/descriptions.mjs`, `src/related.mjs` | What agents say about their changes, and the text that links their pull requests |
 | `src/viewed.mjs`, `src/home.mjs` | Which files somebody has read, and the `~/.monorepofy` folder |

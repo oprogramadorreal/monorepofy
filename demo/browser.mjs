@@ -89,7 +89,11 @@ export async function connectTo(port, isIt = ({ type }) => type === 'page') {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     return result.value
   }
-  return { send, run, errors, waitFor: (work, ...values) => until(() => run(work, ...values), work), close: () => socket.close() }
+  /** Asks again until the answer is yes. While a page loads, there are moments when nobody can answer. */
+  const waitFor = (work, ...values) => until(() => run(work, ...values).catch((error) => {
+    if (!/execution context|navigated/i.test(error.message)) throw error
+  }), work)
+  return { send, run, errors, waitFor, close: () => socket.close() }
 }
 
 async function until(isTrue, what) {

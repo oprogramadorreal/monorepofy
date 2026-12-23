@@ -1,9 +1,10 @@
 // Puts pieces of work from different repositories together into changes. A change is one thing that
 // somebody wanted done, however many repositories it took. This asks nobody: it only reads what the
 // other files found out.
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { approvedRound, changedSince, earlierIn, isRunning } from './collab.mjs'
-import { isSame, wayTo } from './paths.mjs'
+import { byPath, isInside, isSame, keyOf, namesOf, wayTo } from './paths.mjs'
+import { hasCommit, lostPiece, separate } from './work.mjs'
 
 /**
  * Groups the work. The strongest reason wins, and every part remembers its own:
@@ -13,28 +14,58 @@ import { isSame, wayTo } from './paths.mjs'
  * - `since`: it changed in the folder of a task that's still running. That's a guess.
  * - `name`: only the branch has the same name. That's a guess too, and both are shown as one.
  *
- * @param {{ pieces: object[], descriptions?: object[], runs?: object[], project: { folder: string, here: string }, now?: number }} found
+ * What somebody named or approved stays in the change, also when it's nowhere to be found. After a while, nobody
+ * looks for it anymore, and a change with nothing else in it is over.
+ *
+ * @param {{ pieces: object[], descriptions?: object[], runs?: object[], project: { folder: string, here: string }, now?: number, gitHubAbout?: (repo: string, branch: string) => string }} found
+ *   `gitHubAbout` says what's known on GitHub about a branch that isn't here, as in a piece of work.
  */
-export function groupWork({ pieces, descriptions = [], runs = [], project, now = Date.now() }) {
+export function groupWork({ pieces, descriptions = [], runs = [], project, now = Date.now(), gitHubAbout = () => 'known' }) {
   const groups = []
   const taken = new Set()
   const add = (group, piece, how) => {
     taken.add(piece)
     group.parts.push({ ...piece, how })
   }
+  const lose = (group, name, branch, how) => group.parts.push({ ...lostPiece(name, branch), github: gitHubAbout(name, branch), how })
+  const inRepo = Map.groupBy(pieces.filter(({ isAside }) => !isAside), ({ repo }) => repo)
+  const names = new Map(pieces.map(({ folder, repo }) => [keyOf(folder), repo]))
+  const nameOf = (run, commit) => repoOf(run, commit, names, project)
+
+  /** The piece of work that a commit of a run is about, or null when it's nowhere. */
+  const reviewedPieces = new Map()
+  const pieceOf = (run, commit) => {
+    if (!reviewedPieces.has(commit)) reviewedPieces.set(commit, findPiece(run, commit))
+    return reviewedPieces.get(commit)
+  }
+  function findPiece(run, commit) {
+    const all = inRepo.get(nameOf(run, commit)) ?? []
+    const folder = join(run.folder, commit.repo)
+    const named = all.filter((piece) => {
+      if (piece.branch !== commit.branch) return false
+      // On a branch that they share, each task has a piece of its own.
+      if (piece.task || (run.staysOnBranch && piece.isLoose)) return piece.task === run.id
+      // Somewhere else, it can be something new with the same name.
+      return !piece.place || isSame(piece.folder, folder)
+    })
+    // Somebody can have moved the commit to another branch.
+    return named.find((piece) => !isLost(piece)) ?? all.find((piece) => !piece.isLoose && hasCommit(piece, commit.id)) ?? named[0] ?? null
+  }
 
   // A newer description of the same work replaces an older one.
   for (const description of [...descriptions].sort((a, b) => b.updatedAt - a.updatedAt)) {
     const group = newGroup(`described:${description.id}`, { description, task: description.task })
     for (const { name, branch } of description.repositories) {
-      const free = pieces.filter((piece) => piece.repo === name && !taken.has(piece))
+      const all = inRepo.get(name) ?? []
       // In a task folder the agent can still rename the branch. Once the folder is gone, only the name is left.
-      const piece = description.task
-        ? (free.find(({ place }) => place?.id === description.task) ?? free.find((item) => item.branch === branch && item.place?.kind !== 'task'))
-        : free.find((item) => item.branch === branch)
+      const findIn = (some) => description.task
+        ? (some.find(({ place }) => place?.id === description.task) ?? some.find((item) => item.branch === branch && item.place?.kind !== 'task'))
+        : some.find((item) => item.branch === branch)
+      const piece = findIn(all.filter((item) => !taken.has(item)))
       if (piece) add(group, piece, 'described')
+      else if (!findIn(all)) lose(group, name, branch, 'described')
     }
-    if (group.parts.length) groups.push(group)
+    if (group.parts.some(({ folder }) => folder)) groups.push(group)
   }
 
   for (const piece of pieces) {
@@ -47,8 +78,8 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
   const loose = []
   for (const run of runs) {
     // The newest round says what the task is about now. Older ones can have had other repositories.
-    const commits = run.rounds.at(-1)?.commits ?? []
-    const mine = pieces.filter((piece) => (piece.task === run.id && !isAllEarlier(piece, run)) || commits.some((commit) => isPiece(piece, commit, run, project)))
+    const reviewed = new Set((run.rounds.at(-1)?.commits ?? []).map((commit) => pieceOf(run, commit)))
+    const mine = pieces.filter((piece) => (piece.task === run.id && !isAllEarlier(piece, run)) || reviewed.has(piece))
     const isOn = isRunning(run, now)
     // Until the next round, this is all that anybody can tell.
     const since = isOn ? changedSince(run, pieces).filter((piece) => !mine.includes(piece) && hasWork(piece)) : []
@@ -68,21 +99,49 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
   const byName = new Map()
   for (const piece of pieces) {
     if (taken.has(piece) || piece.isLoose) continue
-    // Two of Orca's tasks can use the same name for different things, so a name never adds to one.
-    const known = groups.filter((group) => !group.task && group.parts.some(({ branch }) => branch === piece.branch))
+    if (piece.isAside) {
+      const group = newGroup(`pull:${piece.pull.repo}#${piece.pull.number}`)
+      add(group, piece, 'name')
+      groups.push(group)
+      continue
+    }
+    const isThere = ({ parts }, isIts) => parts.some((part) => isIts(part) && !isLost(part))
+    // Two of Orca's tasks can use the same name for different things, so a name never adds to one. And no change has
+    // the same repository twice.
+    const known = groups.filter((group) => !group.task && isThere(group, ({ branch }) => branch === piece.branch) && !isThere(group, ({ repo }) => repo === piece.repo))
     let group = known.length === 1 ? known[0] : byName.get(piece.branch)
     if (!group) {
       group = newGroup(`branch:${piece.branch}`)
       byName.set(piece.branch, group)
       groups.push(group)
     }
+    group.parts = group.parts.filter(({ repo }) => repo !== piece.repo)
     add(group, piece, 'name')
   }
 
-  for (const group of groups) group.parts = group.parts.map((part) => ownWork(part, group.run))
+  for (const group of groups) {
+    const { run } = group
+    for (const commit of (run && approvedRound(run)?.commits) ?? []) {
+      const name = nameOf(run, commit)
+      if (!pieceOf(run, commit) && !group.parts.some(({ repo }) => repo === name)) lose(group, name, commit.branch, 'run')
+    }
+    group.parts = group.parts.map((part) => ownWork(part, run))
+  }
   const rest = pieces.filter((piece) => !taken.has(piece) && !piece.isEmpty).map((piece) => ownWork(piece))
   const earlier = groups.flatMap(({ parts }) => parts).filter(({ fromBefore }) => fromBefore.length).map(earlierWork)
-  return { changes: groups.map((group) => finish(group, project)).filter(Boolean), notOnABranch: [...rest, ...earlier].sort(byRepo), looseRuns: loose }
+  /** The commit of a round that a part stands for. When that's nowhere, it's still about the same repository. */
+  const commitOf = (part, { commits }, run) => commits.find((commit) => pieceOf(run, commit)?.id === part.id) ?? commits.find((commit) => !pieceOf(run, commit) && nameOf(run, commit) === part.repo)
+  return { changes: groups.map((group) => finish(group, project, commitOf)).filter(Boolean), notOnABranch: [...rest, ...earlier].sort(byRepo), looseRuns: loose }
+}
+
+/**
+ * The name of the repository that a commit of a run is in. A run knows folders, from where it was started, and that
+ * one can be gone.
+ * @param {Map<string, string>} names The name of the repository in each folder, see `keyOf`.
+ */
+export function repoOf(run, { repo }, names, project) {
+  const folder = join(run.folder, repo)
+  return names.get(keyOf(folder)) ?? ((isInside(folder, project.folder) ? wayTo(folder, project.folder) : repo) || basename(folder))
 }
 
 const byRepo = (a, b) => (a.repo === b.repo ? 0 : a.repo < b.repo ? -1 : 1)
@@ -91,22 +150,33 @@ const newGroup = (id, more = {}) => ({ id, task: null, description: null, run: n
 
 /** Whether there's anything to see or to finish. */
 const hasWork = ({ isEmpty, pull, busy }) => !isEmpty || Boolean(pull ?? busy)
-/** Somebody described it, but it has no branch and no pull request anymore, as far as anybody can tell from here. */
-const isGone = (part) => part.isAway && !hasWork(part) && !['asking', 'unknown'].includes(part.github)
+/** Somebody named it, but it has no branch and no pull request, and nothing says that it was merged. */
+const isLost = (part) => part.isAway && !hasWork(part) && !['asking', 'unknown'].includes(part.github)
 /** Whether all of it was there before the task. */
 const isAllEarlier = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
 
 /** A piece of work without the files that were there before the task. They're somebody else's. */
 function ownWork(piece, run) {
-  const paths = earlierIn(piece, run)
-  if (!paths.length) return { ...piece, fromBefore: [] }
-  const fromBefore = piece.files.filter(({ path, isCommitted }) => paths.includes(path) && !isCommitted)
-  const files = piece.files.filter((file) => !fromBefore.includes(file))
-  return { ...piece, files, fromBefore, uncommitted: piece.uncommitted - fromBefore.length, isEmpty: !files.length && !piece.commits.length }
+  const earlier = earlierIn(piece, run)
+  if (!earlier.length) return { ...piece, fromBefore: [] }
+  const names = new Set(earlier.flatMap(namesOf))
+  const isTheirs = (file) => file.isLoose && namesOf(file).some((name) => names.has(name))
+  const kept = piece.files.filter((file) => !isTheirs(file))
+  // What a commit does with the same file is still part of the work.
+  const isThere = new Set(kept.flatMap(namesOf))
+  const files = [...kept, ...piece.inCommits.filter(({ path }) => !isThere.has(path))].sort(byPath)
+  return {
+    ...piece,
+    files,
+    fromBefore: (piece.sinceHead ?? piece.files).filter(isTheirs),
+    uncommitted: piece.uncommitted - earlier.length,
+    conflicts: piece.conflicts - earlier.filter(({ isConflict }) => isConflict).length,
+    isEmpty: !files.length && !piece.commits.length
+  }
 }
 
 /** And those files, which are still as loose as they were. */
-const earlierWork = (part) => ({ ...part, id: `${part.id}\nfiles from before`, how: null, task: null, pull: null, base: part.head, commits: [], otherCommits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
+const earlierWork = (part) => ({ ...separate(part, 'files from before'), how: null, task: null, pull: null, base: part.head, commits: [], otherCommits: [], inCommits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
 
 /**
  * What the lead of a running task said about it. Orca tells which chat wrote a description, but not for
@@ -118,18 +188,6 @@ function describedBy(run, groups, since) {
   if (own.length) return mostOf(own, since) ?? own[0]
   const best = mostOf(described.filter(({ description }) => !description.chats.length), since)
   return best && countOf(best, since) * 2 > since.length ? best : null
-}
-
-/** Whether a commit of a run is about this piece of work. The run names folders from where it was started. */
-function isPiece(piece, { repo, branch }, run, project) {
-  if (piece.branch !== branch) return false
-  // On a branch that they share, each task has a piece of its own.
-  if (piece.task || (run.staysOnBranch && piece.isLoose)) return piece.task === run.id && isSame(piece.folder, join(run.folder, repo))
-  const folder = join(run.folder, repo)
-  if (isSame(piece.folder, folder)) return true
-  // Its task folder can be gone, or the branch isn't checked out there anymore. The repository is still
-  // the one with that name, but only for a run in this project.
-  return !piece.place && piece.repo === (isSame(run.folder, project.folder) ? repo : wayTo(folder, project.folder))
 }
 
 /** The group with most of these pieces. */
@@ -151,20 +209,32 @@ const isMerged = ({ pull, isEmpty, uncommitted, notInPull }) => pull?.state === 
 /** What a task did on main is where it belongs once it's pushed, or right away without a remote. */
 const isLanded = ({ hasLanded, isOver, pushed, notPushed, github }) => hasLanded || (isOver && (pushed ? notPushed === 0 : github === 'local'))
 const isClosed = ({ pull, uncommitted, notInPull }) => pull?.state === 'closed' && !uncommitted && !notInPull
+/** Whether there's something left to do for a part, as far as anybody knows. */
+export const isOpen = (part) => !part.isMerged && !part.isClosed && !part.isLost
 
-function finish(group, project) {
+function finish(group, project, commitOf) {
   const { description, run } = group
   const about = new Map((description?.repositories ?? []).map((item) => [item.name, item]))
   const round = run && approvedRound(run)
   const last = run?.rounds.at(-1)
-  const isPart = (part) => hasWork(part) || (part.how === 'described' && !isGone(part))
-  const parts = group.parts.filter(isPart).map((part) => {
+  const all = group.parts.map((part) => {
     const { what = null, after = [] } = (part.how === 'described' && about.get(part.repo)) || {}
-    return { ...part, what, after, isMerged: isMerged(part) || isLanded(part), isClosed: isClosed(part), approval: round ? standingOf(part, round, run, project) : null }
+    return { ...part, what, after, isMerged: isMerged(part) || isLanded(part), isClosed: isClosed(part), isLost: isLost(part), approval: round ? standingOf(part, commitOf(part, round, run)) : null }
   })
-  const isHere = group.parts.some(({ folder, place }) => (place?.kind === 'original' ? isSame(project.here, project.folder) : place && isSame(place.root ?? folder, project.here)))
+  // Somebody has to say so before a repository that was named or approved is out.
+  const isNamed = ({ how, approval, repo }) => how === 'described' || (approval?.commit && !description?.without.includes(repo))
+  let parts = all.filter((part) => hasWork(part) || isNamed(part))
+  // Nothing of it is left at all.
+  if (parts.every((part) => part.isLost)) parts = []
+  // A repository from somewhere else belongs to the original folder too, although it isn't in it.
+  const isOriginal = !project.isTask && isSame(project.here, project.folder)
+  const isHere = group.parts.some(({ folder, place }) => place && (isInside(folder, project.here) || (isOriginal && place.kind === 'original')))
   // A task that nobody has worked on yet. Orca shows its workspace already.
   if (!parts.length && !isHere) return null
+  const hasOrder = parts.some(({ after }) => after.length)
+  // Without an order, any of the others can need it.
+  const isNeeded = ({ repo }) => parts.some(isOpen) && (!hasOrder || parts.some(({ after }) => after.includes(repo)))
+  parts = parts.map((part) => ({ ...part, isMissed: part.isLost && (Boolean(part.approval?.commit) || isNeeded(part)) }))
   const steps = stepsOf(parts)
   parts.sort((a, b) => steps.get(a.repo) - steps.get(b.repo) || (a.repo < b.repo ? -1 : 1))
   return {
@@ -175,14 +245,14 @@ function finish(group, project) {
     by: description?.by ?? null,
     parts: parts.map((part) => ({ ...part, step: steps.get(part.repo) })),
     // Only what somebody said is an order. Without that, nobody knows which one goes first.
-    hasOrder: parts.some(({ after }) => after.length),
+    hasOrder,
     isGuess: parts.length > 1 && parts.some(({ how }) => how === 'name' || how === 'since'),
-    untouched: group.parts.filter((part) => !isPart(part)).map(({ repo }) => repo),
+    untouched: group.parts.filter((part) => !part.isAway && !parts.some(({ id }) => id === part.id)).map(({ repo }) => repo),
     run,
     isApproved: Boolean(round),
     /** The reviewers had the last word and it was no, until somebody changes something or takes it as it is. */
-    isUndecided: run?.status === 'needs-human' && !parts.some((part) => part.isMerged || part.pull?.state === 'open' || (last && standingOf(part, last, run, project).state === 'changed')),
-    isFinished: parts.length > 0 && parts.every((part) => part.isMerged || part.isClosed),
+    isUndecided: run?.status === 'needs-human' && !parts.some((part) => part.isMerged || part.pull?.state === 'open' || (last && standingOf(part, commitOf(part, last, run)).state === 'changed')),
+    isFinished: parts.length > 0 && !parts.some((part) => isOpen(part) || part.isMissed),
     isHere,
     place: placeOf(group.parts),
     changedAt: Math.max(0, ...parts.map(({ changedAt, pull }) => Math.max(changedAt ?? 0, pull?.endedAt ?? 0))) || null
@@ -217,8 +287,7 @@ export function stepsOf(parts) {
  * What the word of the reviewers is still worth. It was about one exact commit in each repository, so
  * anything after that isn't covered.
  */
-function standingOf(part, round, run, project) {
-  const commit = round.commits.find((item) => isPiece(part, item, run, project))
+function standingOf(part, commit) {
   if (!commit) return { state: 'outside', commit: null, isPartial: false, isInPull: true }
   // What GitHub would merge counts as much as what's here. It can also be behind, until somebody pushes.
   const isInPull = !part.pull || part.pull.head === commit.id
@@ -238,8 +307,8 @@ export function obstacles(part) {
   const found = []
   if (part.uncommitted) found.push('uncommitted')
   if (part.isEmpty && !pull && !part.isAway) return ['not-started']
-  // What a task did on main needs no pull request. It only has to get there on the remote too.
-  if (!pull && part.task && part.github !== 'local') return part.commits.length && part.notPushed !== 0 ? [...found, 'only-here'] : found
+  // What's on main without a pull request only has to get there on the remote too.
+  if (!pull && (part.task || part.isOver) && part.github !== 'local') return part.commits.length && part.notPushed !== 0 ? [...found, 'only-here'] : found
   if (!pull) return [...found, { local: 'no-remote', elsewhere: 'not-on-github', known: 'no-pull', asking: 'asking' }[part.github] ?? 'no-answer']
   if (pull.state === 'closed') return [...found, 'closed']
   // What came after the merge needs a new one.
@@ -266,16 +335,16 @@ export function obstacles(part) {
 export const waitsFor = (part, parts) => part.after.filter((name) => parts.some((other) => other.repo === name && !other.isMerged))
 
 /** What this one needs, and surely isn't in yet. Only GitHub knows what was merged there, and new work after a merge is another story. */
-export const missingFor = (part, parts) => parts.filter(({ repo, isMerged, github, pull }) => part.after.includes(repo) && !isMerged && pull?.state !== 'merged' && (github === 'local' || (github === 'known' && !pull?.isOld)))
+export const missingFor = (part, parts) => parts.filter(({ repo, isMerged, isLost, github, pull }) => part.after.includes(repo) && !isMerged && !isLost && pull?.state !== 'merged' && (github === 'local' || (github === 'known' && !pull?.isOld)))
 
 /** What was merged although something it needs wasn't. */
 export const mergedTooSoon = ({ parts }) => parts.filter((part) => part.isMerged && missingFor(part, parts).length)
 
 /** What was closed without a merge although something else still waits for it. */
-export const closedTooSoon = ({ parts }) => parts.filter((part) => part.isClosed && parts.some((other) => !other.isMerged && !other.isClosed && other.after.includes(part.repo)))
+export const closedTooSoon = ({ parts }) => parts.filter((part) => part.isClosed && parts.some((other) => isOpen(other) && other.after.includes(part.repo)))
 
 /** The ones whose turn it is. Whether they can be merged is another question, see `obstacles`. */
 export function nextInOrder({ parts, hasOrder }) {
-  const open = parts.filter((part) => !part.isMerged && !part.isClosed)
+  const open = parts.filter(isOpen)
   return hasOrder ? open.filter((part) => !waitsFor(part, parts).length) : open
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { hasCommits, looseFiles, lookAt, patchOf } from '../src/git.mjs'
@@ -22,8 +22,7 @@ test('puts together what is committed, staged, changed and new', async () => {
     ['new dir/new.js', 'A', 3, 0],
     ['staged.js', 'A', 2, 0]
   ])
-  assert.deepEqual([files['app.js'].isCommitted, files['app.js'].isLoose], [true, true])
-  assert.deepEqual([files['new dir/new.js'].isCommitted, files['new dir/new.js'].isUntracked], [false, true])
+  assert.deepEqual([work.inCommits.map(({ path }) => path), files['app.js'].isLoose, files['new dir/new.js'].isUntracked], [['app.js'], true, true])
   assert.deepEqual(work.commits.map(({ title, agents }) => [title, agents]), [['Shout two', ['Claude']]])
   const { staged, unstaged } = await looseFiles(look)
   assert.deepEqual(staged.map(({ path }) => path), ['staged.js'])
@@ -46,8 +45,8 @@ test('a file that went back to how it was stays in sight while a commit still ch
   const { folder, base } = newFeature()
   commit(folder, { 'app.js': 'committed\n' })
   write(folder, 'app.js', APP)
-  const { files } = await seen(folder, base)
-  assert.deepEqual([files['app.js'].isUndone, files['app.js'].isCommitted, files['app.js'].isLoose], [true, true, true])
+  const { files, work } = await seen(folder, base)
+  assert.deepEqual([files['app.js'].isUndone, files['app.js'].isLoose, work.inCommits.length], [true, true, 1])
 })
 
 test('knows every commit, even when there are too many to list', async () => {
@@ -92,6 +91,22 @@ const everythingIn = (folder) => readdirSync(folder, { recursive: true }).map((n
   return `${name} ${size} ${mtimeMs}`
 })
 
+test('a rename goes with the rest of it, whatever is committed already', async () => {
+  const listed = async (folder, base) => (await seen(folder, base)).work.files.map(({ path, from, status, isLoose }) => [path, from, status, isLoose])
+  // A commit gave it another name, and then somebody deleted it.
+  const one = newFeature()
+  git(one.folder, 'mv', 'app.js', 'main.js')
+  commit(one.folder)
+  assert.deepEqual(await listed(one.folder, one.base), [['main.js', 'app.js', 'R', false]])
+  rmSync(join(one.folder, 'main.js'))
+  assert.deepEqual(await listed(one.folder, one.base), [['app.js', null, 'D', false], ['main.js', null, 'A', true]])
+  // A commit has a copy, and the first one is gone since then.
+  const two = newFeature()
+  commit(two.folder, { 'copy.js': APP })
+  rmSync(join(two.folder, 'app.js'))
+  assert.deepEqual(await listed(two.folder, two.base), [['copy.js', 'app.js', 'R', true]])
+})
+
 test('reads without leaving a trace, and starts nothing that a repository asks for', async () => {
   const { folder, base } = newFeature()
   const trace = join(newFolder(), 'trace')
@@ -100,15 +115,18 @@ test('reads without leaving a trace, and starts nothing that a repository asks f
   git(folder, 'config', 'diff.external', leaveTrace)
   git(folder, 'config', 'diff.other.textconv', leaveTrace)
   git(folder, 'config', 'diff.other.command', leaveTrace)
-  commit(folder, { 'app.js': 'committed\n' })
+  commit(folder, { 'app.js': 'committed\n', 'image.png': Buffer.from([137, 80, 0, 1]), 'same.js': 'x\n' })
   write(folder, 'app.js', 'on disk\n')
   git(folder, 'config', 'core.fsmonitor', leaveTrace)
+  // Somebody saved these again as they were. Git finds that out, and would write it down.
+  for (const name of ['docs/guide.md', 'image.png', 'same.js']) utimesSync(join(folder, name), new Date(1000), new Date(1000))
   const before = everythingIn(folder)
   const { look, files } = await seen(folder, base)
-  await looseFiles(look)
+  const { unstaged } = await looseFiles(look)
   await patchOf(folder, { from: base, to: null }, files['app.js'])
   assert.deepEqual(everythingIn(folder), before)
   assert.throws(() => readFileSync(trace))
+  assert.deepEqual([Object.values(files).map(({ path, isLoose }) => [path, isLoose]), unstaged.map(({ path }) => path)], [[['.gitattributes', false], ['app.js', true], ['image.png', false], ['same.js', false]], ['app.js']])
 })
 
 test('reads the same, whatever somebody likes to see in their terminal', async () => {

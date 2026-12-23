@@ -39,21 +39,25 @@ async function ask(args) {
   }
 }
 
+const isLocal = (host) => (host ?? 'local') === 'local'
+
 /**
- * Orca's multi-repo projects on this computer, with the repositories that belong to each. Null when Orca
- * doesn't answer, and then the folders have to speak for themselves.
+ * The projects in Orca that can hold several repositories, as far as they're on this computer. `members` are
+ * the repositories that somebody chose. In a plain folder nobody chose any, so it's null: everything in there
+ * belongs to it. The answer is null when Orca doesn't give one, and then the folders have to speak for themselves.
  */
-export async function multiRepoProjects() {
+export async function projectsInOrca() {
   const [projects, repos] = await Promise.all([ask(['project', 'list']), ask(['repo', 'list'])])
   if (!projects || !repos) return null
-  const folderOf = new Map((repos.repos ?? []).map(({ id, path }) => [id, path]))
-  return (projects.projects ?? []).flatMap(({ displayName, sourceRepoIds = [], members = [] }) => {
-    const folder = sourceRepoIds.map((id) => folderOf.get(id)).find(Boolean)
+  const here = (repos.repos ?? []).filter(({ connectionId, executionHostId }) => !connectionId && isLocal(executionHostId))
+  const folderOf = new Map(here.map(({ id, path }) => [id, path]))
+  return (projects.projects ?? []).flatMap(({ id, displayName, kind, sourceRepoIds = [], members = [] }) => {
+    const folder = sourceRepoIds.map((source) => folderOf.get(source)).find(Boolean)
     const git = members
-      .filter(({ kind, sourceHostId }) => kind === 'git' && (sourceHostId ?? 'local') === 'local')
+      .filter((member) => member.kind === 'git' && isLocal(member.sourceHostId))
       .map((member) => ({ name: member.displayName, folder: member.sourcePath ?? folderOf.get(member.repoId), remote: member.defaultRemote ?? null, base: member.defaultBaseBranch ?? null, about: member.description ?? null }))
       .filter((member) => member.folder)
-    return folder && git.length ? [{ name: displayName, folder, members: git }] : []
+    return folder && (git.length || kind === 'folder') ? [{ id, name: displayName, folder, members: git.length ? git : null }] : []
   })
 }
 

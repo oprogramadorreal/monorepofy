@@ -2,32 +2,59 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { placeOf, projectAt } from '../src/project.mjs'
-import { git, manyRepos, newFolder, newRepo, newTask, write } from './helpers.mjs'
+import { git, manyRepos, newFolder, newRepo, newTask, orcaProject, orcaProjects, write } from './helpers.mjs'
 
 const reposOf = (project) => Object.fromEntries(project.repos.map(({ name, folder }) => [name, folder]))
 
 test("it's the same project from the original folder and from a task folder", async () => {
   const folder = manyRepos('api', 'web')
   const task = newTask(folder, 'fix-login', ['api', 'web'])
-  const original = await projectAt(folder)
-  const fromTask = await projectAt(task)
-  assert.deepEqual(reposOf(original), { api: join(folder, 'api'), web: join(folder, 'web') })
-  assert.deepEqual(reposOf(fromTask), reposOf(original))
-  assert.deepEqual([fromTask.folder, fromTask.here, fromTask.isTask], [folder, task, true])
+  const original = await projectAt(folder, orcaProjects)
+  // Somebody can also open only one of the repositories in it.
+  for (const opened of [task, join(task, 'web')]) {
+    const fromTask = await projectAt(opened, orcaProjects)
+    assert.deepEqual(reposOf(original), { api: join(folder, 'api'), web: join(folder, 'web') })
+    assert.deepEqual([fromTask.id, reposOf(fromTask)], [original.id, reposOf(original)])
+    assert.deepEqual([fromTask.folder, fromTask.here, fromTask.isTask], [folder, task, true])
+  }
   assert.deepEqual([original.folder, original.here, original.isTask], [folder, folder, false])
 })
 
 test('a task with some of the repositories still belongs to the whole project', async () => {
   const folder = manyRepos('api', 'web', 'docs')
   const task = newTask(folder, 'fix-login', ['web'])
-  assert.deepEqual(Object.keys(reposOf(await projectAt(task))), ['api', 'docs', 'web'])
+  assert.deepEqual(Object.keys(reposOf(await projectAt(task, orcaProjects))), ['api', 'docs', 'web'])
+})
+
+test("a task with only repositories from elsewhere belongs to its project, and not to the folder that they're in", async () => {
+  const folder = manyRepos('api', 'web')
+  const elsewhere = manyRepos('lib', 'tools', 'private')
+  const shop = orcaProject(folder, { members: [join(folder, 'api'), join(folder, 'web'), join(elsewhere, 'lib'), join(elsewhere, 'tools')] })
+  const task = newTask(elsewhere, 'fix-login', ['lib', 'tools'], { project: shop.id })
+  const fromTask = await projectAt(task, orcaProjects)
+  assert.deepEqual([fromTask.name, fromTask.folder, fromTask.here, fromTask.isTask], [shop.name, folder, task, true])
+  assert.deepEqual(reposOf(fromTask), { api: join(folder, 'api'), lib: join(elsewhere, 'lib'), tools: join(elsewhere, 'tools'), web: join(folder, 'web') })
+  // Without a word from Orca, nobody knows what else belongs to it. What the task has is all there is.
+  const alone = await projectAt(task, [])
+  assert.deepEqual([alone.id, alone.folder, alone.here, alone.isTask], [shop.id, task, task, true])
+  assert.deepEqual(reposOf(alone), { lib: join(elsewhere, 'lib'), tools: join(elsewhere, 'tools') })
+})
+
+test("worktrees that somebody made by hand only bring the folder of their originals along when it's a project in Orca", async () => {
+  const folder = manyRepos('api', 'web', 'private')
+  const byHand = newFolder('fix-login')
+  for (const name of ['api', 'web']) git(join(folder, name), 'worktree', 'add', '-qb', 'fix-login', join(byHand, name))
+  const alone = await projectAt(byHand)
+  assert.deepEqual([alone.folder, alone.isTask, Object.keys(reposOf(alone))], [byHand, true, ['api', 'web']])
+  const known = await projectAt(byHand, [{ id: 'shop', name: 'Shop', folder, members: null }])
+  assert.deepEqual([known.name, known.folder, known.here, known.isTask, known.isMultiRepo, Object.keys(reposOf(known))], ['Shop', folder, byHand, true, false, ['api', 'private', 'web']])
 })
 
 test("what somebody chose in Orca's project settings wins over what's in the folder", async () => {
   const folder = manyRepos('api', 'web', 'old')
   const elsewhere = newRepo(join(newFolder(), 'shared'))
   const known = [{
-    name: 'Shop', folder,
+    id: 'shop', name: 'Shop', folder,
     members: [
       { name: 'API', folder: join(folder, 'api'), remote: 'upstream', base: 'develop', about: 'The backend' },
       { name: 'web', folder: join(folder, 'web'), remote: null, base: null, about: null },
@@ -42,9 +69,13 @@ test("what somebody chose in Orca's project settings wins over what's in the fol
 
 test('a repository that is opened on its own belongs to the project that has it', async () => {
   const folder = manyRepos('api', 'web')
-  const members = ['api', 'web'].map((name) => ({ name, folder: join(folder, name), remote: null, base: null, about: null }))
-  const project = await projectAt(join(folder, 'api'), [{ name: 'Shop', folder, members }])
-  assert.deepEqual([project.name, project.folder, project.here], ['Shop', folder, join(folder, 'api')])
+  const shop = orcaProject(folder)
+  const project = await projectAt(join(folder, 'api'), [shop])
+  assert.deepEqual([project.name, project.folder, project.here, project.isTask], [shop.name, folder, join(folder, 'api'), false])
+  const worktree = join(newFolder(), 'api')
+  git(join(folder, 'api'), 'worktree', 'add', '-qb', 'fix-login', worktree)
+  const other = await projectAt(worktree, [shop])
+  assert.deepEqual([other.folder, other.here, other.isTask, Object.keys(reposOf(other))], [folder, worktree, true, ['api', 'web']])
   assert.deepEqual((await projectAt(join(folder, 'api'))).repos, [])
 })
 
@@ -56,8 +87,8 @@ test('a folder that is a repository can hold others', async () => {
 
 test('knows which task a worktree belongs to', async () => {
   const folder = manyRepos('api', 'web')
-  const task = newTask(folder, 'fix-login', ['api', 'web'], 'abc')
-  assert.deepEqual(await placeOf(join(task, 'api')), { kind: 'task', id: 'task:abc', root: task, name: 'fix-login' })
+  const task = newTask(folder, 'fix-login', ['api', 'web'], { id: 'abc' })
+  assert.deepEqual(await placeOf(join(task, 'api')), { kind: 'task', id: 'task:abc', root: task, name: 'fix-login', project: orcaProject(folder).id })
   // Somebody put this one there. Orca knows nothing about it.
   const stranger = join(task, 'stranger')
   git(join(folder, 'api'), 'worktree', 'add', '-qb', 'other', stranger)
@@ -69,5 +100,5 @@ test('a broken task file is as good as none', async () => {
   const task = newTask(folder, 'fix-login', ['api', 'web'])
   write(task, '.orca-task-folder.json', '{ "id": ')
   assert.equal((await placeOf(join(task, 'api'))).kind, 'worktree')
-  assert.equal((await projectAt(task)).folder, folder)
+  assert.equal((await projectAt(task, orcaProjects)).folder, folder)
 })

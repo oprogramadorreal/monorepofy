@@ -30,7 +30,7 @@ const described = {
 function pullsOf({ heads, base }) {
   const pull = (name, number, more) => ({
     number, title: `Order again: ${name}`, url: `https://github.com/shop/${name}/pull/${number}`, state: 'open', checks: { state: 'passed', failed: [] }, review: 'none',
-    hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: base[name], branch: 'reorder', head: heads[name], from: `shop/${name}`, added: 1, removed: 0, files: 1, endedAt: null, updatedAt: Date.now(), ...more
+    hasConflicts: false, canMerge: 'yes', into: 'main', baseHead: base[name], branch: 'reorder', head: heads[name], from: `shop/${name}`, isOwn: true, commits: 1, added: 1, removed: 0, files: 1, endedAt: null, updatedAt: Date.now(), ...more
   })
   return {
     'shop/shared': [pull('shared', 41, { review: 'approved' })],
@@ -119,8 +119,8 @@ export async function startDemo({ root, port = 0 }) {
   }
   const pulls = pullsOf(work)
   const ask = async (wanted) => ({ repos: new Map(wanted.map(({ slug }) => [slug, { name: slug, visibility: 'private', pulls: pulls[slug] ?? [] }])), missing: [], problem: null })
-  const project = { name: 'shop', folder: shop, members: names.map((name) => ({ name, folder: join(shop, name), remote: null, base: null, about: null })) }
-  workerWith({ multiRepoProjects: async () => [project], openPanel() {} }, { ask })(orca)
+  const project = { id: 'shop', name: 'shop', folder: shop, members: names.map((name) => ({ name, folder: join(shop, name), remote: null, base: null, about: null })) }
+  workerWith({ projectsInOrca: async () => [project], openPanel() {} }, { ask })(orca)
 
   /** Looks once more, because pull requests come a little later. */
   async function review({ repo, path } = {}) {

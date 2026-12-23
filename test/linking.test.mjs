@@ -23,4 +23,8 @@ test('writes the texts that link the pull requests, once there are at least two'
   assert.match(answer, /## https:\/\/github\.com\/example\/web\/pull\/8\n<!-- monorepofy: related pull requests -->\nPart of \*\*Call sellers stores\*\*\. Merge in this order:\n\n1\. example\/api#7\n2\. example\/web#8 \(this one\)\n<!-- \/monorepofy -->/)
   assert.doesNotMatch(answer, /api\/pull\/7/)
   assert.match(answer, /docs doesn't have a pull request yet/)
+  // With one more that everybody can read, there's something to tell. But not everything.
+  pulls['example/docs'] = [pull({ number: 9, branch: 'stores', head: heads[1], baseHead, from: 'example/docs', url: 'https://github.com/example/docs/pull/9' })]
+  const { call: again } = startServer(root, pulls, { visibility: { 'example/api': 'public', 'example/docs': 'public', 'example/web': 'private' } })
+  assert.match(await again('related_pull_requests'), /## https:\/\/github\.com\/example\/api\/pull\/7\nSome people who can read this one don't know about web\. Don't name it there\.\n<!-- monorepofy: related pull requests -->\nPart of a change in several repositories\. The pull requests belong together:\n\n- example\/api#7 \(this one\)\n- example\/docs#9\n<!-- \/monorepofy -->/)
 })

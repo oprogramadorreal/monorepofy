@@ -50,11 +50,11 @@ function changeText(change) {
 }
 
 function partText({ repo, step, purpose, branch, size, commits, pull, notes }, part) {
-  const facts = [size.files ? `${plural(size.files, 'file')} (+${size.added} −${size.removed})` : 'No files', plural(commits, 'commit'), pull && `${pull.label.toLowerCase()} pull request ${pull.url}`]
+  const facts = part.isLost ? [] : [size.files ? `${plural(size.files, 'file')} (+${size.added} −${size.removed})` : 'No files', plural(commits, 'commit'), pull && `${pull.label.toLowerCase()} pull request ${pull.url}`]
   const loose = part.files.filter(({ isLoose }) => isLoose).map(({ path }) => path)
   return [
     `${step ? `${step}.` : '-'} ${repo}, on ${branch ?? 'no branch'}${purpose ? `: ${purpose}` : ''}`,
-    `   ${facts.filter(Boolean).join(', ')}.`,
+    facts.length && `   ${facts.filter(Boolean).join(', ')}.`,
     notes.length && `   ${notes.map(({ text }) => text).join('. ')}.`,
     loose.length && `   Not committed: ${shortList(loose)}`
   ].filter(Boolean).join('\n')
@@ -101,7 +101,7 @@ export function relatedTexts({ project, changes, visibility, github }) {
     'Add each text to the end of the description of its pull request, and keep everything else that is there. When a text between the same two comments is already there, replace it.',
     ...texts.flatMap(({ part, related }) => [
       `\n## ${part.pull.url}`,
-      related.leftOut.length > 0 && `Everybody can read this one, so it doesn't mention ${listed(related.leftOut, 20)}.`,
+      related.leftOut.length > 0 && `Some people who can read this one don't know about ${listed(related.leftOut, 20)}. Don't name ${related.leftOut.length > 1 ? 'them' : 'it'} there.`,
       related.text
     ]),
     missing.length > 0 && `\n${listed(missing, 20)} ${missing.length > 1 ? "don't have pull requests" : "doesn't have a pull request"} yet. Call this again when ${missing.length > 1 ? 'they do' : 'it does'}.`

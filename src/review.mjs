@@ -1,5 +1,6 @@
 // What the review page shows: the files of one change, for each way to look at it, and their patches.
 import { emptyTree, filesBetween, looseFiles, patchOf, startOfPull } from './git.mjs'
+import { namesOf } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
 import { authorsOf, cardOf, commitsIn, notesOf, partView } from './view.mjs'
@@ -71,7 +72,7 @@ const outlineFile = (part, file, seen) => ({
   seen: seen(part, file),
   isLoose: Boolean(file.isLoose),
   isFolded: UNREAD.test(file.path),
-  note: file.isConflict ? 'conflict' : file.isUndone ? 'undone' : file.isBinary ? 'binary' : file.isLarge ? 'large' : ''
+  note: file.isLinked ? 'link' : file.isConflict ? 'conflict' : file.isUndone ? 'undone' : file.isBinary ? 'binary' : file.isLarge ? 'large' : ''
 })
 
 /** The files of one repository in one view, with what each group of them is compared with. */
@@ -92,7 +93,8 @@ async function groupsOf(part, view, session) {
     if (!found) return { groups, problem: `Git can't compare the files in ${part.repo}.` }
     const from = head ?? (await emptyTree(folder))
     // Other files can be loose in the same folder, from before the task.
-    const isIts = ({ path }) => part.files.some((file) => file.path === path)
+    const names = new Set(part.files.filter(({ isLoose }) => isLoose).flatMap(namesOf))
+    const isIts = (file) => namesOf(file).some((name) => names.has(name))
     const [conflicts, staged, unstaged] = [found.conflicts, found.staged, found.unstaged].map((files) => files.filter(isIts))
     if (conflicts.length) groups.push(group('conflicts', 'With conflicts', { from, to: null }, conflicts))
     if (staged.length) groups.push(group('staged', 'Staged', { from, to: 'index' }, staged))
@@ -101,7 +103,7 @@ async function groupsOf(part, view, session) {
     const look = session.lookAt(folder)
     const start = look && pull.isHere && (await startOfPull(look, pull.head, pull))
     if (!start) return onlyOnGitHub()
-    const range = { from: start, to: pull.head }
+    const range = { from: start.base, to: pull.head }
     groups.push(group('pull', '', range, await filesBetween(folder, range)))
   }
   return groups.includes(null) ? { groups: groups.filter(Boolean), problem: `Git can't compare the files in ${part.repo}.` } : { groups }
@@ -119,6 +121,7 @@ export async function findFile(change, { view, part: id, group: groupId, path },
 
 /** What changed in one file of the page. */
 export async function patchFor(change, asked, session) {
-  const { part, group, file } = await findFile(change, asked, session)
-  return patchOf(part.folder, group.range, file, asked.isWhole ? 1_000_000 : 3)
+  const { part, group: { range }, file } = await findFile(change, asked, session)
+  // When only a commit changes it, what else is on the disk isn't part of the work.
+  return patchOf(part.folder, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, asked.isWhole ? 1_000_000 : 3)
 }

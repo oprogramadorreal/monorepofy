@@ -1,7 +1,7 @@
 // What the Adversarial Collab plugin knows about the work in a project. It keeps one file for each
 // task, outside every project. This only reads them, and expects nothing: that plugin can change.
 import { createHash } from 'node:crypto'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isInside, wayTo } from './paths.mjs'
@@ -93,7 +93,7 @@ export function changedSince(run, pieces) {
   })
 }
 
-/** The files in a piece of work that were there before a task, see `filesFromBefore`. */
+/** What `git status` says about the files that were there before a task, see `filesFromBefore`. */
 export const earlierIn = ({ earlier }, run) => earlier[run?.id] ?? []
 
 /** What a task put on main is worth seeing for as long as a branch would be. */
@@ -117,14 +117,22 @@ export function spansOf(run, now = Date.now()) {
 export async function filesFromBefore(runs, folder, files) {
   const befores = runs.filter((run) => isInside(folder, run.folder)).map((run) => [run.id, startsOf(run)[wayTo(folder, run.folder)]?.changes ?? {}])
   const known = files.filter(({ path }) => befores.some(([, before]) => typeof before[path] === 'string'))
-  const marks = await Promise.all(known.map(async ({ path, state }) => [path, `${state} ${await contentMark(join(folder, path))}`]))
-  return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([path, mark]) => before[path] === mark).map(([path]) => path)]))
+  const marks = await Promise.all(known.map(async (file) => [file, `${file.state} ${await contentMark(join(folder, file.path), folder)}`]))
+  return Object.fromEntries(befores.map(([id, before]) => [id, marks.filter(([{ path }, mark]) => before[path] === mark).map(([file]) => file)]))
 }
 
-/** The same mark that the other plugin makes. A very large file gets another kind there, so it never matches. */
-async function contentMark(file) {
+/** A larger file only has its size and time in the other plugin's mark. */
+const MOST_BYTES_MARKED = 20_000_000
+/**
+ * The same mark that the other plugin makes. That one reads through links, but nobody has to read what's outside
+ * of the checkout for this.
+ */
+async function contentMark(file, folder) {
   try {
-    return createHash('sha1').update(await readFile(file)).digest('hex')
+    const [real, realFolder] = await Promise.all([realpath(file), realpath(folder)])
+    if (!isInside(real, realFolder)) return null
+    const { size, mtimeMs } = await stat(real)
+    return size > MOST_BYTES_MARKED ? `${size}-${mtimeMs}` : createHash('sha1').update(await readFile(real)).digest('hex')
   } catch {
     return ''
   }

@@ -221,6 +221,7 @@ const NOTES = {
   undone: 'On disk it is back to how it was before. A commit, or what is staged for the next one, still changes it.',
   conflict: 'This file has conflicts that nobody has resolved yet.',
   binary: 'This is not a text file.',
+  link: "There's a link on the way to this file, so what's behind it isn't shown here.",
   large: 'This file is too large to show here.'
 }
 const STATUS = { new: 'new', added: 'new', deleted: 'deleted', renamed: 'renamed', copied: 'copied', type: 'changed its kind' }
@@ -287,7 +288,7 @@ class FileView {
   wait() {
     if (!this.isOpen) return this.body.replaceChildren()
     const { note, added, removed } = this.file
-    if (note === 'binary' || note === 'large') return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
+    if (['binary', 'large', 'link'].includes(note)) return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
     const lines = Math.min(40, added + removed + 6)
     this.body.replaceChildren(el('div', { className: 'is-waiting' }, el('p', { className: 'file-note' }, 'Loading…')))
     this.body.style.minHeight = `${lines * 20}px`
@@ -316,8 +317,8 @@ class FileView {
   }
 
   draw() {
-    const { hunks, notes, isBinary, isTooLarge, isMissing } = this.patch
-    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isMissing ? "Git can't compare this file anymore." : [NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
+    const { hunks, notes, isBinary, isTooLarge, isLinked, isMissing } = this.patch
+    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
     const words = note || (hunks.length ? '' : this.file.status === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
     this.body.style.minHeight = ''
     this.body.replaceChildren(...[words && el('p', { className: 'file-note' }, words), hunks.length && drawDiff(hunks, languageOf(this.file.path))].filter(Boolean))

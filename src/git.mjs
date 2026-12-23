@@ -1,14 +1,23 @@
 // What Git says about the repositories in a folder. Everything here only reads: no fetch, no index
 // refresh, nothing written to a repository.
-import { existsSync, lstatSync } from 'node:fs'
-import { lstat, readdir, readFile, readlink } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { filesIn } from './disk.mjs'
+import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
+import { byPath, namesOf } from './paths.mjs'
 import { readRepository, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
-/** What Git answers, or null when it can't. A repository can name a program that watches its files, and this never starts it. */
+/**
+ * A repository can name a program that watches its files, and this never starts it. When somebody saved a file
+ * again as it was, Git finds that out while it compares, and doesn't write it down.
+ */
+const ONLY_LOOK = ['-c', 'core.fsmonitor=false', '-c', 'diff.autoRefreshIndex=false', ...WITHOUT_LFS]
+
+/** What Git answers, or null when it can't. */
 async function git(cwd, args, input) {
-  const { error, stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, input })
+  const { error, stdout } = await run('git', [...ONLY_LOOK, ...args], { cwd, input })
   return error ? null : stdout
 }
 
@@ -16,12 +25,17 @@ async function git(cwd, args, input) {
 const answers = new Map()
 const MOST_LETTERS = 50_000_000
 let letters = 0
+/** By folder, what Git said no to: two commits have nothing in common. That changes when more of their history comes. */
+const denied = new Map()
 async function gitOnce(cwd, args) {
   const key = [cwd, ...args].join('\0')
   if (answers.has(key)) return answers.get(key)
-  const answer = await git(cwd, args)
+  if (denied.get(cwd)?.has(key)) return null
+  const { error, stdout: answer } = await run('git', [...ONLY_LOOK, ...args], { cwd })
+  // With any other number, it couldn't find out.
+  if (error?.code === 1) denied.set(cwd, new Set([...(denied.get(cwd) ?? []), key]))
   // Somebody else can have asked the same in the meantime.
-  if (answer === null || answers.has(key)) return answer
+  if (error || answers.has(key)) return error ? null : answer
   answers.set(key, answer)
   letters += key.length + answer.length
   for (const [oldest, text] of answers) {
@@ -49,6 +63,9 @@ export async function reposIn(folder, levels = 3) {
 /** Whether the folder is a Git repository itself. */
 export const isRepository = (folder) => existsSync(join(folder, '.git'))
 
+/** Whether Git keeps something at this path. */
+export const isTracked = async (folder, path) => Boolean(await git(folder, ['ls-files', '-z', '--', path]))
+
 // ---- What's there now --------------------------------------------------------------------------
 
 /** How many space-separated fields `git status` puts before the path of each kind of line. */
@@ -57,6 +74,7 @@ const FIELDS_BEFORE_PATH = { 1: 8, 2: 9, u: 10, '?': 1 }
 /** The commit, the branch and the uncommitted files in what `git status` answers. */
 export function readStatus(text) {
   const found = { head: null, branch: null, files: [] }
+  const byName = new Map()
   const lines = text.split('\0')
   for (let i = 0; i < lines.length; i++) {
     const [kind, second, ...rest] = lines[i].split(' ')
@@ -65,13 +83,18 @@ export function readStatus(text) {
       if (second === 'branch.oid' && value !== '(initial)') found.head = value
       if (second === 'branch.head' && value !== '(detached)') found.branch = value
     } else if (kind in FIELDS_BEFORE_PATH) {
-      const path = lines[i].split(' ').slice(FIELDS_BEFORE_PATH[kind]).join(' ')
+      const fields = lines[i].split(' ')
+      const path = fields.slice(FIELDS_BEFORE_PATH[kind]).join(' ')
       // A rename has its old name in the next one.
-      if (kind === '2') i++
-      const isKnown = kind === '1' || kind === '2'
-      const state = kind === '?' ? '?' : second
+      const from = kind === '2' ? lines[++i] : null
       // A path that ends in a slash is another repository inside this one.
-      if (!path.endsWith('/')) found.files.push({ path, state, isNew: kind === '?', isConflict: kind === 'u', isStaged: isKnown && second[0] !== '.', isUnstaged: isKnown && second[1] !== '.' })
+      if (path.endsWith('/')) continue
+      const isKnown = kind === '1' || kind === '2'
+      const file = byName.get(path) ?? { path, from, state: '', isNew: false, isConflict: kind === 'u', isStaged: isKnown && second[0] !== '.', isUnstaged: isKnown && second[1] !== '.', index: isKnown ? { id: fields[7], isSameMode: fields[4] === fields[5] } : null }
+      // Somebody took it out of Git, and it's still there. Git has two lines about that, and it's one file.
+      if (!byName.has(path)) found.files.push(file)
+      byName.set(path, file)
+      Object.assign(file, kind === '?' ? { state: '?', isNew: true } : { state: second })
     }
   }
   return found
@@ -87,7 +110,32 @@ export async function lookAt(folder, chosen = {}) {
   if (status === null) return known?.isBare ? { ...known, files: [] } : null
   const now = readStatus(status)
   const repository = known ?? (await askRepository(folder, now, chosen))
-  return repository && { ...repository, files: now.files.map((file) => ({ ...file, editedAt: lookAtFile(join(folder, file.path))?.mtimeMs ?? null })) }
+  if (!repository) return null
+  const disk = filesIn(folder)
+  const files = await withLfs(repository, now.files, disk)
+  return { ...repository, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
+}
+
+/**
+ * Gives each file in Git LFS the ID that Git would have for it. Git can't compare these here, so this also
+ * leaves out the ones that didn't change.
+ */
+async function withLfs(repository, files, disk) {
+  const there = files.filter(({ path, isNew, isUnstaged }) => (isNew || isUnstaged) && disk.stat(path)?.isFile())
+  if (!there.length || !(await mayUseLfs(repository))) return files
+  const { folder, head } = repository
+  const rules = (await git(folder, ['check-attr', '-z', '--stdin', 'filter'], there.map(({ path }) => `${path}\0`).join('')))?.split('\0') ?? []
+  // For each file there are its path, the name of the rule, and what that says.
+  const inLfs = new Set(rules.filter((_, index) => rules[index + 1] === 'filter' && rules[index + 2] === 'lfs' && index % 3 === 0))
+  const found = []
+  for (const file of files) {
+    const idOnDisk = inLfs.has(file.path) ? await idInLfs(join(folder, file.path), disk.stat(file.path) ?? {}, head?.length === 64 ? 'sha256' : 'sha1') : null
+    const isSame = !file.isNew && idOnDisk !== null && idOnDisk === file.index.id && file.index.isSameMode
+    if (!isSame) found.push(idOnDisk === null ? file : { ...file, idOnDisk })
+    // Only what's staged is different.
+    else if (file.isStaged) found.push({ ...file, state: `${file.state[0]}.`, isUnstaged: false })
+  }
+  return found
 }
 
 /** The same as `readRepository`, from Git itself, for a repository that keeps its branches in another way. */
@@ -95,7 +143,7 @@ async function askRepository(folder, { branch, head }, chosen) {
   const fields = ['refname', 'objectname', 'symref', 'upstream', 'worktreepath', 'committerdate:unix']
   const [refs, urls] = await Promise.all([
     git(folder, ['for-each-ref', `--format=${fields.map((field) => `%(${field})`).join('%00')}`, 'refs/heads', 'refs/remotes']),
-    git(folder, ['config', '--get-regexp', '^remote\\..*\\.url$'])
+    git(folder, ['config', '--get-regexp', '^remote\\..*\\.(url|fetch)$'])
   ])
   if (refs === null) return null
   const tips = new Map()
@@ -110,10 +158,11 @@ async function askRepository(folder, { branch, head }, chosen) {
   }
   const remotes = [...(urls ?? '').matchAll(/^remote\.(.*)\.url (.*)$/gm)].map(([, name, url]) => ({ name, url: url.trim() }))
   const remote = (remotes.find(({ name }) => name === chosen.remote) ?? remotes.find(({ name }) => name === 'origin') ?? remotes[0])?.name ?? null
+  const isFollowed = (urls ?? '').split('\n').some((line) => line.startsWith(`remote.${remote}.fetch `))
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
   const usual = ['main', 'master', 'trunk', 'develop'].find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
-  return { folder, isLinked: false, isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, tipOf, madeOn: async () => null, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  return { folder, gitFolder: join(folder, '.git'), isLinked: false, isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, madeOn: async () => null, mergedInto: async () => null, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
 
 // ---- What a branch is compared with ------------------------------------------------------------
@@ -134,16 +183,18 @@ export async function tipsOf(look, names) {
 }
 
 /**
- * Where a branch is on the remote, when it's there. A branch made from origin/main follows that one,
- * which doesn't mean that it was pushed there.
+ * The remote that a branch goes to, and its name there. A branch made from origin/main follows that one, which
+ * doesn't mean that it's pushed there.
  */
-export async function pushedTo(look, { name, upstream }) {
-  if (upstream && (upstream.name === name || upstream.name !== look.mainBranch)) {
-    const head = await look.tipOf(upstream.ref)
-    if (head) return { remote: upstream.remote, name: upstream.name, head }
+export const goesTo = (look, { name, upstream }) => (upstream && (upstream.name === name || upstream.name !== look.mainBranch) ? { remote: upstream.remote, name: upstream.name } : { remote: look.remote, name })
+
+/** Where a branch is on the remote, when it's there. */
+export async function pushedTo(look, branch) {
+  for (const { remote, name } of [goesTo(look, branch), { remote: look.remote, name: branch.name }]) {
+    const head = remote && (await look.tipOf(`refs/remotes/${remote}/${name}`))
+    if (head) return { remote, name, head }
   }
-  const head = look.remote && (await look.tipOf(`refs/remotes/${look.remote}/${name}`))
-  return head ? { remote: look.remote, name, head } : null
+  return null
 }
 
 /** Where a commit left another one. Null when they have nothing in common. */
@@ -159,12 +210,21 @@ export async function startOf(folder, head, tips) {
   return (await gitOnce(folder, ['merge-base', '--independent', ...bases]))?.split('\n')[0] || bases[0]
 }
 
-/** Where a pull request started. Null when this computer doesn't have the branch that it goes into. */
-export async function startOfPull(look, head, { state, into, baseHead }) {
-  const fromHere = async () => startOf(look.folder, head, await tipsOf(look, [into]))
-  const fromGitHub = () => startOf(look.folder, head, [baseHead])
-  // Once it's merged, that branch has its commits too, and only GitHub still knows where it started.
-  return state === 'merged' ? ((await fromGitHub()) ?? fromHere()) : ((await fromHere()) ?? fromGitHub())
+/**
+ * Where a pull request started, and whether that's sure. What it adds is what GitHub doesn't have in the other
+ * branch yet, and this computer can have something else there.
+ * @param {object} pull With `toRemotes`, the names that its repository has here. `baseHead` is null when nobody
+ *   fetched that commit yet.
+ * @returns {Promise<{ base: string, isSure: boolean } | null>} Null when this computer doesn't have that branch.
+ */
+export async function startOfPull(look, head, pull) {
+  const { folder } = look
+  const start = pull.baseHead && (await mergeBase(folder, head, pull.baseHead))
+  if (start) return { base: start, isSure: true }
+  const tips = await Promise.all(pull.toRemotes.map((remote) => look.tipOf(`refs/remotes/${remote}/${pull.into}`)))
+  const base = await startOf(folder, head, tips)
+  // That's how it was at the last fetch. It's still right when GitHub counts as many commits.
+  return base && { base, isSure: pull.isHere && (await apart(folder, base, pull.head))?.onlyB === pull.commits }
 }
 
 /** How many commits each of two commits has that the other one doesn't. Null when one isn't on this computer. */
@@ -174,9 +234,31 @@ export async function apart(folder, a, b) {
   return counts ? { onlyA: counts[0], onlyB: counts[1] } : null
 }
 
+/** Every commit between two others, the newest first. `mark` stays the same when somebody writes it again. */
+async function historyOf(folder, base, head) {
+  const text = await gitOnce(folder, ['log', '--topo-order', '--no-show-signature', '--format=%H%x1f%P%x1f%ae %at', head, `^${base}`, '--'])
+  return (text ?? '').split('\n').filter(Boolean).map((line) => {
+    const [id, parents, mark] = line.split('\x1f')
+    return { id, parent: parents.split(' ')[0] || null, mark }
+  })
+}
+
+/**
+ * Where the commits between two others are on a branch, after somebody wrote them again: with a rebase, or by
+ * amending one. Who made them and when stays the same. Null when none of them is there.
+ */
+export async function writtenAgain(folder, { base, end }, head) {
+  const start = await mergeBase(folder, base, head)
+  if (!start) return null
+  const before = new Set((await historyOf(folder, base, end)).map(({ mark }) => mark))
+  const again = (await historyOf(folder, start, head)).filter(({ mark }) => before.has(mark))
+  return again.length ? { base: again.at(-1).parent, end: again[0].id } : null
+}
+
 /** Which commits a repository has, by its folder. The ones that it doesn't have can come with the next fetch. */
 const commitsHere = new Map()
 function forgetMissing(folder) {
+  denied.delete(folder)
   const known = commitsHere.get(folder) ?? new Map()
   for (const [id, isHere] of known) if (!isHere) known.delete(id)
 }
@@ -236,12 +318,12 @@ export function readChanges(text) {
   const parts = text.split('\0')
   for (let i = 0; i < parts.length; i++) {
     if (parts[i].startsWith(':')) {
-      const [, , before, after, status] = parts[i].split(' ')
+      const [mode, modeNow, before, after, status] = parts[i].slice(1).split(' ')
       const from = /^[RC]/.test(status) ? parts[++i] : null
       const path = parts[++i]
       // With conflicts, Git says so first and then what's different. `git status` already said it.
       if (status === 'U') continue
-      const file = { path, from, status: status[0], added: 0, removed: 0, isBinary: false, before: NO_BLOB.test(before) ? null : before, after: NO_BLOB.test(after) ? null : after }
+      const file = { path, from, status: status[0], added: 0, removed: 0, isBinary: false, isSameMode: mode === modeNow, before: NO_BLOB.test(before) ? null : before, after: NO_BLOB.test(after) ? null : after }
       files.push(file)
       byPath.set(path, file)
     } else if (parts[i]) {
@@ -287,40 +369,58 @@ export async function workOn(look, { base, head, isCheckedOut }) {
   const others = commits.length < MOST_COMMITS ? null : await gitOnce(folder, ['rev-list', `--skip=${MOST_COMMITS}`, head, ...notIn(base), '--'])
   const inCommits = commits.length ? await filesBetween(folder, { from, to: head }) : []
   if (!inCommits) return null
-  const work = { base: from, head, commits, otherCommits: others?.split('\n').filter(Boolean) ?? [], files: inCommits.map((file) => ({ ...file, isCommitted: true })) }
+  for (const file of inCommits) file.isLoose = false
+  const work = { base: from, head, commits, otherCommits: others?.split('\n').filter(Boolean) ?? [], inCommits, files: inCommits }
   if (loose.length) {
-    const mark = JSON.stringify([from, head, loose, loose.map(({ path }) => sizeAndTime(join(folder, path)))])
-    const known = looseWork.get(folder)
-    const files = known?.mark === mark ? known.files : await withLoose(folder, from, inCommits, loose)
+    const disk = filesIn(folder)
+    const mark = JSON.stringify([from, head, loose, loose.map(({ path }) => disk.mark(path))])
+    const key = `${folder}\n${from === head}`
+    const known = looseWork.get(key)
+    const files = known?.mark === mark ? known.files : await withLoose(folder, from, inCommits, loose, disk)
     if (!files) return null
-    looseWork.set(folder, { mark, files })
-    work.files = files.map((file) => ({ ...file }))
+    looseWork.set(key, { mark, files })
+    work.files = files
   }
-  return work
+  return { ...work, files: work.files.map((file) => ({ ...file })) }
 }
 
-async function withLoose(folder, from, inCommits, loose) {
+/** What isn't committed, against the last commit and not against where the branch started. Null when Git can't compare. */
+export const sinceLastCommit = async (look) => (await workOn(look, { base: look.head, head: look.head, isCheckedOut: true }))?.files ?? null
+
+async function withLoose(folder, from, inCommits, loose, disk) {
   const onDisk = await filesBetween(folder, { from, to: null })
   if (!onDisk) return null
-  const news = loose.filter(({ isNew }) => isNew).map(({ path }) => newFile(path))
-  const files = [...onDisk, ...news]
-  const isThere = new Set(files.map(({ path }) => path))
-  for (const file of inCommits) if (!isThere.has(file.path) && !files.some(({ from: old }) => old === file.path)) files.push({ ...file, added: 0, removed: 0, isUndone: true })
+  const byName = new Map(loose.map((file) => [file.path, file]))
+  const names = new Set(loose.flatMap(namesOf))
+  // Everything that has to do with a loose file, also by a name that it had before. All the rest is as it's
+  // committed, even when Git says something else because somebody saved it again.
+  const around = new Set(names)
+  const isAround = (file) => namesOf(file).some((name) => around.has(name))
+  for (let before = -1; before !== around.size;) {
+    before = around.size
+    for (const file of [...onDisk, ...inCommits]) if (isAround(file)) for (const name of namesOf(file)) around.add(name)
+  }
+  const files = [...inCommits.filter((file) => !isAround(file)), ...onDisk.filter(isAround)]
+  // Git calls a file deleted when it's still on the disk, but not in the index anymore.
+  const deleted = new Map(files.filter(({ status }) => status === 'D').map((file) => [file.path, file]))
+  for (const { path } of loose.filter(({ isNew }) => isNew)) {
+    if (deleted.has(path)) Object.assign(deleted.get(path), { status: 'M', added: 0, removed: 0, isReplaced: true, isSameMode: true })
+    else files.push(newFile(path))
+  }
+  const isThere = new Set(files.flatMap(namesOf))
+  for (const file of inCommits) if (!isThere.has(file.path)) files.push({ ...file, from: null, status: file.from ? 'A' : file.status, added: 0, removed: 0, isUndone: true })
   for (const file of files) isThere.add(file.path)
   for (const { path } of loose) if (!isThere.has(path)) files.push({ ...knownFile(path), isUndone: true })
-  const committed = new Set(inCommits.map(({ path }) => path))
-  const looseByPath = new Map(loose.map((file) => [file.path, file]))
+  const committed = new Map(inCommits.map((file) => [file.path, file]))
   for (const file of files) {
-    file.isCommitted = committed.has(file.path)
-    file.isLoose = looseByPath.has(file.path)
-    file.isConflict = looseByPath.get(file.path)?.isConflict ?? false
+    file.isLoose = namesOf(file).some((name) => names.has(name))
+    file.isConflict = byName.get(file.path)?.isConflict ?? false
+    if (!file.isLoose) file.after ??= committed.get(file.path)?.after ?? null
   }
-  await countLines(folder, news)
-  await markLoose(folder, files.filter((file) => !file.after && file.status !== 'D'))
+  await readLoose(folder, files, byName, disk)
   return files.sort(byPath)
 }
 
-export const byPath = (a, b) => (a.path < b.path ? -1 : 1)
 const newFile = (path) => ({ path, from: null, status: 'A', added: 0, removed: 0, isBinary: false, before: null, after: null, isUntracked: true })
 /** One that Git has something to say about, but no difference to show. */
 const knownFile = (path) => ({ ...newFile(path), status: 'M', isUntracked: false })
@@ -340,59 +440,65 @@ export async function looseFiles(look) {
   ])
   if (!staged || !unstaged || !all) return null
   const pathsOf = (kind) => files.filter((file) => file[kind]).map(({ path }) => path)
-  const news = pathsOf('isNew').map(newFile)
-  await countLines(folder, news)
   const withConflicts = new Set(pathsOf('isConflict'))
+  const isUnstaged = new Set(pathsOf('isUnstaged'))
   // Against the index, Git compares these with both sides at once, and nobody can read that.
   const conflicts = [...withConflicts].map((path) => ({ ...(all.find((file) => file.path === path) ?? knownFile(path)), isConflict: true }))
-  const found = { conflicts, staged, unstaged: [...unstaged.filter(({ path }) => !withConflicts.has(path)), ...news].sort(byPath) }
+  const changed = unstaged.filter((file) => !withConflicts.has(file.path) && namesOf(file).some((name) => isUnstaged.has(name)))
+  const found = { conflicts, staged, unstaged: [...changed, ...pathsOf('isNew').map(newFile)].sort(byPath) }
   const everything = Object.values(found).flat()
-  await markLoose(folder, everything.filter((file) => !file.after && file.status !== 'D'))
   for (const file of everything) file.isLoose = true
+  await readLoose(folder, [...conflicts, ...found.unstaged], new Map(files.map((file) => [file.path, file])), filesIn(folder))
   return found
 }
 
 /** Past these it stops reading files, and only says that they're there. */
 const MOST_FILES_READ = 400
-const MOST_BYTES_READ = 1024 * 1024
+const MOST_BYTES_MARKED = 50 * 1024 * 1024
+/** Each of these is a question of its own. */
+const MOST_REPLACED = 20
 
-async function countLines(folder, files) {
-  await Promise.all(files.map(async (file, index) => {
-    const content = index < MOST_FILES_READ ? await readSmall(join(folder, file.path)) : null
+/**
+ * Finds out what Git doesn't say about files that aren't committed. Each one gets the ID that Git would give it,
+ * so committing it doesn't look like a change.
+ * @param {Map<string, object>} byName What `git status` said about them.
+ */
+async function readLoose(folder, files, byName, disk) {
+  const loose = files.filter(({ isLoose, status }) => isLoose && status !== 'D')
+  const isReal = ({ path, from }) => !disk.isBehindLink(path) && !(from && disk.isBehindLink(from))
+  // Windows lets Git follow some kinds of links, and what's behind one belongs to somebody else.
+  for (const file of files) if (file.isLoose && !isReal(file)) Object.assign(file, { added: 0, removed: 0, isLinked: true })
+  await Promise.all(loose.filter(({ isUntracked, isLinked }) => isUntracked && !isLinked).map(async (file, index) => {
+    const content = index < MOST_FILES_READ ? await disk.read(file.path) : null
     if (content === null) file.isLarge = true
     else if (isBinary(content)) file.isBinary = true
     else file.added = linesIn(content)
   }))
-}
 
-/** Gives every uncommitted file the ID that Git would give it, so committing it doesn't look like a change. */
-async function markLoose(folder, files) {
-  const readable = files.slice(0, MOST_FILES_READ).filter(({ path }) => !path.includes('\n') && lookAtFile(join(folder, path))?.isFile())
-  const answer = readable.length ? await git(folder, ['hash-object', '--stdin-paths'], `${readable.map(({ path }) => path).join('\n')}\n`) : ''
-  const ids = answer?.trim().split('\n') ?? []
-  if (ids.length === readable.length) readable.forEach((file, i) => (file.after = ids[i]))
-  for (const file of files) file.after ??= sizeAndTime(join(folder, file.path))
-}
-
-/** What's at a path, and never what a link there points to. That can be anywhere on the computer. */
-const lookAtFile = (path) => lstatSync(path, { throwIfNoEntry: false })
-
-function sizeAndTime(path) {
-  const found = lookAtFile(path)
-  return found ? `${found.size}-${found.mtimeMs}` : 'gone'
-}
-
-/** What a file says, or null when it's too much. For Git, what a link says is where it points to. */
-async function readSmall(path) {
-  try {
-    const found = await lstat(path)
-    if (found.isSymbolicLink()) return Buffer.from(await readlink(path))
-    if (!found.isFile()) return Buffer.alloc(0)
-    return found.size > MOST_BYTES_READ ? null : await readFile(path)
-  } catch {
-    // Deleted meanwhile.
-    return Buffer.alloc(0)
+  const without = loose.filter(({ after }) => !after)
+  for (const file of without) {
+    file.after = byName.get(file.path)?.idOnDisk ?? null
+    // Git compared the file with the text that LFS keeps for the old one. Nobody wants to read that.
+    if (file.after && !file.isUntracked) Object.assign(file, { added: 0, removed: 0, isBinary: true, isInLfs: true })
   }
+  const canRead = ({ path }) => {
+    const found = path.includes('\n') ? null : disk.stat(path)
+    return found?.isFile() && found.size <= MOST_BYTES_MARKED
+  }
+  const readable = without.filter(({ after }) => !after).slice(0, MOST_FILES_READ).filter(canRead)
+  const ids = readable.length ? ((await git(folder, ['hash-object', '--stdin-paths'], `${readable.map(({ path }) => path).join('\n')}\n`))?.trim().split('\n') ?? []) : []
+  if (ids.length === readable.length) readable.forEach((file, index) => (file.after = ids[index]))
+  for (const file of without) file.after ??= disk.mark(file.path)
+
+  // Git isn't sure about a file when the index has something else, so it can still say that this one is different.
+  for (const file of loose) if (file.after === file.before && file.isSameMode && !file.from) Object.assign(file, { added: 0, removed: 0, isUndone: true })
+  const replaced = loose.filter(({ isReplaced, isUndone, isInLfs, isLinked }) => isReplaced && !isUndone && !isInLfs && !isLinked)
+  await Promise.all(replaced.map(async (file, index) => {
+    const answer = index < MOST_REPLACED ? await git(folder, [...DIFF, '--raw', '--numstat', '-z', '--no-abbrev', file.before, '--', file.path]) : null
+    const [now] = answer ? readChanges(answer) : []
+    if (now) Object.assign(file, { added: now.added, removed: now.removed, isBinary: now.isBinary })
+    else file.isLarge = true
+  }))
 }
 
 const isBinary = (content) => content.subarray(0, 8000).includes(0)
@@ -411,20 +517,26 @@ const isTooMuch = (text) => text.length > MOST_PATCH_BYTES || Buffer.byteLength(
 /**
  * What changed in one file, as a patch.
  * @param {number} context How many unchanged lines it shows around each change.
- * @returns {Promise<{ text: string, isTooLarge?: boolean, isBinary?: boolean, isMissing?: boolean }>}
+ * @returns {Promise<{ text: string, isTooLarge?: boolean, isBinary?: boolean, isLinked?: boolean, isMissing?: boolean }>}
  */
 export async function patchOf(folder, range, file, context = 3) {
-  if (file.isUntracked) return patchOfNewFile(folder, file)
-  const paths = file.from ? [file.from, file.path] : [file.path]
+  if (range.to === null) {
+    const disk = filesIn(folder)
+    if (namesOf(file).some(disk.isBehindLink)) return { text: '', isLinked: true }
+    if (file.isUntracked) return patchOfNewFile(disk, file)
+    if (file.isInLfs) return { text: '', isBinary: true }
+  }
   const ask = isFixed(range) ? gitOnce : git
-  const text = await ask(folder, [...DIFF, `--unified=${context}`, ...between(range), '--', ...paths])
+  // Git doesn't look for this one on the disk, unless somebody asks about nothing else.
+  const what = file.isReplaced ? [file.before, '--', file.path] : [...between(range), '--', ...namesOf(file)]
+  const text = await ask(folder, [...DIFF, `--unified=${context}`, ...what])
   if (text === null) return { text: '', isMissing: true }
   return isTooMuch(text) ? { text: '', isTooLarge: true } : { text }
 }
 
 /** Git only compares files that it knows, so a new one is written out by hand. */
-async function patchOfNewFile(folder, { path }) {
-  const content = await readSmall(join(folder, path))
+async function patchOfNewFile(disk, { path }) {
+  const content = await disk.read(path)
   if (content === null) return { text: '', isTooLarge: true }
   if (isBinary(content)) return { text: '', isBinary: true }
   const lines = content.toString('utf8').split('\n')

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
@@ -25,7 +26,7 @@ test('old branches are only counted, unless somebody named them or they have an 
   assert.deepEqual(found.older.map(({ branch }) => branch), ['fresh', 'old'])
 })
 
-test('what somebody named a long time ago is no question for GitHub anymore', async () => {
+test('what somebody named a long time ago is over, and no question for GitHub anymore', async () => {
   const folder = manyRepos('api', 'web')
   const now = Date.now()
   const describeOn = (branch, days) => describe({ title: branch, repositories: [{ name: 'api' }] }, { folder, task: `task:${branch}`, by: 'Claude', checkouts: new Map([['api', { branch, isLoose: false }]]), now: now - days * DAY_MS })
@@ -36,12 +37,63 @@ test('what somebody named a long time ago is no question for GitHub anymore', as
     await session.askGitHub({ isUrgent: true, now })
     return asked.find(({ slug }) => slug === 'example/api').branches
   }
+  const titles = () => session.found.changes.map(({ title }) => title).sort()
   for (const [branch, days] of [['new', 1], ['older', 29], ['old', 31]]) await describeOn(branch, days)
-  assert.deepEqual(await askedAbout(), ['new', 'older'])
+  assert.deepEqual([await askedAbout(), titles()], [['main', 'new', 'older'], ['new', 'older']])
   // One question can't have everything in it that somebody does in a busy month.
   for (let index = 0; index < 39; index++) await describeOn(`newer-${index}`, 0)
   const branches = await askedAbout()
-  assert.deepEqual([branches.length, branches.includes('new'), branches.includes('older')], [40, true, false])
+  assert.deepEqual([branches.length, branches.includes('new'), branches.includes('older')], [41, true, false])
+  assert.deepEqual([titles().length, titles().includes('new'), titles().includes('older')], [40, true, false])
+})
+
+test('as long as one part of a change is open, GitHub is asked about all of it', async () => {
+  const folder = manyRepos('api', 'web')
+  const now = Date.now()
+  const web = join(folder, 'web')
+  git(web, 'switch', '-qc', 'slow')
+  const head = commit(web, { 'slow.js': 'x\n' })
+  git(web, 'switch', '-q', 'main')
+  const checkouts = new Map(['api', 'web'].map((name) => [name, { branch: 'slow', isLoose: false }]))
+  await describe({ title: 'Take it slow', repositories: [{ name: 'api' }, { name: 'web', after: ['api'] }] }, { folder, task: null, by: 'Claude', checkouts, now: now - 40 * DAY_MS })
+  const at = now + 31 * DAY_MS
+  const other = { branch: 'slow', head: 'f'.repeat(40), isOwn: false }
+  const session = openSession(folder, { 'example/api': [pull({ number: 5, ...other, state: 'merged', endedAt: now })], 'example/web': [pull({ number: 6, branch: 'slow', head, baseHead: git(web, 'rev-parse', 'main'), from: 'example/web' })] })
+  const { ask } = session.others
+  const asked = []
+  session.others.ask = async (wanted) => {
+    asked.push(Object.fromEntries(wanted.map(({ slug, branches }) => [slug, branches])))
+    const { repos, ...more } = await ask(wanted)
+    // It only answers what somebody asked, and what the person has open.
+    for (const [slug, repo] of repos) repos.set(slug, { ...repo, pulls: repo.pulls.filter(({ branch, isOwn }) => isOwn || asked.at(-1)[slug].includes(branch)) })
+    return { repos, ...more }
+  }
+  for (let times = 0; times < 2; times++) {
+    await session.look({ now: at + times * 1000 })
+    await session.askGitHub({ now: at + times * 1000 })
+  }
+  assert.deepEqual(asked.map((question) => question['example/api']), [['main'], ['main', 'slow']])
+  const { changes: [change] } = session.found
+  assert.deepEqual([change.title, change.parts.map(({ repo, isMerged }) => [repo, isMerged]), nextOf(change).title], ['Take it slow', [['api', true], ['web', false]], 'Merge web #6 now'])
+})
+
+test("a branch that nobody asked GitHub about can have a pull request", async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  // All of them at once, because Git is slow to start on Windows.
+  const seconds = Math.floor(Date.now() / 1000)
+  const branches = Array.from({ length: 22 }, (_, index) => `commit refs/heads/work-${index}\ncommitter Test <test@example.com> ${seconds} +0000\ndata 4\nWork\nfrom refs/heads/main^0\nM 100644 inline work.js\ndata ${String(index).length}\n${index}\n`)
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: api, input: branches.join('') })
+  const session = openSession(folder, { 'example/api': [], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  const says = Map.groupBy(session.found.changes, (change) => nextOf(change).title)
+  assert.deepEqual([...says].map(([title, changes]) => [title, changes.length]).sort(), [['No word from GitHub about api', 2], ['Open a pull request for api', 20]])
+  // This one is new, and the question for it is on its way.
+  git(api, 'switch', '-qc', 'newest', 'main')
+  commit(api, { 'work.js': 'x\n' })
+  await session.look()
+  assert.equal(nextOf(session.found.changes.find(({ parts: [part] }) => part.branch === 'newest')).title, 'Asking GitHub about api')
 })
 
 test('shows what a pull request changes as soon as its commits are here', async () => {

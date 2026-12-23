@@ -1,9 +1,9 @@
 // Real Git repositories in a temporary folder, the way that people, agents and Orca leave them.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { lookAt, workOn } from '../src/git.mjs'
 import { Session } from '../src/session.mjs'
@@ -108,12 +108,22 @@ export function manyRepos(...names) {
   return folder
 }
 
+/** The multi-repo projects in Orca, as `projectsInOrca` answers them. */
+export const orcaProjects = []
+
+/** Makes a folder one of them, with everything that's in it. */
+export function orcaProject(folder, { members = readdirSync(folder).map((name) => join(folder, name)) } = {}) {
+  let project = orcaProjects.find((item) => item.folder === folder)
+  if (!project) orcaProjects.push((project = { id: `project-${orcaProjects.length}`, name: basename(folder), folder, members: members.map((path) => ({ name: basename(path), folder: path, remote: null, base: null, about: null })) }))
+  return project
+}
+
 /** What Orca does for a new workspace in a multi-repo project: a worktree of each one, on the same branch. */
-export function newTask(folder, branch, names, id = `task-${folders}`) {
+export function newTask(folder, branch, names, { id = `task-${folders}`, project = orcaProject(folder).id } = {}) {
   const task = newFolder(branch.replaceAll('/', '-'))
   for (const name of names) git(join(folder, name), 'worktree', 'add', '-qb', branch, join(task, name), 'main')
   const members = names.map((name) => ({ memberId: name, displayName: name, kind: 'git', sourcePath: join(folder, name), checkoutPath: join(task, name), relativePath: name, branch }))
-  writeFileSync(join(task, '.orca-task-folder.json'), JSON.stringify({ id, projectId: 'shop', taskRootPath: task, branchName: branch, members, extraRoots: [] }))
+  writeFileSync(join(task, '.orca-task-folder.json'), JSON.stringify({ id, projectId: project, taskRootPath: task, branchName: branch, members, extraRoots: [] }))
   return task
 }
 
@@ -121,7 +131,7 @@ export function newTask(folder, branch, names, id = `task-${folders}`) {
 export const pull = (more = {}) => ({
   number: 1, title: 'A pull request', url: 'https://github.com/example/api/pull/1', state: 'open',
   checks: { state: 'passed', failed: [] }, review: 'none', hasConflicts: false, canMerge: 'yes',
-  into: 'main', baseHead: null, branch: 'feature', head: null, repo: 'example/api', from: 'example/api', added: 1, removed: 0, files: 1,
+  into: 'main', baseHead: null, branch: 'feature', head: null, repo: 'example/api', from: 'example/api', isOwn: true, commits: 1, added: 1, removed: 0, files: 1,
   endedAt: null, updatedAt: 1000, ...more
 })
 
@@ -132,8 +142,8 @@ export const gitHub = (pulls, { visibility = 'private' } = {}) => async (wanted)
   problem: null
 })
 
-/** A session that asks nobody: GitHub says this, and Orca has no multi-repo projects. */
-export const openSession = (folder, pulls = {}, more = {}) => new Session(folder, { ask: gitHub(pulls), projects: async () => [], ...more })
+/** A session that asks nobody: GitHub says this, and Orca only has the projects from above. */
+export const openSession = (folder, pulls = {}, more = {}) => new Session(folder, { ask: gitHub(pulls), projects: async () => orcaProjects, ...more })
 
 /** Every change as one line for each of its parts. */
 export const linesOf = ({ changes }) => changes.map(({ parts }) => parts.map(({ repo, branch, how, files, place }) => `${repo} ${branch} ${how} ${files.map(({ path }) => path)}${place ? ` in ${place.kind}` : ''}`))
@@ -145,8 +155,8 @@ export function saveRun({ id = `run-${++folders}`, workspace, ...more }) {
   return run
 }
 
-/** What it writes down about a new file that was there before the task. */
-export const markOf = (text) => `? ${createHash('sha1').update(text).digest('hex')}`
+/** What it writes down about a file that was there before the task. Without a state, that's a new one. */
+export const markOf = (text, state = '?') => `${state} ${createHash('sha1').update(text).digest('hex')}`
 
 export const isThere = existsSync
 

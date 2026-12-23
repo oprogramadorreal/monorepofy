@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { outlineOf, patchFor } from '../src/review.mjs'
 import { looseChange } from '../src/view.mjs'
+import { setViewed, stateOf } from '../src/viewed.mjs'
 import { APP, commit, git, manyRepos, markOf, newTask, openSession, pull, push, saveRun, write } from './helpers.mjs'
 
 /** A task with work in two repositories, and one session that looked at it. */
@@ -125,4 +126,56 @@ test('leaves out what was there before the task, and shows that by itself', asyn
   // Once somebody changes it, nobody knows anymore whose it is, so it's part of the work again.
   write(api, 'notes.txt', 'ours\n')
   assert.deepEqual((await session.look()).changes[0].parts[0].files.map(({ path }) => path), ['login.js', 'notes.txt'])
+})
+
+test('what a commit does with a file from before the task is still part of the work', async () => {
+  const { api, session, change, outline, patch } = await newReview((folders) => {
+    const repos = {}
+    for (const [name, folder] of Object.entries(folders)) {
+      const head = commit(folder, { 'app.js': APP.replace('one', 'committed') })
+      const mine = APP.replace('one', 'mine')
+      // In the second one, somebody gave it another name too.
+      if (name === 'web') git(folder, 'mv', 'app.js', 'main.js')
+      write(folder, name === 'web' ? 'main.js' : 'app.js', mine)
+      if (name === 'web') git(folder, 'add', 'main.js')
+      repos[name] = { head, branch: 'login', changes: name === 'web' ? { 'main.js': markOf(mine, 'R.') } : { 'app.js': markOf(mine, '.M') } }
+      write(folder, 'login.js', 'x\n')
+      git(folder, 'add', 'login.js')
+      git(folder, 'commit', '-qm', 'Add the login', '--', 'login.js')
+    }
+    saveRun({ workspace: dirname(folders.api), start: { repos } })
+  })
+  const seenIn = async (parts, view) => Object.fromEntries((await outlineOf(parts, { view, session })).parts.map(({ repo, groups }) => [repo, groups.flatMap(({ files }) => files.map(({ path, status, isLoose }) => `${path} ${status}${isLoose ? ', loose' : ''}`))]))
+  const work = ['app.js changed', 'login.js added']
+  assert.deepEqual([change.parts.map(({ uncommitted }) => uncommitted), (await outline('loose')).view, await seenIn(change, 'all')], [[0, 0], 'all', { api: work, web: work }])
+  for (const repo of ['api', 'web']) assert.deepEqual(added(await patch('all', repo, 'all', 'app.js')), ['committed'])
+  const theirs = session.found.notOnABranch.map((part) => looseChange(part, dirname(api)))
+  for (const view of ['all', 'loose']) assert.deepEqual(await Promise.all(theirs.map((item) => seenIn(item, view))), [{ api: ['app.js changed, loose'] }, { web: ['main.js renamed, loose'] }])
+  for (const [index, path] of ['app.js', 'main.js'].entries()) {
+    const { text } = await patchFor(theirs[index], { view: 'all', part: theirs[index].parts[0].id, group: 'all', path }, session)
+    // What's committed already isn't new here.
+    assert.match(text, /^-committed$/m)
+    assert.deepEqual(added({ text }), ['mine'])
+  }
+  // Having read one of them says nothing about the other.
+  const [part] = change.parts
+  await setViewed(part, part.files, true)
+  assert.deepEqual([stateOf(part, part.files[0]), stateOf(theirs[0].parts[0], theirs[0].parts[0].files[0])], ['viewed', 'new'])
+})
+
+test('a file that was taken out of Git and is still there is one file', async () => {
+  const { api, outline, patch } = await newReview(({ api: folder, web }) => {
+    git(folder, 'rm', '-q', '--cached', 'app.js', 'docs/guide.md')
+    write(folder, 'app.js', APP.replace('one', 'ONE'))
+    // Here a commit already took it out.
+    git(web, 'rm', '-q', 'app.js')
+    commit(web)
+    write(web, 'app.js', APP.replace('two', 'TWO'))
+  })
+  const { parts: [{ groups: [{ files }] }, web] } = await outline('all')
+  assert.deepEqual(files.map(({ path, status, added: more, removed, note }) => [path, status, more, removed, note]), [['app.js', 'changed', 1, 1, ''], ['docs/guide.md', 'changed', 0, 0, 'undone']])
+  assert.deepEqual(web.groups[0].files.map(({ path, status, added: more, removed }) => [path, status, more, removed]), [['app.js', 'changed', 1, 1]])
+  assert.deepEqual([added(await patch('all', 'api', 'all', 'app.js')), added(await patch('all', 'web', 'all', 'app.js'))], [['ONE'], ['TWO']])
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted', 'docs/guide.md deleted']], ['Not staged', ['app.js new', 'docs/guide.md new']]], web: [['unstaged', ['app.js new']]] })
+  assert.equal(git(api, 'status', '--porcelain').split('\n').length, 4)
 })

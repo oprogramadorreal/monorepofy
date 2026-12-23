@@ -26,7 +26,7 @@ function environment() {
 const USUAL_PLACES = process.platform === 'win32'
   ? [process.env.ProgramFiles, process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs')]
       .filter(Boolean)
-      .flatMap((folder) => [join(folder, 'Git', 'cmd'), join(folder, 'GitHub CLI')])
+      .flatMap((folder) => [join(folder, 'Git', 'cmd'), join(folder, 'GitHub CLI'), join(folder, 'Git', 'usr', 'bin')])
   : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/home/linuxbrew/.linuxbrew/bin', join(homedir(), '.local/bin')]
 
 const found = new Map()

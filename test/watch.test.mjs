@@ -27,12 +27,14 @@ test('tells once about many files, and never about the ones that nobody works on
   calls.length = 0
   for (const path of ['node_modules/lib/x.js', '.git/objects/ab/cd', '.git/index.lock', '.orca/monorepofy/Review.monorepofy']) write(folder, path, 'x')
   for (let i = 0; i < 20; i++) write(folder, `src/${i}.js`, 'x')
+  // Only Git's own ones come and go. This one says which packages the work needs.
+  write(folder, 'src/yarn.lock', 'x')
   write(folder, '.git/HEAD', 'x')
   const found = await heard(calls, (all) => all.flat().some((path) => path?.endsWith('HEAD')))
   const paths = new Set(found.flat())
   assert.ok(found.length < 5, `${found.length} calls`)
-  assert.ok(paths.has(join(folder, 'src/19.js')) && paths.has(join(folder, '.git/HEAD')))
-  assert.deepEqual([...paths].filter((path) => /node_modules[\\/]|objects[\\/]|\.lock$|monorepofy$/.test(path)), [])
+  for (const path of ['src/19.js', 'src/yarn.lock', '.git/HEAD']) assert.ok(paths.has(join(folder, path)), path)
+  assert.deepEqual([...paths].filter((path) => /node_modules[\\/]|objects[\\/]|index\.lock$|monorepofy$/.test(path)), [])
   // Whoever is still busy with it can't start it again.
   watcher.close()
   assert.deepEqual(watcher.set([folder]), [])

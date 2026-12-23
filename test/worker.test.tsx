@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, gitHub, home, isThere, manyRepos, newFolder, newTask, pull, read, write } from './helpers.mjs'
+import { commit, gitHub, home, isThere, manyRepos, newFolder, newTask, orcaProjects, pull, read, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -11,7 +11,7 @@ afterEach(() => worker?.deactivate())
 
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
 async function open(paths: string[], { pulls = {}, hostId = 'local' } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, multiRepoProjects: async () => [] }
+  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {

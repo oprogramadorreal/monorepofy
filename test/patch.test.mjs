@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { symlinkSync } from 'node:fs'
+import { renameSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { filesBetween, lookAt, patchOf, reposIn, startOf, startOfPull, tipsOf, workOn } from '../src/git.mjs'
+import { filesBetween, looseFiles, lookAt, patchOf, reposIn, startOf, startOfPull, tipsOf, workOn } from '../src/git.mjs'
 import { APP, commit, git, newFeature, newFolder, newRepo, push, seen, write } from './helpers.mjs'
 
 test('follows a renamed file', async () => {
@@ -59,6 +59,38 @@ test('never reads what a link points to', async (t) => {
   assert.match(text, /secret\.txt/)
 })
 
+test('never reads through a folder that became a link', async (t) => {
+  const { folder, base } = newFeature()
+  commit(folder, { 'sub/known.txt': 'x\n' })
+  write(folder, 'sub/known.txt', 'y\n')
+  write(folder, 'sub/path.txt', 'mine\n')
+  const elsewhere = newFolder()
+  for (const name of ['known.txt', 'path.txt', 'more.txt']) write(elsewhere, name, 'a password\n')
+  const listed = await seen(folder, base)
+  const patches = async ({ work, look }) => {
+    const found = await looseFiles(look)
+    const range = { from: base, to: null }
+    const all = await Promise.all([...work.files.map((file) => patchOf(folder, range, file)), ...found.unstaged.map((file) => patchOf(folder, { from: 'index', to: null }, file))])
+    return JSON.stringify([work.files, found, all])
+  }
+  assert.match(await patches(listed), /\+mine/)
+  renameSync(join(folder, 'sub'), join(newFolder(), 'sub'))
+  try {
+    // This kind works for everybody on Windows, and is a plain link everywhere else.
+    symlinkSync(elsewhere, join(folder, 'sub'), 'junction')
+  } catch {
+    return t.skip('This computer makes no links.')
+  }
+  // Both for what was listed before that, and for what Git lists now. On Windows, it goes through this kind of link.
+  const now = await seen(folder, base)
+  const id = git(folder, 'hash-object', '--no-filters', join(elsewhere, 'path.txt'))
+  for (const said of [await patches(listed), await patches(now)]) {
+    assert.doesNotMatch(said, /a password/)
+    assert.ok(!said.includes(id))
+  }
+  for (const { path, added, isLinked } of now.work.files) if (path.startsWith('sub/') && isLinked) assert.equal(added, 0)
+})
+
 test('a branch starts at the closest of the branches that work goes into', async () => {
   const folder = newRepo(join(newFolder(), 'api'))
   git(folder, 'switch', '-qc', 'develop')
@@ -69,7 +101,13 @@ test('a branch starts at the closest of the branches that work goes into', async
   const look = await lookAt(folder)
   assert.equal(await startOf(folder, head, await tipsOf(look, ['main', 'develop', 'staging'])), develop)
   // Its pull request goes into main, so that's what a reviewer gets to see.
-  assert.equal(await startOfPull(look, head, { state: 'open', into: 'main', baseHead: develop }), git(folder, 'rev-parse', 'main'))
+  const main = git(folder, 'rev-parse', 'main')
+  const goes = (more) => startOfPull(look, head, { into: 'main', toRemotes: ['origin'], baseHead: main, head, isHere: true, commits: 2, ...more })
+  assert.deepEqual(await goes(), { base: main, isSure: true })
+  // Without the newest commit there, GitHub's own count says whether it's the same.
+  assert.deepEqual(await goes({ baseHead: null }), { base: main, isSure: true })
+  assert.deepEqual(await goes({ baseHead: null, commits: 1 }), { base: main, isSure: false })
+  assert.equal(await goes({ baseHead: null, into: 'release' }), null)
 })
 
 test('a repository without commits has only new files', async () => {

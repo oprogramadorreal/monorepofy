@@ -5,10 +5,10 @@ import { approvalOf, findChange, listed, looseText, nextOf, notesOf, purposeOf, 
 import { pull } from './helpers.mjs'
 import { described, original, piece, project, run, SHOP, TASK, task, withEarlierFile } from './pieces.mjs'
 
-/** One change with these parts: what each repository has, and what it waits for. */
+/** One change with these parts: what each repository has, and what it waits for. With null, its branch is nowhere. */
 function changeOf(parts, more = {}) {
-  const pieces = Object.entries(parts).map(([repo, { after: _, ...piece_ }]) => piece(repo, 'rename', { place: original, notInPull: 0, onlyInPull: 0, ...piece_ }))
-  const repositories = Object.entries(parts).map(([name, { after = [] }]) => ({ name, branch: 'rename', what: '', after }))
+  const pieces = Object.entries(parts).filter(([, part]) => part).map(([repo, { after: _, ...piece_ }]) => piece(repo, 'rename', { place: original, notInPull: 0, onlyInPull: 0, ...piece_ }))
+  const repositories = Object.entries(parts).map(([name, part]) => ({ name, branch: 'rename', what: '', after: part?.after ?? [] }))
   return groupWork({ pieces, project, descriptions: [described({ repositories })], ...more }).changes[0]
 }
 const next = (parts, more) => {
@@ -49,8 +49,8 @@ test('never calls something ready when nobody knows', () => {
   assert.deepEqual(notesOf(changeOf(justPushed).parts[0], []).map(({ text }) => text), ['No checks yet'])
   assert.equal(next({ api: { ...open(1), notInPull: null, onlyInPull: null } })[1], 'Fetch api')
   const elsewhere = { ...open(1), into: 'release', isIntoHere: false }
-  assert.deepEqual(next({ api: elsewhere }), ['neutral', 'Fetch api', "Its pull request goes into release, which isn't on this computer yet."])
-  assert.deepEqual(next({ api: elsewhere, web: elsewhere }), ['neutral', 'Fetch api and web', "Their pull requests go into release, which isn't on this computer yet."])
+  assert.deepEqual(next({ api: elsewhere }), ['neutral', 'Fetch api', "Its pull request goes into release. The newest commits there aren't on this computer yet."])
+  assert.deepEqual(next({ api: elsewhere, web: elsewhere }), ['neutral', 'Fetch api and web', "Their pull requests go into release. The newest commits there aren't on this computer yet."])
 })
 
 test('warns when something was merged before what it needs', () => {
@@ -71,6 +71,25 @@ test('something that others wait for was closed', () => {
   assert.deepEqual(next({ api: closed, web: { ...open(2), after: ['api'] }, docs: { ...open(3), after: ['api', 'web'] } })[2], 'web and docs need it. Open it again, or ask the agent to describe web and docs without it.')
   // Nobody needs it anymore.
   assert.deepEqual(next({ api: closed, web: open(2) }).slice(0, 2), ['success', 'web #2 is ready to merge'])
+})
+
+test("says what nobody finds anymore, when the rest can't do without it", () => {
+  const ask = "If it has another name now, or nobody needs it anymore, ask the agent to describe the change again."
+  const web = { ...open(2), after: ['api'] }
+  assert.deepEqual(next({ api: null, web }), ['warning', "Can't find rename in api anymore", `web needs it. ${ask}`])
+  // Without an order, any of them can need it. With one, somebody said which ones do.
+  assert.deepEqual(next({ api: null, web: open(2) }), ['warning', "Can't find rename in api anymore", `It's part of this change. ${ask}`])
+  assert.deepEqual(next({ api: open(1), docs: null, web }), ['success', 'Merge api #1 first', 'web waits for it.'])
+  // It can also be on GitHub, for all that anybody knows.
+  assert.deepEqual(next({ api: null, web }, { gitHubAbout: () => 'unknown' }).slice(0, 2), ['neutral', 'No word from GitHub about api'])
+})
+
+test("the end of a change says what became of everything, or that nobody knows", () => {
+  const [merged, closed] = ['merged', 'closed'].map((state) => open(1, { state }))
+  assert.deepEqual(next({ api: merged, docs: null }), ['neutral', 'Merged', 'In api. Nobody knows what became of docs.'])
+  assert.deepEqual(next({ api: merged, docs: null, web: closed }), ['neutral', 'Finished', 'Merged in api. Closed in web. Nobody knows what became of docs.'])
+  assert.deepEqual(next({ docs: null, web: closed }), ['neutral', 'Closed', "It wasn't merged. Nobody knows what became of docs."])
+  assert.deepEqual(next({ api: merged, web: closed }), ['neutral', 'Finished', 'Merged in api. Closed in web.'])
 })
 
 test('says which ones the others wait for', () => {
@@ -123,8 +142,18 @@ test('an approval says what it is still worth', () => {
   assert.deepEqual(approval({ api: { head: 'later' }, web: {} }), ['warning', 'Changed after the approval', "Codex approved an older version of api. web isn't part of it."])
   // It's about the newest commit, and that one still has to get there.
   assert.deepEqual(approval({ api: { ...open(1, { head: 'older' }), notInPull: 1 } }), ['neutral', 'Approved by Codex', "The pull request of api doesn't have all of it yet."])
-  assert.deepEqual(approval({ api: open(1, { head: 'h', isOld: true }) }), ['neutral', 'Approved by Codex', 'api can have more by now.'])
+  assert.deepEqual(approval({ api: open(1, { head: 'h', isOld: true }) }), ['neutral', 'Approved by Codex', 'api can have more than that.'])
   assert.equal(approvalOf(changeOf({ api: {} })), null)
+})
+
+test("approved work that's gone never looks approved", () => {
+  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'rename' }))
+  const change = (parts) => changeOf(parts, { runs: [run({ rounds: [{ number: 1, result: 'approved', commits }] })] })
+  const gone = change({ api: open(1, { head: 'h' }), web: null })
+  assert.equal(approvalOf(gone).text, "What Codex approved in web isn't here anymore.")
+  assert.deepEqual([nextOf(gone).title, nextOf(gone).text], ["Can't find the approved work in web anymore", 'Somebody deleted it or wrote it again.'])
+  assert.deepEqual(notesOf(gone.parts[1], gone.parts).map(({ text }) => text), ["The approved work isn't here anymore"])
+  assert.equal(approvalOf(change({ api: { head: 'later' }, web: null })).text, "Codex approved an older version of api. What Codex approved in web isn't here anymore.")
 })
 
 test('puts the most urgent thing about a repository first', () => {

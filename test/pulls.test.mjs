@@ -3,11 +3,12 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { describe } from '../src/descriptions.mjs'
-import { commit, git, gitHub, manyRepos, newTask, openSession, pull, push, write } from './helpers.mjs'
+import { viewOf } from '../src/view.mjs'
+import { commit, git, gitHub, linesOf, manyRepos, newTask, openSession, pull, push, write } from './helpers.mjs'
 
 test('a change outlives its task folder and its branches', async () => {
   const folder = manyRepos('api', 'web')
-  const task = newTask(folder, 'login', ['api', 'web'], 'abc')
+  const task = newTask(folder, 'login', ['api', 'web'], { id: 'abc' })
   const heads = Object.fromEntries(['api', 'web'].map((name) => [name, commit(join(task, name), { 'login.js': 'x\n' })]))
   const checkouts = new Map(['api', 'web'].map((name) => [name, { branch: 'login', isLoose: false }]))
   await describe({ title: 'Add a login', repositories: [{ name: 'api' }, { name: 'web', after: ['api'] }] }, { folder, task: 'task:abc', by: 'Claude', checkouts })
@@ -48,8 +49,77 @@ test("a pull request from somebody's own copy is theirs, and one from a stranger
   session.others.ask = (wanted) => ask((asked = wanted))
   await session.look()
   await session.askGitHub()
-  assert.deepEqual(asked.find(({ slug }) => slug === 'example/api').branches, ['me/login'])
+  assert.deepEqual(asked.find(({ slug }) => slug === 'example/api').branches, ['main', 'me/login'])
   assert.deepEqual(session.found.changes[0].parts.map(({ pull }) => pull?.number), [5])
+})
+
+test('a pull request belongs to the branch that it comes from, and not to another one with the same name', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'remote', 'set-url', 'origin', 'https://github.com/me/api.git')
+  git(api, 'remote', 'add', 'upstream', 'https://github.com/example/api.git')
+  git(api, 'switch', '-qc', 'topic')
+  const head = commit(api, { 'mine.js': 'x\n' })
+  const mine = pull({ number: 12, branch: 'topic', head, baseHead: start, from: 'me/api' })
+  const theirs = pull({ number: 13, branch: 'topic', head: 'f'.repeat(40), from: 'example/api', updatedAt: 2000, isOwn: false })
+  const numbersWith = async (...pulls) => {
+    const session = openSession(folder, { 'me/api': [], 'example/api': pulls, 'example/web': [] })
+    await session.look()
+    await session.askGitHub()
+    const { changes } = session.found
+    assert.equal(new Set(changes.flatMap(({ parts }) => parts.map(({ id }) => id))).size, changes.length)
+    return changes.map(({ parts }) => parts.map(({ pull: found }) => found?.number))
+  }
+  assert.deepEqual(await numbersWith(theirs, mine), [[12]])
+  assert.deepEqual(await numbersWith(theirs), [[undefined]])
+  push(api, 'topic')
+  assert.deepEqual(await numbersWith(theirs, mine), [[12]])
+  // What the person has open is theirs too, but it's something else.
+  assert.deepEqual(await numbersWith({ ...theirs, isOwn: true }, mine), [[12], [13]])
+  // Nobody here knows about this remote, except that it has the same commit.
+  git(api, 'update-ref', '-d', 'refs/remotes/origin/topic')
+  assert.deepEqual(await numbersWith({ ...theirs, head }), [[13]])
+})
+
+test('what goes from one shared branch into another is a change of its own', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'switch', '-qc', 'develop')
+  const head = commit(api, { 'next.js': 'x\n' })
+  push(api, 'develop')
+  const release = pull({ number: 4, title: 'Release 2', branch: 'develop', head, baseHead: start, isOwn: false })
+  const session = openSession(folder, { 'example/api': [release], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  const lines = async () => {
+    const { changes: [change], loose } = viewOf(await session.look(), { open: { id: session.found.changes[0]?.id } })
+    return [change?.title, change?.next.title, linesOf(session.found), loose.map(({ repo, text }) => `${repo}: ${text}`)]
+  }
+  assert.deepEqual(await lines(), ['Release 2', 'api #4 is ready to merge', [['api develop name next.js']], []])
+  assert.equal(viewOf(session.found, { open: { id: session.found.changes[0].id } }).detail.parts[0].where, 'On GitHub')
+  // What isn't pushed is still only here, also after somebody went to another branch.
+  commit(api, { 'later.js': 'x\n' })
+  const both = ['Release 2', 'api #4 is ready to merge', [['api develop name next.js']], ['api: 1 commit on develop']]
+  assert.deepEqual(await lines(), both)
+  git(api, 'switch', '-q', 'main')
+  assert.deepEqual(await lines(), both)
+})
+
+test("the main branch of somebody's own copy can have a pull request", async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'remote', 'set-url', 'origin', 'https://github.com/me/api.git')
+  git(api, 'remote', 'add', 'upstream', 'https://github.com/example/api.git')
+  git(api, 'update-ref', 'refs/remotes/upstream/main', start)
+  const head = commit(api, { 'fix.js': 'x\n' })
+  push(api, 'main')
+  const session = openSession(folder, { 'me/api': [], 'example/api': [pull({ number: 8, branch: 'main', head, baseHead: start, from: 'me/api' })], 'example/web': [] })
+  await session.look()
+  await session.askGitHub()
+  assert.deepEqual([linesOf(session.found), session.found.notOnABranch], [[['api main name fix.js']], []])
 })
 
 test('a branch can have a pull request into each of several others', async () => {

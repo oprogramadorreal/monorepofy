@@ -32,6 +32,27 @@ test('a description finds its work after somebody renamed the branch or deleted 
   assert.deepEqual(other.changes.map(names), [['api task']])
 })
 
+test('what somebody named or approved stays in the change, also when nobody finds it', () => {
+  const parts = (more) => groupWork({ pieces: [piece('api', 'login')], project, ...more }).changes[0].parts.map(({ repo, isLost, isMissed }) => [repo, isLost, isMissed])
+  const login = (name, after = []) => ({ name, branch: 'login', what: '', after })
+  const descriptions = [described({ repositories: [login('api', ['web']), login('docs'), login('web')] })]
+  // Only api is left, and it waits for web.
+  assert.deepEqual(parts({ descriptions }), [['docs', true, false], ['web', true, true], ['api', false, false]])
+  assert.deepEqual(parts({ descriptions, gitHubAbout: (repo, branch) => (repo === 'web' && branch === 'login' ? 'asking' : 'known') }), [['docs', true, false], ['web', false, false], ['api', false, false]])
+  const commits = ['api', 'web'].map((repo) => ({ repo, id: 'h', branch: 'login', base: 'b' }))
+  const runs = [run({ rounds: [{ number: 1, result: 'approved', commits }] })]
+  assert.deepEqual(parts({ runs }), [['api', false, false], ['web', true, true]])
+  // Somebody said that it isn't part of the change anymore.
+  assert.deepEqual(parts({ runs, descriptions: [described({ repositories: [login('api')], without: ['web'] })] }), [['api', false, false]])
+})
+
+test('a pull request into another branch is a change of its own', () => {
+  const [login, release] = [pull({ number: 1 }), pull({ number: 2, into: 'release' })]
+  const pieces = [piece('api', 'develop', { pull: login }), piece('api', 'develop', { id: 'aside', isAside: true, pull: release }), piece('web', 'develop')]
+  const { changes } = groupWork({ pieces, project })
+  assert.deepEqual(changes.map(({ id, parts }) => [id, ...names({ parts })]), [['branch:develop', 'api name', 'web name'], [`pull:${release.repo}#2`, 'api name']])
+})
+
 test('work that is not on a branch of its own is never guessed into a change', () => {
   const pieces = [piece('api', 'main', { place: original }), piece('web', null, { place: original }), piece('docs', 'main', { place: original, isEmpty: true, files: [], commits: [] })]
   const { changes, notOnABranch } = groupWork({ pieces, project })
@@ -63,7 +84,7 @@ test('while a task runs, what changed since it started is a guess', () => {
   assert.deepEqual(changes.map(({ title, isGuess, parts }) => [title, isGuess, ...names({ parts })]), [['Fix the login', true, 'api since', 'web since'], [null, false, 'shared name']])
   assert.deepEqual(looseRuns, [])
   // Files that were there before it aren't a reason.
-  const before = groupWork({ pieces: [{ ...pieces[3], earlier: { [running.id]: ['app.js'] } }], project, runs: [running] })
+  const before = groupWork({ pieces: [{ ...pieces[3], earlier: { [running.id]: [{ path: 'app.js', from: null }] } }], project, runs: [running] })
   assert.deepEqual([before.changes, before.looseRuns.length, before.notOnABranch.length], [[], 1, 1])
   // And once it's over, only the commits of its rounds count.
   const over = groupWork({ pieces, project, runs: [{ ...running, status: 'cancelled' }] })
