@@ -336,6 +336,7 @@ export function approvalOf(change, now = Date.now()) {
   const current = parts.filter(({ approval }) => approval?.state === 'current')
   const unpushed = current.filter(({ approval }) => !approval.isInPull).map(nameOf)
   const unsure = current.filter((part) => !part.isIntoHere || part.approval.isUnsure || (part.pull?.isOld && isOpen(part))).map(nameOf)
+  const smaller = current.filter(({ hasLess }) => hasLess).map(nameOf)
   const [same, ...rest] = ['same', 'changed', 'unknown', 'gone'].map((state) => {
     const some = once(alsoFor.filter((item) => item.state === state).map((item) => (state === 'gone' ? item : { ...item, change: item.change ?? ANOTHER })))
     return some.length && `It was also for ${placed(some)}${REST[state](some)}.`
@@ -344,6 +345,7 @@ export function approvalOf(change, now = Date.now()) {
     unpushed.length && `The pull ${are(unpushed, 'request', 'requests')} of ${listed(unpushed)} ${are(unpushed, "doesn't", "don't")} have all of it yet.`,
     partial.length && `${listed(partial)} ${are(partial, 'has', 'have')} earlier commits that aren't part of it.`,
     unsure.length && `${listed(unsure)} can have more than that.`,
+    smaller.length && `Here, ${listed(smaller)} ${are(smaller, 'has', 'have')} less than that.`,
     unread.length && `Git can't read ${listed(unread)}, so that can be different now.`,
     outside.length && `${listed(outside)} ${are(outside, "isn't", "aren't")} part of it.`,
     ...rest,

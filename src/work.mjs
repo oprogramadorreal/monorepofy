@@ -1,6 +1,6 @@
 // Turns what Git says about a repository into pieces of work: one for each branch that changes
 // something, with where it's checked out.
-import { apart, hasCommits, hasMoreThan, hasSameFiles, inCommon, isAllIn, isBefore, isShared, lookAt, mergeBase, mergeBases, sharedOn, sharedTips, sourceOf, startOf, startOfPull, tipInOriginal, tipOfMerged, tipsOf, workOn, writtenAgain } from './git.mjs'
+import { apart, hasCommits, hasMoreThan, hasSameFiles, inCommon, isBefore, isPartOf, isShared, lookAt, mergeBase, mergeBases, sharedOn, sharedTips, sourceOf, startOf, startOfPull, tipInOriginal, tipOfMerged, tipsOf, workOn, writtenAgain } from './git.mjs'
 import { gitHubRepo } from './github.mjs'
 import { isSame } from './paths.mjs'
 import { placeOf } from './project.mjs'
@@ -121,9 +121,10 @@ export async function piecesOf({ repo, looks }, { pulls: every = [], wanted: nam
     }
     // After the merge, what counts is what the pull request had. Here, it can still be as it was before that, or written
     // again, or have what's new on main.
-    const isLeft = pull && !isOpen(pull) && pull.isHere && branch.head !== pull.head && !(isCheckedOut && look.files.length) && (await addsNothing(look, pull, branch))
+    const left = pull && !isOpen(pull) && pull.isHere && branch.head !== pull.head && !(isCheckedOut && look.files.length) ? await leftOf(look, pull, branch) : null
+    const isLeft = left !== null
     const all = await piece(repo, look, isLeft ? { ...branch, head: pull.head } : branch, { place: isCheckedOut ? place : null, slug, isCheckedOut, isLoose, pushed, pull, otherPulls: alsoOpen(pull, pulls), pushesTo: pull && !isWhereItGoes(pull, goal) ? { remote: goal.remote, name: goal.name } : null })
-    if (isLeft) all.tip = branch.head
+    if (isLeft) Object.assign(all, { tip: branch.head, hasLess: left === 'less' })
     if (place.kind === 'task' && wanted.has(name)) all.startedAt = await newSince(look, all, wanted.get(name))
     const ids = wanted.get(name)?.ids ?? []
     for (const id of ids) if (await look.wasAt(name, id)) all.had.push(id)
@@ -457,7 +458,26 @@ async function addsNothing(look, pull, { name, head }) {
   if (!base || base === head) return false
   if (pull.mergedAs && (await isBefore(folder, pull.mergedAs, head))) return hasSameFiles(folder, base, head)
   if (pull.newestHere && !(await hasMoreThan(folder, { base, head }, pull.newestHere))) return true
-  return !pull.isHere && pull.mergedAs !== null && (!(await hasMoreThan(folder, { base, head }, pull.mergedAs)) || isAllIn(folder, { base, head }, pull.mergedAs))
+  return !pull.isHere && pull.mergedAs !== null && (!(await hasMoreThan(folder, { base, head }, pull.mergedAs)) || isPartOf(folder, { from: base, to: head }, { from: `${pull.mergedAs}^`, to: pull.mergedAs }))
+}
+
+/**
+ * What a branch has of its pull request, after the end of that: `all` of it, or `less`. Null when something is different
+ * here. Somebody can have taken out only the last commit, and what was before that isn't what got merged.
+ */
+async function leftOf(look, pull, { name, head }) {
+  const { folder } = look
+  if (await isBefore(folder, head, pull.head)) return 'less'
+  if (!(await addsNothing(look, pull, { name, head }))) return null
+  const base = await startOf(folder, head, await sharedTips(look, name))
+  const start = (await startOfPull(look, pull.head, pull))?.base
+  // On top of the merge, or when nobody knows where the pull request started, there's nothing to compare.
+  if (!start || start === pull.head || (await hasSameFiles(folder, base, head))) return 'all'
+  // After a merge commit, everybody has the first commits of the pull request too, and what's here only starts after those.
+  const isInside = !(await isBefore(folder, base, start)) && (await isBefore(folder, base, pull.head))
+  const [here, there] = [{ from: base, to: head }, { from: isInside ? base : start, to: pull.head }]
+  if (!(await isPartOf(folder, here, there))) return null
+  return (await isPartOf(folder, there, here)) ? 'all' : 'less'
 }
 
 /**
@@ -581,6 +601,8 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   hasLanded: false,
   /** The newest commit of its branch, when `head` is what somebody merged: by hand, see `endOf`, or with its pull request. */
   tip: null,
+  /** Whether the branch has less than what its pull request had, see `leftOf`. */
+  hasLess: false,
   /** The commits from reviews that its branch was at before, or can have been. */
   had: [],
   /** The branch of a remote that still has what a task did, when somebody wrote that again here. */

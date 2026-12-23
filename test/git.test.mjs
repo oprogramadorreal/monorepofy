@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { apart, hasCommits, hasMoreThan, isAllIn, looseFiles, lookAt, mergeBases, patchOf } from '../src/git.mjs'
+import { apart, hasCommits, hasMoreThan, isPartOf, looseFiles, lookAt, mergeBases, patchOf } from '../src/git.mjs'
 import { run } from '../src/run.mjs'
 import { APP, commit, git, home, newFeature, newFolder, newRemote, newRepo, read, seen, write } from './helpers.mjs'
 
@@ -269,7 +269,7 @@ test('work that somebody wrote again is only the same when nothing in it changed
   ]
   for (const there of [head, picked]) {
     assert.deepEqual(await Promise.all([head, ...others].map((id) => hasMoreThan(folder, { base, head: id }, there))), [false, true, true, true, true, true])
-    assert.deepEqual(await Promise.all([head, ...others].map((id) => isAllIn(folder, { base, head: id }, there))), [true, false, false, false, false, false])
+    assert.deepEqual(await Promise.all([head, ...others].map((id) => isPartOf(folder, { from: base, to: id }, { from: `${there}^`, to: there }))), [true, false, false, false, false, false])
   }
 })
 

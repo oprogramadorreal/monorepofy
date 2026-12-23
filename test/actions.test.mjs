@@ -311,7 +311,7 @@ test('says which branch moved when somebody went to another one in the same mome
   hook('post-index-change', 'git symbolic-ref HEAD refs/heads/login')
   const { state, text } = await pull()
   assert.deepEqual([state, branch(), git(folder, 'rev-parse', 'login', 'main')], ['unsure', 'login', `${next}\n${before}`])
-  assert.equal(text, `Somebody went to login at the same moment, so that moved, and main didn't. To take it back, run git reset --keep ${before.slice(0, 10)} in it.`)
+  assert.equal(text, `Somebody went to login at the same moment, so that moved, and main didn't. To see where it was before, run git reflog in it.`)
   rmSync(join(folder, '.git/hooks/post-index-change'))
   git(folder, 'reset', '-q', '--keep', before.slice(0, 10))
   assert.deepEqual([git(folder, 'rev-parse', 'login'), git(folder, 'status', '--porcelain')], [before, ''])

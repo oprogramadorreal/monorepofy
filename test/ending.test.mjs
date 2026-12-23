@@ -303,7 +303,38 @@ test("what's left here of a branch after the merge is only new work when its pul
     return [nextOf(change).title, title, text]
   }
   assert.deepEqual(await approved(head), ['Merged', 'Approved by Codex', 'Exactly as it is now.'])
+  // Here, it can still be as it was before somebody added more.
+  const older = () => git(web, 'reset', '-q', '--hard', `${head}~1`)
+  for (const doIt of [older, () => { older(); sayItBetter() }]) assert.deepEqual(await approved(head, doIt), ['Merged', 'Approved by Codex', 'Here, web has less than that.'], String(doIt))
   assert.deepEqual(await approved(null), ['Merged', 'Changed after the approval', "The version of web that Codex approved is here, and not what's in the pull request."])
+})
+
+test("a branch is something else than its pull request once somebody takes out what corrected it", async () => {
+  const folder = manyRepos('api')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'switch', '-qc', 'deploy')
+  commit(api, { 'target.txt': 'production\n', 'deploy.js': 'x\n' }, 'Deploy it')
+  const head = commit(api, { 'target.txt': 'staging\n' }, 'Try it first')
+  push(api, 'deploy')
+  git(api, 'switch', '-q', 'main')
+  git(api, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #1', 'deploy')
+  push(api, 'main')
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', branch: 'deploy', id: head, base: start }] }] })
+  const said = async (message, from = `${head}~1`) => {
+    git(api, 'switch', '-qC', 'deploy', from)
+    if (message) git(api, 'commit', '-q', '--amend', '-m', message)
+    const session = openSession(folder, { 'example/api': [pull({ branch: 'deploy', head, baseHead: start, state: 'merged', endedAt: Date.now(), mergedAs: git(api, 'rev-parse', 'main') })] })
+    await session.look()
+    await session.askGitHub()
+    const [change] = session.found.changes
+    return [nextOf(change).title, approvalOf(change).title, approvalOf(change).text]
+  }
+  // Every commit here was in the pull request too. But what comes out of them wasn't.
+  assert.deepEqual(await said('Deploy it now'), ['Open a pull request for api', 'Changed after the approval', "The version of api that Codex approved is in the pull request, and not what's here now."])
+  // Without a new commit, it's only from before that. And here, only the words are new.
+  assert.deepEqual(await said(null), ['Merged', 'Approved by Codex', 'Here, api has less than that.'])
+  assert.deepEqual(await said('Try it on staging first', head), ['Merged', 'Approved by Codex', 'Exactly as it is now.'])
 })
 
 test('a pull request that somebody changed on GitHub before the merge is merged, also when nobody fetched that', async () => {

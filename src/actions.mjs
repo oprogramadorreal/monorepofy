@@ -265,7 +265,7 @@ async function outcome(repo, before, answer, { to, text }) {
     if (mine === to.head && !why) return { ...say('done', text), trouble: `Somebody went to ${branch ?? 'a commit'} at the same moment, and that's what's checked out now.` }
     // Git moves the branch that's checked out by then, as long as it was at the same commit.
     const was = before.look.branches.find(({ name }) => name === branch)?.head
-    if (mine === before.head && was === mine && isAt({ branch, head: to.head })) return say('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To take it back, run git reset --keep ${was.slice(0, 10)} in it.`)
+    if (!why && mine === before.head && was === mine && isAt({ branch, head: to.head })) return say('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To see where it was before, run git reflog in it.`)
   }
   return say('unsure', `It isn't as it was, and not as it should be. Look at it in Source Control.${why ? ` ${why}` : ''}`)
 }

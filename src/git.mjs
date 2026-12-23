@@ -450,21 +450,26 @@ export async function hasMoreThan(folder, { base, head }, other) {
   const same = linesOf(await gitOnce(folder, ['rev-list', '--no-merges', '--cherry-mark', `${other}...${head}`, ...notIn(base)])).filter((line) => line.startsWith('=')).map((line) => line.slice(1))
   const all = await gitOnce(folder, ['-c', 'log.showRoot=true', 'log', '--no-walk=unsorted', '--no-show-signature', '--format=%x00commit %H%x00', ...PLAIN_DIFF, ...new Set([...mine, ...same]), '--'],
     (text) => text.split(/\0commit (\w+)\0/).flatMap((part, index, parts) => (index % 2 ? [`${part} ${marksOf(parts[index + 1])}`] : [])).join('\n'))
-  const known = new Map(linesOf(all).map((line) => line.split(' ')).map(([id, ...marks]) => [id, { from: `${id}^`, to: id, marks: marks.join(' ') }]))
+  const known = new Map(linesOf(all).map((line) => line.split(' ')).map(([id, exact, again]) => [id, { from: `${id}^`, to: id, exact, again }]))
   const theirs = same.filter((id) => known.has(id) && !mine.includes(id)).map((id) => known.get(id))
-  const found = await Promise.all(mine.map(async (id) => known.has(id) && (await Promise.all(theirs.map((their) => isSameChange(folder, known.get(id), their)))).includes(true)))
+  const isSame = async (one, their) => one.exact === their.exact || (one.again === their.again && isPartOf(folder, one, their))
+  const found = await Promise.all(mine.map(async (id) => known.has(id) && (await Promise.all(theirs.map((their) => isSame(known.get(id), their)))).includes(true)))
   return found.includes(false)
 }
 
-/** Whether one commit alone changes exactly what some work does. After a squash, all of it is in one. */
-export async function isAllIn(folder, { base, head }, id) {
-  const changes = [{ from: base, to: head }, { from: `${id}^`, to: id }]
-  const [all, one] = await Promise.all(changes.map(async (change) => ({ ...change, marks: await marksBetween(folder, change) })))
-  return all.marks !== null && one.marks !== null && isSameChange(folder, all, one)
+/**
+ * Whether everything that changes from one commit `to` another is also in a second change, in exactly the same way. That
+ * one can be about more files. Other people can have changed the same files in between, and what they did has to look the
+ * same before and after both, line by line. When a file has the same lines twice, only that says which of them it is.
+ */
+export async function isPartOf(folder, one, other) {
+  const paths = (await gitOnce(folder, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', one.from, one.to]))?.split('\0').filter(Boolean)
+  if (!paths?.length) return Boolean(paths)
+  const [before, after] = await Promise.all(['from', 'to'].map((when) => gitOnce(folder, ['--literal-pathspecs', 'diff-tree', ...PLAIN_DIFF, '-U0', one[when], other[when], '--', ...paths], marksOf)))
+  return before !== null && after !== null && before.split(' ')[1] === after.split(' ')[1]
 }
 
 const PLAIN_DIFF = ['-p', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames']
-const marksBetween = (folder, { from, to }, more = []) => gitOnce(folder, ['diff-tree', ...PLAIN_DIFF, ...more, from, to], marksOf)
 
 /**
  * Two marks for what's different: one of exactly this, and one that stays the same when somebody does it again while
@@ -475,17 +480,6 @@ function marksOf(text) {
   const exact = text.replace(/^\n+|\n+$/g, '')
   const again = exact.split(/^(?=diff --git )/m).map((file) => (/^Binary files /m.test(file) ? file : file.replace(/^index .*\n/gm, '').replace(/^@@ .*$/gm, '@@')))
   return [exact, again.join('')].map((some) => createHash('sha1').update(some).digest('hex')).join(' ')
-}
-
-/**
- * Whether two changes are the same one, with their `marksOf`. A file can have the same lines in two places, and then the
- * same words can be about another one of them. When they are, more is different after the changes than before.
- */
-async function isSameChange(folder, one, other) {
-  const [[exact, again], [otherExact, otherAgain]] = [one, other].map(({ marks }) => marks.split(' '))
-  if (exact === otherExact || again !== otherAgain) return exact === otherExact
-  const [before, after] = await Promise.all(['from', 'to'].map((when) => marksBetween(folder, { from: one[when], to: other[when] }, ['-U0'])))
-  return before !== null && after !== null && before.split(' ')[1] === after.split(' ')[1]
 }
 
 /** The newest commit of a branch that somebody merged here, see `mergesInto`. Null when that merge brought several of them. */
