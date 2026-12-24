@@ -131,7 +131,9 @@ export function groupWork({ pieces, descriptions = [], runs = [], project, now =
     const its = known.length ? known.flatMap(twinsOf) : isEarlier ? all.filter((item) => isLanded(item) || word.named.has(item)) : [group.parts.at(-1)]
     for (const item of its) word.named.add(item)
     if (its.length) word.found.set(name, its)
-    else word.left.set(name, all.filter((item) => !item.isLoose && hasWork(item)))
+    // It was about the pull request that the branch had then, and that one can be on its own by now.
+    const had = its.length ? workCalled([name, part.goesTo]).filter((item) => !its.includes(item) && isStillFrom(item, part.goesTo)) : all.filter((item) => !item.isLoose && hasWork(item))
+    word.left.set(name, had)
   }
   words.forEach((word, index) => {
     if (word.isEarlier) word.later = new Map([...words[index - 1].later, ...words[index - 1].found])
@@ -302,6 +304,8 @@ function closestTo(id, pieces) {
 const isUp = ({ state }) => state === 'open' || state === 'draft'
 /** Whether something has the open pull request that the person made from a branch, under whatever name it's here. */
 const isFrom = ({ pull }, branch) => pull?.branch === branch && pull.isOwn && isUp(pull)
+/** The same for one from where the branch was on GitHub when somebody described it, whoever opened that. */
+const isStillFrom = ({ pull }, goesTo) => pull?.branch === goesTo && pull.isOurs && isUp(pull)
 /**
  * The same for one that a program or somebody else opened, and for one that ended after somebody named the branch.
  * It's only the right one when nothing has that name itself.
@@ -704,6 +708,7 @@ export function obstacles(part) {
   if (!found.length && pull.canMerge === 'behind') found.push('behind')
   if (!found.length && pull.canMerge === 'no') found.push('blocked')
   if (!found.length && pull.canMerge === 'unknown') found.push('unknown')
+  if (!found.length && part.moreIn.length) found.push('more-here')
   if (!found.length && pull.isOld) found.push('old-answer')
   if (!found.length && part.alsoIn) found.push('also-elsewhere')
   return found

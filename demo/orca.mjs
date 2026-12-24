@@ -183,7 +183,7 @@ test('it has an icon of its own in the sidebar, and its pictures in the settings
   shot('settings.png', '--window')
   await click('[data-plugin-key="local.monorepofy"] [data-plugin-row-name]')
   await sees('Screenshots')
-  assert.deepEqual(await pictures('article img'), ['512x512', '1600x1000', ...Array(4).fill('1760x1100')])
+  assert.deepEqual(await pictures('article img'), ['512x512', '1600x1000', ...Array(6).fill('1760x1100')])
   shot('plugin.png', '--window')
 })
 
@@ -198,6 +198,44 @@ test('from the original folder, it is one of the other changes, and two presses 
   await press('Open workspace')
   await lookIn('task')
   assert.equal(here().title, TITLE)
+})
+
+test('the second tab pulls every repository, and takes them back to main', async () => {
+  request('openWorkspace', { root: shop })
+  await lookIn('original folder')
+  const [api, docs] = ['api', 'docs'].map((name) => join(shop, name))
+  const theirs = join(root, 'first', 'docs')
+  commit(theirs, 'more.md', 'More\n', 'Say more')
+  git(theirs, 'push', '-q', join(root, 'remotes', 'docs'), 'main')
+  git(api, 'switch', '-qc', 'try-queues')
+  openPanel()
+  const pressTab = (name) => window.waitFor((wanted) => {
+    const found = [...document.querySelectorAll('[role="tab"]')].find(({ textContent }) => textContent.trim() === wanted)
+    // Orca's tabs listen to this one, and not to the click after it.
+    found?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    return found?.getAttribute('aria-selected') === 'true'
+  }, name)
+  await pressTab('Repositories')
+  await sees('Not on main (1)')
+  shot('repositories.png', '--panel', 'changes', '--width', '400')
+  await press('Fetch all')
+  await sees('1 to pull')
+  await press('Pull all')
+  await sees('1 updated')
+  assert.equal(git(docs, 'rev-parse', 'HEAD'), git(theirs, 'rev-parse', 'HEAD'))
+  await press('Switch to main')
+  await sees('Switch 1 repository to main?')
+  assert.equal(git(api, 'branch', '--show-current'), 'try-queues')
+  shot('before-a-switch.png', '--panel', 'changes', '--width', '400')
+  await window.run(() => [...document.querySelectorAll('button')].find(({ textContent }) => textContent.trim() === 'Switch').click())
+  await sees('On main (4)')
+  assert.equal(git(api, 'branch', '--show-current'), 'main')
+  await press('docs')
+  await sees('Switch to another branch')
+  shot('one-repository.png', '--panel', 'changes', '--width', '400')
+  await pressTab('Changes')
+  request('openWorkspace', { root: task })
+  await lookIn('task')
 })
 
 test('nothing is left when Orca removes the task, and its name works again', async () => {

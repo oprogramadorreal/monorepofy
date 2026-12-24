@@ -6,7 +6,7 @@ import { isRunning } from './collab.mjs'
 /** The most files or branches in one list of the panel. The review page has them all. */
 const LONGEST_LIST = 100
 
-const number = (value) => value.toLocaleString('en-US')
+export const number = (value) => value.toLocaleString('en-US')
 export const plural = (count, one, many = `${one}s`) => `${number(count)} ${count === 1 ? one : many}`
 
 /** "api", "api and web", "api, web and docs". With many of them, only how many more. */
@@ -143,6 +143,10 @@ const LATER = {
   'into-not-here': (parts) => say('neutral', `Fetch ${namesOf(parts)}`, `${are(parts, 'Its pull request goes', 'Their pull requests go')} into ${listed([...new Set(parts.map(({ into }) => into))])}. The newest commits there aren't on this computer yet.`, inSourceControl),
   mixed: (parts) => say('neutral', `Look at ${listed(parts.map(named))} on GitHub`, `${are(parts, 'It', 'They')} and ${listed([...new Set(parts.map(({ into }) => into))])} have parts of each other, so what's new can look different there. Merging the newest ${listed([...new Set(parts.map(({ into }) => into))])} into ${are(parts, 'it', 'them')} makes that clear.`),
   unknown: (parts) => say('neutral', `GitHub is still looking at ${listed(parts.map(named))}`),
+  'more-here'(parts) {
+    const names = [...new Set(parts.flatMap(({ moreIn }) => moreIn))]
+    return say('neutral', `Not everything here is in ${listed(parts.map(named))}`, `${listed(names)} can belong to ${are(parts, 'it', 'them')}, and ${are(names, 'has', 'have')} commits or files that aren't in there. If ${are(names, 'it does', 'they do')}, push them before you merge.`)
+  },
   'old-answer': (parts) => say('neutral', `No word from GitHub about ${listed(parts.map(named))}`, `${are(parts, 'It was', 'They were')} ready to merge when it last answered. That can have changed.`),
   unreadable: (parts) => say('warning', `Git can't read ${namesOf(parts)}`, `Run git status in ${are(parts, 'it', 'them')} to see why.`),
   asking: (parts) => say('neutral', `Asking GitHub about ${namesOf(parts)}`),
@@ -336,6 +340,7 @@ export function approvalOf(change, now = Date.now()) {
   const current = parts.filter(({ approval }) => approval?.state === 'current')
   const unpushed = current.filter(({ approval }) => !approval.isInPull).map(nameOf)
   const unsure = current.filter((part) => !part.isIntoHere || part.approval.isUnsure || (part.pull?.isOld && isOpen(part))).map(nameOf)
+  const smaller = current.filter(({ hasLess }) => hasLess).map(nameOf)
   const [same, ...rest] = ['same', 'changed', 'unknown', 'gone'].map((state) => {
     const some = once(alsoFor.filter((item) => item.state === state).map((item) => (state === 'gone' ? item : { ...item, change: item.change ?? ANOTHER })))
     return some.length && `It was also for ${placed(some)}${REST[state](some)}.`
@@ -344,6 +349,7 @@ export function approvalOf(change, now = Date.now()) {
     unpushed.length && `The pull ${are(unpushed, 'request', 'requests')} of ${listed(unpushed)} ${are(unpushed, "doesn't", "don't")} have all of it yet.`,
     partial.length && `${listed(partial)} ${are(partial, 'has', 'have')} earlier commits that aren't part of it.`,
     unsure.length && `${listed(unsure)} can have more than that.`,
+    smaller.length && `Here, ${listed(smaller)} ${are(smaller, 'has', 'have')} less than that.`,
     unread.length && `Git can't read ${listed(unread)}, so that can be different now.`,
     outside.length && `${listed(outside)} ${are(outside, "isn't", "aren't")} part of it.`,
     ...rest,
@@ -364,6 +370,11 @@ export function approvalOf(change, now = Date.now()) {
 
 /** Merged is the only state that means that something is done. An open one can still have any problem. */
 const PULL_STATES = { draft: ['Draft', 'neutral'], open: ['Open', 'neutral'], merged: ['Merged', 'success'], closed: ['Closed', 'danger'] }
+
+export function pullView(pull) {
+  const [label, tone] = PULL_STATES[pull.state] ?? []
+  return { number: pull.number, url: pull.url, title: pull.title, label, tone: isHalfway(pull) ? 'neutral' : tone }
+}
 
 /** What to know about one repository, the most urgent first. */
 export function notesOf(part, parts) {
@@ -389,6 +400,7 @@ export function notesOf(part, parts) {
     if (part.alsoIn?.how === 'task') add('neutral', `A task in ${part.alsoIn.where} is about this too`)
     if (part.notInPull) add('warning', `${plural(part.notInPull, 'commit')} not in the pull request`)
     if (part.notInPull && part.pushesTo) add('warning', pushedElsewhere(part))
+    if (part.moreIn.length) add('neutral', `${listed(part.moreIn)} can belong to it, and ${are(part.moreIn, 'has', 'have')} commits or files that aren't in there`)
     // After the merge, everybody gets that from the other branch.
     if (pull.state !== 'merged' && part.notInPull === null && !part.isAway) add('neutral', "This computer hasn't seen what's in the pull request")
     if (pull.state !== 'merged' && part.onlyInPull) add('neutral', `${plural(part.onlyInPull, 'commit')} only in the pull request`)
@@ -458,8 +470,6 @@ export function sizeOf(parts, seen = () => 'new') {
 }
 
 export function partView(part, change, { seen, names, withFiles = false } = {}) {
-  const { pull } = part
-  const [label, tone] = PULL_STATES[pull?.state] ?? []
   return {
     id: part.id,
     repo: part.repo,
@@ -470,7 +480,7 @@ export function partView(part, change, { seen, names, withFiles = false } = {}) 
     where: change.place ? '' : whereOf(part, names),
     size: sizeOf([part], seen),
     commits: commitsIn(part),
-    pull: pull && { number: pull.number, url: pull.url, title: pull.title, label, tone: isHalfway(pull) ? 'neutral' : tone },
+    pull: part.pull && pullView(part.pull),
     notes: notesOf(part, change.parts),
     ...(withFiles && {
       files: part.files.slice(0, LONGEST_LIST).map((file) => ({ path: file.path, status: file.status, added: file.added, removed: file.removed, seen: seen?.(part, file) ?? 'new', isLoose: Boolean(file.isLoose) })),

@@ -1,151 +1,15 @@
-// The panel in Orca's right sidebar: every change in progress, and then one of them with all its
-// repositories. Orca draws it with its own controls. The words come from view.mjs.
+// The panel in Orca's right sidebar. The first tab has every change in progress, and then one of them with all its
+// repositories, in the words of view.mjs. The second one is in repositories.tsx. Orca draws all of it with its own controls.
 import {
-  atom, Badge, Box, Button, Callout, Collapsible, EmptyState, Heading, IconButton, Link, List, ListItem, on, plugin,
-  read, RelativeTime, Row, Separator, set, Skeleton, Stack, Text, Tree, update, type PanelContext, type TreeItem
+  Badge, Box, Button, Callout, Collapsible, EmptyState, Heading, Link, List, ListItem, read, Row, Separator, set,
+  Skeleton, Stack, Tab, Tabs, Text, Tree, update, type TreeItem
 } from 'orca'
-import type { Card, Detail, File, Note, Part, Size, View, Workspace } from './protocol'
+import { goTo, open, openSourceControl, problem, refresh, review, show, tab, unfolded, view, workspace } from './live'
+import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
+import type { Card, Detail, File, Part, Size, View } from './protocol'
+import { Repositories } from './repositories'
 
-/** Undefined until the first look. */
-const workspace = atom<Workspace | null | undefined>(undefined)
-const view = atom<View | null>(null)
-/** The change that's open. Its parts are how to find it again when an agent gives it another name. */
-const open = atom<{ id: string; parts: string[] } | null>('open', null, { persist: 'workspace' })
-/** The repositories whose files are showing. */
-const unfolded = atom<string[]>([])
-const problem = atom('')
-const isRefreshing = atom(false)
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
-
-// ---- Keeping up ----------------------------------------------------------------------------------
-
-/** The workspace in front. Orca doesn't tell a panel the ID of a plain folder, because there's a path in it. */
-let front: string | undefined
-/** How often somebody went to another workspace. */
-let moves = 0
-let looking: Promise<void> | undefined
-let lookAgain = false
-let isUrgent = false
-let timer: ReturnType<typeof setTimeout> | undefined
-let isVisible = () => true
-
-/** What the panel is showing. An answer that comes after this changed is about something else. */
-const subject = () => JSON.stringify([moves, read(open)?.id])
-
-/** Asks the worker how things are. Calls that come in the meantime become one more look at the end. */
-function look() {
-  lookAgain = true
-  return (looking ??= lookUntilDone())
-}
-
-async function lookUntilDone() {
-  let againInMs = 30_000
-  while (lookAgain) {
-    lookAgain = false
-    const wanted = read(open)
-    const asked = subject()
-    const isRefresh = isUrgent
-    isUrgent = false
-    try {
-      // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
-      const seen = await plugin.request('look', { ...(front && { workspaceId: front }), ...(wanted && { open: wanted }), ...(isRefresh && { isRefresh }) }, { timeoutMs: 110_000 })
-      if (asked !== subject()) {
-        lookAgain = true
-        continue
-      }
-      againInMs = seen.againInMs
-      set(workspace, seen.workspace)
-      set(view, seen.view)
-      set(problem, '')
-      const detail = seen.view?.detail
-      // It's gone, or it has another name now.
-      if (wanted && seen.view && !detail) set(open, null)
-      else if (detail && (detail.id !== wanted?.id || detail.parts.length !== wanted.parts.length)) set(open, { id: detail.id, parts: detail.parts.map(({ id }) => id) })
-    } catch (error) {
-      set(problem, message(error))
-    }
-  }
-  looking = undefined
-  set(isRefreshing, false)
-  clearTimeout(timer)
-  timer = setTimeout(() => isVisible() && void look(), againInMs)
-}
-
-export function setup({ subscriptions, visible }: PanelContext) {
-  let place = ''
-  let terminals: string[] = []
-  isVisible = () => read(visible)
-  subscriptions.push(
-    // Also comes once right away, and whenever a tab opens or closes.
-    on('workspace.changed', ({ context }) => {
-      front = context?.workspaceId
-      const here = JSON.stringify([front, context?.displayName, context?.branch])
-      // Without an ID, another folder can look just the same. But two folders never have a terminal in common.
-      const before = terminals
-      terminals = context?.terminals.map(({ id }) => id) ?? []
-      const isSame = here === place && (!context || front || terminals.some((id) => before.includes(id)))
-      if (!isSame) {
-        place = here
-        moves++
-        set(unfolded, [])
-        // Until the answer is here, an old one is better than nothing. But not in a place without any.
-        if (!context) {
-          set(workspace, null)
-          set(view, null)
-        }
-      }
-      if (context) void look()
-    }),
-    plugin.on('changed', () => isVisible() && void look()),
-    // What happened while nobody could see it.
-    { dispose: watchVisible(visible) }
-  )
-  return () => clearTimeout(timer)
-}
-
-/** Atoms only tell the drawing about a change, so this looks at it once in a while. */
-function watchVisible(visible: PanelContext['visible']) {
-  let was = read(visible)
-  const interval = setInterval(() => {
-    const is = read(visible)
-    if (is && !was) void look()
-    was = is
-  }, 1000)
-  return () => clearInterval(interval)
-}
-
-// ---- What the buttons do -------------------------------------------------------------------------
-
-const here = () => (front ? { workspaceId: front } : {})
-
-function show(change: { id: string } | null) {
-  set(open, change && { id: change.id, parts: [] })
-  set(unfolded, [])
-  void look()
-}
-
-async function attempt(work: () => Promise<unknown>) {
-  try {
-    await work()
-    set(problem, '')
-  } catch (error) {
-    set(problem, message(error))
-  }
-}
-
-const review = ({ id, parts }: Detail, more: { part?: string; path?: string } = {}) =>
-  attempt(() => plugin.request('openReview', { ...here(), id, parts: parts.map((part) => part.id), ...more }))
-
-const goTo = (root: string) => attempt(() => plugin.request('openWorkspace', { root }))
-const openSourceControl = ({ place }: Card) => attempt(() => plugin.request('openSourceControl', { ...here(), ...(place && { root: place.root }) }))
-
-function refresh() {
-  isUrgent = true
-  set(isRefreshing, true)
-  void look()
-}
+export { setup } from './live'
 
 // ---- The list ------------------------------------------------------------------------------------
 
@@ -156,9 +20,6 @@ function Changed({ size }: { size: Size }) {
     </Text>
   )
 }
-
-/** As small as the words around it. On its own, Orca draws a time larger. */
-const Ago = ({ at }: { at: number }) => <Text size="xs" muted><RelativeTime at={at} muted /></Text>
 
 /** How far somebody got with reading it. */
 function readingOf({ files, viewed, changedAgain }: Size) {
@@ -269,49 +130,7 @@ function Overview({ found }: { found: View }) {
   )
 }
 
-function Refresh({ found }: { found: View }) {
-  return (
-    <Row gap="xs">
-      {found.github.isUsed && found.github.at && (
-        <Text size="xs" muted>
-          GitHub <RelativeTime at={found.github.at} muted />
-        </Text>
-      )}
-      <IconButton icon="refresh" label="Look again" size="sm" disabled={read(isRefreshing)} onPress={refresh} />
-    </Row>
-  )
-}
-
-function Problems({ found }: { found: View }) {
-  const { github, problems } = found
-  return (
-    <>
-      {read(problem) && <Callout tone="danger">{read(problem)}</Callout>}
-      {github.problem && (
-        <Callout tone="warning" title="Pull requests may be missing or out of date">
-          <Text size="xs">{github.problem}</Text>
-        </Callout>
-      )}
-      {github.missing.length > 0 && (
-        <Callout tone="neutral" title="No access on GitHub">
-          <Text size="xs">Your GitHub account can't see {github.missing.join(', ')}.</Text>
-        </Callout>
-      )}
-      {problems.map((text) => <Callout key={text} tone="warning"><Text size="xs">{text}</Text></Callout>)}
-    </>
-  )
-}
-
 // ---- One change ----------------------------------------------------------------------------------
-
-function Notes({ notes }: { notes: Note[] }) {
-  if (!notes.length) return null
-  return (
-    <Row gap="sm" wrap>
-      {notes.map(({ tone, text }) => <Text key={text} size="xs" tone={tone} muted={tone === 'neutral'}>{text}</Text>)}
-    </Row>
-  )
-}
 
 const STATUS_WORDS: Record<string, string> = { A: 'new', D: 'deleted', R: 'renamed', C: 'copied' }
 
@@ -341,12 +160,7 @@ function Repository({ part, change }: { part: Part; change: Detail }) {
           {part.step && <Text size="xs" muted>{part.step}</Text>}
           <Text weight="semibold">{part.repo}</Text>
         </Row>
-        {part.pull && (
-          <Row gap="xs">
-            <Link href={part.pull.url}>#{part.pull.number}</Link>
-            <Badge tone={part.pull.tone}>{part.pull.label}</Badge>
-          </Row>
-        )}
+        {part.pull && <PullRequest pull={part.pull} />}
       </Row>
       {part.purpose && <Text size="sm">{part.purpose}</Text>}
       {(!change.branch || part.where) && <Text size="xs" muted>{[!change.branch && (part.branch ?? 'No branch'), part.where].filter(Boolean).join(' · ')}</Text>}
@@ -409,7 +223,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
       {parts.length > 0 && (
         <Stack gap="xs">
           <Row gap="sm" wrap>
-            <Button icon="file-text" onPress={() => review(change)}>Review all changes</Button>
+            <Button variant="solid" tone="accent" icon="file-text" onPress={() => review(change)}>Review all changes</Button>
             {place && !isHere && <Button variant="outline" onPress={() => goTo(place.root)}>Open workspace</Button>}
           </Row>
           {reading && <Text size="xs" tone={size.changedAgain ? 'accent' : 'neutral'} muted={!size.changedAgain}>{reading}</Text>}
@@ -457,7 +271,12 @@ function Screen() {
   if (found.project.repos < 2) {
     return <EmptyState icon="layers" title="Only one repository here" description="This panel is for projects with several. Open the folder that holds them, or add them in Orca's project settings." />
   }
-  return found.detail && read(open) ? <OneChange found={found} change={found.detail} /> : <Overview found={found} />
+  return (
+    <Tabs label="Monorepofy" value={read(tab)} onChange={(value) => set(tab, value)}>
+      <Tab value="changes" label="Changes">{found.detail && read(open) ? <OneChange found={found} change={found.detail} /> : <Overview found={found} />}</Tab>
+      <Tab value="repositories" label="Repositories"><Repositories found={found} /></Tab>
+    </Tabs>
+  )
 }
 
 export default function Panel() {

@@ -262,6 +262,23 @@ test('nothing is loose on a branch that other work goes into after it was releas
   assert.deepEqual([looseText(part), part.files.map(({ path }) => path)], ['1 commit on develop', ['next.js']])
 })
 
+test('what a shared branch has from another one is not loose', async () => {
+  const folder = manyRepos('api', 'web')
+  const api = join(folder, 'api')
+  push(api, 'main', 'release')
+  git(api, 'switch', '-qc', 'develop')
+  commit(api, { 'next.js': 'x\n' })
+  push(api, 'develop')
+  // Git lets it follow that one, and Orca writes down that it started there.
+  git(api, 'switch', '-qc', 'release', 'origin/develop')
+  const loose = async () => (await openSession(folder).look()).notOnABranch.map((part) => [looseText(part), part.into, part.files.map(({ path }) => path)])
+  assert.deepEqual(await loose(), [])
+  git(api, 'config', 'branch.release.base', 'refs/remotes/origin/develop')
+  assert.deepEqual(await loose(), [])
+  commit(api, { 'version.txt': '2\n' })
+  assert.deepEqual(await loose(), [['1 commit on release', 'release', ['version.txt']]])
+})
+
 test("doesn't call everything new when nobody knows the main branch", async () => {
   const folder = newFolder('shop')
   for (const name of ['api', 'web']) newRepo(join(folder, name), { url: null })

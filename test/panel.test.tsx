@@ -1,7 +1,7 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { Card, Detail, Part, View } from '../src/protocol'
+import type { Branch, Card, Detail, Job, Part, Question, Repo, View } from '../src/protocol'
 
 const here = { id: 'identity:shop', name: 'shop', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', isOnThisComputer: true }
@@ -16,15 +16,23 @@ const part = (repo: string, more: Partial<Part> = {}): Part => ({
   files: [{ path: 'src/a.ts', status: 'A', added: 4, removed: 0, seen: 'new', isLoose: false }, { path: 'README.md', status: 'M', added: 1, removed: 1, seen: 'viewed', isLoose: true }], moreFiles: 0, ...more
 })
 const detail = (id: string, more: Partial<Detail> = {}): Detail => ({ ...card(id), why: 'Because people say store.', reason: 'Claude described them as one change.', untouched: ['docs'], parts: [part('api'), part('web', { step: 2 })], ...more })
+const repo = (name: string, more: Partial<Repo> = {}): Repo => ({ repo: name, branch: 'main', commit: null, mark: `mark-${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: 1, whyNoPull: '', whyNoFetch: '', ...more })
+const everyone = [repo('api', { branch: 'stores', isHome: false, follows: 'origin/stores', work: { id: 'one', title: 'Change one' }, notes: [{ tone: 'neutral', text: '1 not pushed' }] }), repo('web', { branch: 'stores', isHome: false, follows: 'fork/stores' }), repo('docs', { notes: [{ tone: 'accent', text: '2 to pull' }] })]
+const all = (rows: Repo[] = everyone) => ({ rows, home: 'main', isTask: false, fetchedAt: 1, unfetched: 0, away: [] })
 const view = (more: Partial<View> = {}): View => ({
   project: { name: 'Shop', repos: 3, isTask: false, isMultiRepo: true }, changes: [card('one'), card('two', { isHere: false })], finished: [], loose: [], waiting: [], quiet: ['docs'], older: [], leftOut: [], problems: [],
-  github: { at: 1, problem: null, missing: [], isUsed: true }, detail: null, at: 1, ...more
+  github: { at: 1, problem: null, missing: [], isUsed: true }, detail: null, repositories: all(), at: 1, ...more
 })
+const job = (more: Partial<Job> = {}): Job => ({ kind: 'pull', at: 5, only: null, isRunning: true, isStopping: false, done: 1, total: 3, tone: 'accent', title: 'Pulling 1 of 3', text: 'web', open: [], fine: [], failed: [], ...more })
+const branch = (name: string, more: Partial<Branch> = {}): Branch => ({ name, remote: null, at: 1, isCurrent: false, where: null, ...more })
 
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
-type World = { view?: Partial<View>; details?: Record<string, Detail>; trouble?: string; refuse?: string; onLook?: () => Promise<void> }
+type World = {
+  view?: Partial<View>; details?: Record<string, Detail>; trouble?: string; refuse?: string; onLook?: () => Promise<void>
+  job?: Job | null; branches?: Branch[]; answer?: { job: Job | null; question: Question | null }; onAct?: () => Promise<void>
+}
 
 /** `world` is what the worker answers. Tests change it. */
 async function open(world: World = {}) {
@@ -38,12 +46,22 @@ async function open(world: World = {}) {
         await world.onLook?.()
         if (world.trouble) throw new Error(world.trouble)
         const other = view({ project: { name: 'Other', repos: 2, isTask: false, isMultiRepo: false }, changes: [] })
-        if (workspaceId === elsewhere.id) return { workspace: elsewhere, view: other, againInMs: 30_000 }
+        if (workspaceId === elsewhere.id) return { workspace: elsewhere, view: other, job: null, againInMs: 30_000 }
         const details = Object.values(world.details ?? {})
         const found = wanted && (details.find(({ id }) => id === wanted.id) ?? details.find(({ parts }) => parts.some(({ id }) => wanted.parts.includes(id))))
-        return { workspace: here, view: view({ ...world.view, detail: found ?? null }), againInMs: 30_000 }
+        return { workspace: here, view: view({ ...world.view, detail: found ?? null }), job: world.job ?? null, againInMs: 30_000 }
       },
-      openReview: act, openWorkspace: act, openSourceControl: act
+      openReview: act, openWorkspace: act, openSourceControl: act, stop: act,
+      forget: () => {
+        world.job = null
+        return act()
+      },
+      act: async () => {
+        await world.onAct?.()
+        act()
+        return world.answer ?? { job: null, question: null }
+      },
+      branches: () => ({ branches: world.branches ?? [], more: 0 })
     }
   })
   panel = await mount(panelModule, { host })
@@ -170,4 +188,110 @@ test('another workspace never shows the changes of the last one', async () => {
   await panel.emit('workspace.changed', { context: null })
   assert.ok(sees('No workspace open'))
   isClean()
+})
+
+// ---- The second tab ------------------------------------------------------------------------------
+
+const goToRepositories = () => panel.select({ label: 'Monorepofy' }, 'repositories')
+const isDisabled = (name: string) => Boolean(panel.find({ role: 'button', text: name })?.props.disabled)
+const marks = (...names: string[]) => names.map((name) => ({ repo: name, mark: `mark-${name}` }))
+
+test('shows which branch every repository is on, and pulls all of them', async () => {
+  const world: World = { answer: { job: job(), question: null } }
+  await open(world)
+  await goToRepositories()
+  assert.ok(sees('Not on main (2)') && sees('On main (1)') && sees('2 to pull') && !sees('In this workspace'))
+  assert.equal(panel.persisted.workspace.tab, 'repositories')
+  await press('Pull all')
+  assert.deepEqual(asked('act'), [{ workspaceId: here.id, action: 'pull', isOne: false, sure: [], repos: marks('api', 'web', 'docs') }])
+  assert.ok(panel.find({ label: 'Pulling 1 of 3' }) && isDisabled('Pull all') && isDisabled('Fetch all') && isDisabled('Switch to main'))
+  await panel.post('progress', { workspaceId: here.id, job: job({ done: 2, title: 'Pulling 2 of 3', text: 'docs' }) })
+  assert.ok(panel.find({ label: 'Pulling 2 of 3' }))
+  // Somebody can have pressed something in another workspace too.
+  await panel.post('progress', { workspaceId: elsewhere.id, job: job({ title: 'Pulling 9 of 9' }) })
+  assert.ok(panel.find({ label: 'Pulling 2 of 3' }))
+  await press('Stop')
+  assert.ok(isDisabled('Stopping') && asked('stop').length === 1)
+  world.job = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 skipped · 1 failed', text: '', open: [{ repos: ['web'], tone: 'danger', text: "Can't reach origin. Are you online?" }], fine: [{ repo: 'docs', text: '2 new commits' }], failed: ['web'] })
+  await panel.post('progress', { workspaceId: here.id, job: world.job })
+  assert.ok(sees('1 updated · 1 skipped · 1 failed') && sees("Can't reach origin. Are you online?") && !isDisabled('Pull all'))
+  await press('Try again')
+  assert.deepEqual(asked('act')[1], { workspaceId: here.id, action: 'pull', isOne: false, sure: [], repos: marks('web') })
+  await panel.post('progress', { workspaceId: here.id, job: world.job })
+  await press('Close')
+  assert.ok(!sees('1 updated · 1 skipped · 1 failed') && asked('forget').length === 1)
+  isClean()
+})
+
+test('says what will happen before all of them go to another branch', async () => {
+  const ask = { action: 'switch' as const, isOne: false, sure: ['plan'], repos: [{ repo: 'api', mark: 'mark-api', to: 'main' }] }
+  const question: Question = { tone: 'accent', title: 'Switch 1 repository to main?', text: '', moves: [{ repo: 'api', text: 'stores → main' }], stays: [{ repos: ['web'], text: '2 files not committed.' }], confirm: 'Switch', ask }
+  const world: World = { answer: { job: null, question } }
+  await open(world)
+  await goToRepositories()
+  await press('Switch to main')
+  assert.deepEqual(asked('act'), [{ workspaceId: here.id, action: 'switch', isOne: false, sure: [], repos: marks('api', 'web').map((item) => ({ ...item, to: 'main' })) }])
+  assert.ok(sees('Switch 1 repository to main?') && sees('api: stores → main') && sees('web: 2 files not committed.'))
+  await press('Cancel')
+  assert.ok(!sees('Switch 1 repository to main?') && asked('act').length === 1)
+  await press('Switch to main')
+  world.answer = { job: job({ kind: 'switch', only: 'api', total: 1, done: 0, title: 'Switching api', text: '' }), question: null }
+  await press('Switch')
+  assert.deepEqual(asked('act')[2], { workspaceId: here.id, ...ask })
+  assert.ok(panel.find({ label: 'Switching api' }) && !sees('Stop'), 'a single one is over before anybody could stop it')
+  isClean()
+})
+
+test('opens one repository, and goes to one of its branches', async () => {
+  const many = Array.from({ length: 60 }, (_, index) => branch(`try-${index}`))
+  const world: World = { branches: [branch('stores', { isCurrent: true }), branch('main'), branch('login', { remote: 'origin' }), branch('search', { where: 'Search' }), ...many], details: { one: detail('one') } }
+  await open(world)
+  await goToRepositories()
+  await press('api')
+  assert.ok(sees('On stores') && sees('Part of “Change one”') && sees('And 14 more branches. Search to find them.'))
+  assert.deepEqual(asked('branches'), [{ workspaceId: here.id, repo: 'api' }])
+  const item = (name: string) => panel.findAll({ type: 'ListItem' }).find(({ text }) => text.startsWith(name))
+  assert.deepEqual(['stores', 'main', 'login', 'search'].map((name) => item(name)?.props.disabled), [true, false, false, true])
+  assert.ok(sees('Only on origin') && sees('Checked out in Search'))
+  await panel.type({ label: 'Find a branch' }, 'LOG')
+  assert.ok(!sees('try-1') && sees('login'))
+  await panel.press(item('login')!)
+  assert.deepEqual(asked('act'), [{ workspaceId: here.id, action: 'switch', isOne: true, sure: [], repos: [{ repo: 'api', mark: 'mark-api', to: 'login', remote: 'origin' }] }])
+  await press('Pull')
+  assert.deepEqual(asked('act')[1], { workspaceId: here.id, action: 'pull', isOne: true, sure: [], repos: marks('api') })
+  // What became of the others is on the first page.
+  world.job = job({ isRunning: false, title: '3 updated' })
+  await panel.post('changed', null)
+  assert.ok(!sees('3 updated'))
+  await press('See what changed')
+  assert.ok(sees('What api adds'))
+  await goToRepositories()
+  await press('← All repositories')
+  assert.ok(sees('3 updated') && sees('Not on main (2)'))
+  await press('web')
+  assert.ok(sees('On stores, which follows fork/stores'))
+  isClean()
+})
+
+test('changes nothing while the panel still shows the last workspace', async () => {
+  const world: World = {}
+  await open(world)
+  await goToRepositories()
+  const states: boolean[] = []
+  // Only the answer about the new one says what the buttons are about.
+  world.onLook = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    states.push(isDisabled('Pull all'))
+  }
+  await panel.emit('workspace.changed', { context: { workspaceId: 'identity:third', displayName: 'third', branch: 'main', terminals: [] } })
+  assert.deepEqual([states, isDisabled('Pull all')], [[true], false])
+  isClean()
+})
+
+test('says what went wrong with a button, and lets somebody press again', async () => {
+  const world: World = { refuse: 'This workspace is no longer open in Orca.' }
+  await open(world)
+  await goToRepositories()
+  await press('Fetch all')
+  assert.ok(sees('This workspace is no longer open in Orca.') && !isDisabled('Fetch all'))
 })

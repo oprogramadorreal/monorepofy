@@ -3,11 +3,12 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { idInLfs, mayUseLfs, WITHOUT_LFS } from './lfs.mjs'
 import { byPath, namesOf } from './paths.mjs'
-import { LONG_LIVED, readRepository, remotesIn, settingsOf, withoutRemote } from './repository.mjs'
+import { LONG_LIVED, readRepository, remotesIn, settingsOf, stateAt, tipNow, USUAL_MAIN, withoutRemote } from './repository.mjs'
 import { run } from './run.mjs'
 
 /**
@@ -37,17 +38,24 @@ const MOST_LETTERS = 50_000_000
 let letters = 0
 /** By folder, what Git said no to: two commits have nothing in common. That changes when more of their history comes. */
 const denied = new Map()
+const questionIn = (cwd, args) => [cwd, ...args].join('\0')
 /** With `read`, what this makes of the answer is all that stays. */
 async function gitOnce(cwd, args, read = (text) => text) {
-  const key = [cwd, ...args].join('\0')
+  const key = questionIn(cwd, args)
   if (answers.has(key)) return answers.get(key)
   if (denied.get(cwd)?.has(key)) return null
   const { error, stdout } = await run('git', [...ONLY_LOOK, ...args], { cwd })
-  const answer = error ? null : read(stdout)
   // With any other number, it couldn't find out.
   if (error?.code === 1) denied.set(cwd, new Set([...(denied.get(cwd) ?? []), key]))
+  if (error) return null
+  const answer = read(stdout)
+  keep(key, answer)
+  return answer
+}
+
+function keep(key, answer) {
   // Somebody else can have asked the same in the meantime.
-  if (error || answers.has(key)) return error ? null : answer
+  if (answers.has(key)) return
   answers.set(key, answer)
   letters += key.length + answer.length
   for (const [oldest, text] of answers) {
@@ -55,7 +63,6 @@ async function gitOnce(cwd, args, read = (text) => text) {
     answers.delete(oldest)
     letters -= oldest.length + text.length
   }
-  return answer
 }
 
 /**
@@ -91,9 +98,12 @@ export async function isTracked(folder, path) {
 /** How many space-separated fields `git status` puts before the path of each kind of line. */
 const FIELDS_BEFORE_PATH = { 1: 8, 2: 9, u: 10, '?': 1 }
 
-/** The commit, the branch and the uncommitted files in what `git status` answers. */
+/**
+ * The commit, the branch and the uncommitted files in what `git status` answers. With `upstream`, that's the branch that
+ * this one follows, and how many commits each of them has alone.
+ */
 export function readStatus(text) {
-  const found = { head: null, branch: null, files: [] }
+  const found = { head: null, branch: null, upstream: null, files: [] }
   const byName = new Map()
   const lines = text.split('\0')
   for (let i = 0; i < lines.length; i++) {
@@ -102,6 +112,9 @@ export function readStatus(text) {
       const value = rest.join(' ')
       if (second === 'branch.oid' && value !== '(initial)') found.head = value
       if (second === 'branch.head' && value !== '(detached)') found.branch = value
+      if (second === 'branch.upstream') found.upstream = { name: value }
+      // It's missing when nobody fetched that branch.
+      if (second === 'branch.ab') [found.upstream.ahead, found.upstream.behind] = value.match(/\d+/g).map(Number)
     } else if (kind in FIELDS_BEFORE_PATH) {
       const fields = lines[i].split(' ')
       const path = fields.slice(FIELDS_BEFORE_PATH[kind]).join(' ')
@@ -114,7 +127,8 @@ export function readStatus(text) {
       // Somebody took it out of Git, and it's still there. Git has two lines about that, and it's one file.
       if (!byName.has(path)) found.files.push(file)
       byName.set(path, file)
-      Object.assign(file, kind === '?' ? { state: '?', isNew: true } : { state: second })
+      // One that Git calls S is another repository inside of this one, and what's different is the commit that it's at.
+      Object.assign(file, kind === '?' ? { state: '?', isNew: true } : { state: second, ...(fields[2].startsWith('S') && { isInner: true }) })
     }
   }
   return found
@@ -125,20 +139,26 @@ export async function lookAt(folder, chosen = {}) {
   /** Everything that somebody reads from this folder later is only about what's here now. */
   const at = { folder, identity: identityOf(folder) }
   forgetMissing(at)
-  const [status, known] = await Promise.all([
-    gitHere(at, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
-    readRepository(folder, chosen)
-  ])
+  const known = await readRepository(folder, chosen)
+  const follows = known?.branches.find(({ name }) => name === known.branch)?.upstream
+  const tip = follows && (await known.tipOf(follows.ref))
+  const status = await gitHere(at, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])
   if (status === null) return known?.isBare ? { ...known, ...at, files: [] } : null
   const now = readStatus(status)
+  // Git also said how far these two are apart, as long as nobody moved one of them in the meantime.
+  if (tip && now.upstream?.name === `${follows.remote}/${follows.name}` && now.head === known.head && (await tipNow(known.gitFolder, follows.ref)) === tip) keepApart(folder, now.head, tip, now.upstream)
   if (now.files.some(({ isConflict }) => isConflict) && !(await addGone(at, now.files))) return null
   const repository = known ?? (await askRepository(folder, now, chosen))
   if (!repository) return null
   const disk = filesIn(at)
   const files = await withLfs(repository, now.files, disk)
+  const isLone = repository.branch === null && repository.head !== null && (await isOnNoBranch(at, repository.head))
   // Without this, some of it could be about one folder and the rest about another one.
-  return isMoved(at) ? null : { ...repository, ...at, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
+  return isMoved(at) ? null : { ...repository, ...at, isLone, files: files.map((file) => ({ ...file, editedAt: disk.stat(file.path)?.mtimeMs ?? null })) }
 }
+
+/** Whether nobody would find a commit again once something else is checked out. When Git doesn't answer, it can be. */
+const isOnNoBranch = async (at, id) => (await gitHere(at, ['rev-list', '-n1', id, '--not', '--branches', '--remotes', '--tags'])) !== ''
 
 /**
  * Next to a file with conflicts, `git status` can leave out one that's gone from the disk: when their texts are alike,
@@ -193,7 +213,7 @@ async function askRepository(folder, { branch, head }, chosen) {
     const key = rest.pop()
     return { section, name: rest.length ? rest.join('.') : null, key, value: lines.join('\n') }
   })
-  const { remotes, remote, isFollowed } = remotesIn(config, chosen)
+  const { remotes, remote, isFollowed, canHaveRule } = remotesIn(config, chosen)
   const tips = new Map()
   const branches = []
   for (const line of refs.split('\n').filter(Boolean)) {
@@ -205,10 +225,38 @@ async function askRepository(folder, { branch, head }, chosen) {
   }
   const tipOf = async (ref) => tips.get(ref) ?? null
   const pointer = tips.get(`refs/remotes/${remote}/HEAD`)?.match(/^ref: refs\/remotes\/[^/]+\/(.+)$/)?.[1]
-  const usual = ['main', 'master', 'trunk', 'develop'].find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
-  const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, mergesInto: async () => [] }
-  return { folder, gitFolder: join(folder, '.git'), isBare: false, busy: null, branch, head, branches, worktrees: [], remotes, remote, isFollowed, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
+  const usual = USUAL_MAIN.find((name) => tips.has(`refs/heads/${name}`) || tips.has(`refs/remotes/${remote}/${name}`))
+  const without = { madeOn: async () => [], madeFrom: async () => null, wasAt: async () => true, wasCalled: async () => false, wasPushed: async () => false, stepThatMade: async () => -1, pushes: async () => [], mergesInto: async () => [] }
+  return { folder, isBare: false, ...(await stateAt(folder)), branch, head, branches, worktrees: [], remotes, remote, isFollowed, canHaveRule, settings, tipOf, ...without, mainBranch: withoutRemote(chosen.base, remote) ?? pointer ?? usual ?? null }
 }
+
+/**
+ * Every branch of a repository, the newest first: the ones here, and the ones that only a remote has, as far as this
+ * computer knows. `folder` is where one is checked out. Null when Git doesn't answer.
+ * @param {string} folder
+ * @param {string[]} remotes Their names.
+ * @returns {Promise<{ name: string, remote: string | null, at: number, folder: string | null }[] | null>}
+ */
+export async function branchesIn(folder, remotes) {
+  const text = await git(folder, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:unix)%00%(symref)%00%(worktreepath)', 'refs/heads', 'refs/remotes'])
+  if (text === null) return null
+  const all = text.split('\n').filter(Boolean).map((line) => line.split('\0')).filter(([, , target]) => !target).map(([ref, date, , worktree]) => {
+    const place = ref.startsWith('refs/heads/') ? { remote: null, name: ref.slice('refs/heads/'.length) } : onRemote(ref, remotes)
+    return place && { ...place, at: Number(date) * 1000, folder: worktree || null }
+  }).filter(Boolean)
+  const here = new Set(all.filter(({ remote }) => !remote).map(({ name }) => name))
+  return all.filter(({ name, remote }) => !remote || !here.has(name))
+}
+
+/**
+ * The remote that has a branch, and its name there, from what Git calls it here. A remote can have a slash in its name,
+ * and then it can look like the start of another one. Null when it's from none of these.
+ */
+function onRemote(ref, remotes) {
+  const remote = [...remotes].sort((a, b) => b.length - a.length).find((item) => ref.startsWith(`refs/remotes/${item}/`))
+  return remote ? { remote, name: ref.slice(`refs/remotes/${remote}/`.length) } : null
+}
+const isSamePlace = (a, b) => Boolean(a && b) && a.remote === b.remote && a.name === b.name
 
 // ---- What a branch is compared with ------------------------------------------------------------
 
@@ -240,48 +288,125 @@ export const isShared = (look, name) => name === look.mainBranch || LONG_LIVED.i
 export const sharedTips = (look, except = null) => tipsOf(look, [look.mainBranch, ...LONG_LIVED].filter((name) => name !== except))
 
 /**
+ * What the settings for every repository say about where Git pushes branches. Some of them can be in other files that are
+ * only for some repositories. Nobody here notices when they change, so this asks again after a while.
+ */
+let forAll = { at: 0, text: null }
+const SETTINGS_ARE_FRESH_MS = 60_000
+function settingsForAll() {
+  if (Date.now() - forAll.at > SETTINGS_ARE_FRESH_MS) {
+    const text = git(tmpdir(), ['config', '--get-regexp', '^(push\\.default|remote\\.pushdefault|remote\\..*\\.push|includeif\\..*\\.path)$'])
+    forAll = { at: Date.now(), text: text.then((answer) => answer ?? '') }
+  }
+  return forAll.text
+}
+
+/** What Git said about where it pushes the branches of a repository, by the folder where that one keeps everything. */
+const pushes = new Map()
+
+/**
+ * Where Git pushes a branch by all of its settings. Null when it wouldn't without somebody who says where to. It answers
+ * for all branches at once, and that's good for as long as nobody changes the settings.
+ */
+async function pushOf(look, name) {
+  const { folder, gitFolder } = look
+  const settings = [look.settings, await settingsForAll()].join('\0')
+  const last = pushes.get(gitFolder)
+  // When Git didn't answer, or doesn't know a branch, it gets another chance with the next look.
+  const isGood = last?.settings === settings && (last.look === look || Boolean((await last.refs)?.has(name)))
+  // Several can find out at the same time that there's something new, and one question is enough.
+  if (!isGood && pushes.get(gitFolder) === last) {
+    const refs = git(folder, ['for-each-ref', '--format=%(refname:lstrip=2)%00%(push)', 'refs/heads']).then((text) => text && new Map(linesOf(text).map((line) => line.split('\0'))))
+    pushes.set(gitFolder, { look, settings, refs })
+  }
+  const refs = await pushes.get(gitFolder).refs
+  return onRemote(refs?.get(name) ?? '', look.remotes.map((remote) => remote.name))
+}
+
+/**
+ * Where somebody said that Git pushes a branch, when it has another name there. With some settings, that's only what the
+ * branch follows, and then nobody said so. Null when there's nothing like that.
+ */
+export async function ruleFor(look, { name, head, upstream }) {
+  // Most people never say so, and a question for each of dozens of repositories takes a while.
+  const canBe = head && (look.canHaveRule || /^(remote\..*\.push|includeif\.)/m.test(await settingsForAll()))
+  const target = canBe ? await pushOf(look, name) : null
+  return target && target.name !== name && !isSamePlace(target, upstream) ? target : null
+}
+
+/**
+ * Where somebody pushed a branch under another name, although no setting says so, as with "git push origin HEAD:name".
+ * Git writes down what it pushed, and the commit says which branch that was: the one that somebody made it on. Null when
+ * there's nothing like that, or when it can be about another branch here.
+ */
+export async function sentTo(look, name) {
+  const remotes = look.remotes.map((remote) => remote.name)
+  const places = (await look.pushes()).map((push) => ({ ...push, ...onRemote(push.ref, remotes) })).filter((place) => place.name && place.name !== name && !isShared(look, place.name))
+  // People also get a branch from there after somebody pushed it, for example to look at its pull request.
+  const isFromThere = async (other, at) => (await look.madeFrom(other))?.at > at
+  const found = await Promise.all(places.map(async ({ remote, name: called, id, at, by }) => {
+    const step = await look.stepThatMade(name, id)
+    const others = step < 0 ? [] : by.filter((other) => other !== name)
+    return { remote, name: called, step: (await Promise.all(others.map((other) => isFromThere(other, at)))).includes(false) ? -1 : step }
+  }))
+  const [newest] = found.filter(({ step }) => step >= 0).sort((a, b) => b.step - a.step)
+  return newest ? { remote: newest.remote, name: newest.name } : null
+}
+
+/**
  * Where a branch goes on a remote, and what's there. The settings of Git can say so. Otherwise it's the same name on
  * the usual remote. But people push to more than one, and then the one that has the most of this branch is it.
  *
  * A branch that was made from another one can follow that, which doesn't mean that it goes there. It does when somebody
- * pushed it there already, or when Orca or GitHub's command line made it: they only let a branch follow another name to
- * go on with a pull request.
+ * pushed it there already, when Git says that it pushes it there, or when Orca or GitHub's command line made it: they
+ * only let a branch follow another name to go on with a pull request. Git can also push it to one that it doesn't follow.
  * @param {boolean} [isLoose] Work goes from many branches into this one. In a task folder it can also be the task's own
  *   that's only called like that.
- * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string } }>}
+ * @param {{ near?: { remote: string, name: string }[], isForPull?: boolean }} [how] `near` is where it was when somebody
+ *   described it. With `isForPull`, it's about where new commits come from. Then it doesn't matter where they go.
+ * @returns {Promise<{ remote: string | null, name: string, head: string | null, trust: 'set' | 'usual' | 'seen', isWhole?: boolean, goal?: { remote: string | null, name: string }, gone?: { remote: string, name: string } | null }>}
  *   `head` is null as long as it isn't there, as far as this computer knows. Without a setting, it's the `usual`
  *   place. With `seen`, all that anybody knows is that the same commits are there, and `isWhole` says whether that's
- *   all of them. Then `goal` is where it goes.
+ *   all of them. Then `goal` is where it goes. When it follows one with another name that isn't there, or had that when
+ *   somebody described it, that's `gone`: it can have gone there before.
  */
-export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name)) {
+export async function sourceOf(look, { name, head, upstream = null, pushRemote = null, startedFrom = null }, isLoose = isShared(look, name), { near = [], isForPull = false } = {}) {
   const isNamesake = upstream?.name === name
   const tipAt = async ({ remote, name: there }) => (remote && (await look.tipOf(`refs/remotes/${remote}/${there}`))) || null
+  const rule = isForPull ? null : await ruleFor(look, { name, head, upstream })
   if (isLoose) {
-    const usual = { remote: look.remote, name, trust: 'usual' }
-    const followed = upstream && (isNamesake || upstream.name !== look.mainBranch) ? { remote: upstream.remote, name: upstream.name, trust: 'set' } : usual
-    const there = await tipAt(followed)
-    return there || followed === usual ? { ...followed, head: there } : { ...usual, head: await tipAt(usual) }
+    // One that follows another shared one was only made from it too.
+    const isMadeFrom = !isNamesake && (isShared(look, upstream?.name) || isStart(upstream, startedFrom))
+    const chosen = rule ?? (isMadeFrom ? null : upstream)
+    const there = chosen && (await tipAt(chosen))
+    const usual = { remote: look.remote, name }
+    return there ? { remote: chosen.remote, name: chosen.name, head: there, trust: 'set' } : { ...usual, head: await tipAt(usual), trust: 'usual' }
   }
 
   // Orca writes down where a branch started. Without that, one that follows a shared branch was only made from it, and
   // nothing but pull requests goes into the main one.
   const isUsualMain = upstream?.name === look.mainBranch && upstream?.remote === look.remote
   const isNew = isStart(upstream, startedFrom) || (isShared(look, upstream?.name) && (isUsualMain || !startedFrom))
-  const other = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
+  const followed = upstream && !isNamesake && !isNew && (pushRemote ?? upstream.remote) === upstream.remote ? upstream : null
   const isRemote = (remote) => look.remotes.some((item) => item.name === remote)
   // GitHub's command line writes down an address instead of the name of a remote.
-  const isOther = Boolean(other) && (Boolean(startedFrom) || !isRemote(other.remote))
-  const chosen = isOther ? other.remote : pushRemote ?? (isNamesake ? upstream.remote : null)
-  const goal = { remote: chosen ?? look.remote, name: isOther ? other.name : name, trust: chosen ? 'set' : 'usual' }
-  const isGoal = (place) => place.remote === goal.remote && place.name === goal.name
+  const set = rule ?? (followed && (startedFrom || !isRemote(followed.remote) || (head && isSamePlace(await pushOf(look, name), followed))) ? followed : null)
+  const chosen = set?.remote ?? pushRemote ?? (isNamesake ? upstream.remote : null)
+  const goal = { remote: chosen ?? look.remote, name: set?.name ?? name, trust: chosen ? 'set' : 'usual' }
+  const isGoal = (place) => isSamePlace(place, goal)
   const remotes = [...new Set([goal.remote, ...look.remotes.map((remote) => remote.name)])].filter(Boolean)
-  const places = [...remotes.map((remote) => ({ remote, name })), ...(other ? [{ remote: other.remote, name: other.name }] : [])]
-  const there = (await Promise.all(places.map(async (place) => ({ ...place, head: await tipAt(place) })))).filter((place) => place.head)
+  const others = [rule, followed, ...(isNamesake ? [] : near)].filter((place, index, all) => place && all.findIndex((item) => isSamePlace(item, place)) === index)
+  const inPlaces = async (places) => (await Promise.all(places.map(async (place) => ({ remote: place.remote, name: place.name, head: await tipAt(place) })))).filter((place) => place.head)
+  const known = await inPlaces([...remotes.map((remote) => ({ remote, name })), ...others])
+  // When it's nowhere, somebody can still have pushed it under a name that nothing else says.
+  const sent = known.length || !head || isForPull ? null : await sentTo(look, name)
+  const there = sent ? await inPlaces([sent]) : known
+  const gone = others.find((other) => !isGoal(other) && !there.some((place) => isSamePlace(place, other))) ?? null
   // Nearly always, that's all there is, and then there's nothing to ask Git. And nobody here knows what's at an address.
-  if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null }
+  if (!head || there.every(isGoal) || !isRemote(goal.remote)) return { ...goal, head: there.find(isGoal)?.head ?? null, gone }
 
-  const known = await Promise.all(there.map(async (place) => ({ ...place, ...(await inCommon(look, { name, head }, place.head)) })))
-  const atGoal = known.find(isGoal)
+  const compared = await Promise.all(there.map(async (place) => ({ ...place, ...(await inCommon(look, { name, head }, place.head)) })))
+  const atGoal = compared.find(isGoal)
   const isIts = async (place) => {
     if (isGoal(place)) return true
     // When nobody pushed it there from here, it's somebody else's. It's only the same as long as there's nothing new here.
@@ -291,13 +416,13 @@ export async function sourceOf(look, { name, head, upstream = null, pushRemote =
     if (goal.trust === 'usual') return true
     return atGoal ? place.missing < atGoal.missing : place.isWhole
   }
-  for (const place of known.sort((a, b) => a.missing - b.missing || Number(isGoal(b)) - Number(isGoal(a)))) {
+  for (const place of compared.sort((a, b) => a.missing - b.missing || Number(isGoal(b)) - Number(isGoal(a)))) {
     if (!(await isIts(place))) continue
     const { remote, name: called, head: tip, isWhole, isFromHere } = place
     if (isGoal(place)) return { ...goal, head: tip, isWhole }
     return { remote, name: called, head: tip, isWhole, trust: called !== name && isFromHere ? 'set' : 'seen', goal }
   }
-  return { ...goal, head: null }
+  return { ...goal, head: null, gone }
 }
 
 /** Whether what Orca wrote down as the start of a branch is this one. */
@@ -317,7 +442,8 @@ export async function inCommon(look, { name, head }, tip) {
   const [own, there] = await Promise.all([head, tip].map((id) => historyOf(look.folder, shared, id)))
   const [ids, marks] = [new Set(there.map(({ id }) => id)), new Set(there.map(({ mark }) => mark))]
   const missing = tip === head ? 0 : own.filter(({ mark }) => !marks.has(mark)).length
-  const isFromHere = made.some(({ id, isNew }) => isNew && ids.has(id))
+  // After a merge, everybody has its commits. But it's still the one that somebody made here when it ends in one of them.
+  const isFromHere = made.some(({ id, isNew }) => isNew && (id === tip || ids.has(id)))
   const isSame = tip === head || (!own.length && isFromHere)
   return {
     missing,
@@ -329,7 +455,14 @@ export async function inCommon(look, { name, head }, tip) {
 }
 
 /** Every place where a commit left another one. After merges in both directions there can be more than one. */
-export const mergeBases = async (folder, a, b) => (a === b ? [a] : linesOf(await gitOnce(folder, ['merge-base', '--all', a, b])))
+export async function mergeBases(folder, a, b) {
+  if (a === b) return [a]
+  // One that has nothing alone is a part of the other one.
+  const known = answers.get(questionIn(folder, howFar(a, b)))
+  const way = known && readApart(known, a, b)
+  if (way && !(way.onlyA && way.onlyB)) return [way.onlyA ? b : a]
+  return linesOf(await gitOnce(folder, ['merge-base', '--all', a, b]))
+}
 const linesOf = (text) => (text ?? '').split('\n').filter(Boolean)
 
 /** The same for when one is enough, as Git picks it. Null when they have nothing in common. */
@@ -397,19 +530,44 @@ export async function hasMoreThan(folder, { base, head }, other) {
     gitOnce(folder, ['cherry', other, head, base]),
     gitOnce(folder, ['log', '--merges', '--cc', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=', head, ...notIn(base), '--'])
   ])
-  return changes === null || merges === null || /^\+/m.test(changes) || merges.trim() !== ''
+  if (changes === null || merges === null || /^\+/m.test(changes) || merges.trim() !== '') return true
+  // Git doesn't count spaces when it says that two commits are the same, and they can be all that somebody changed.
+  const mine = [...changes.matchAll(/^- (\w+)$/gm)].map(([, id]) => id)
+  if (!mine.length) return false
+  const same = linesOf(await gitOnce(folder, ['rev-list', '--no-merges', '--cherry-mark', `${other}...${head}`, ...notIn(base)])).filter((line) => line.startsWith('=')).map((line) => line.slice(1))
+  const all = await gitOnce(folder, ['-c', 'log.showRoot=true', 'log', '--no-walk=unsorted', '--no-show-signature', '--format=%x00commit %H%x00', ...PLAIN_DIFF, ...new Set([...mine, ...same]), '--'],
+    (text) => text.split(/\0commit (\w+)\0/).flatMap((part, index, parts) => (index % 2 ? [`${part} ${marksOf(parts[index + 1])}`] : [])).join('\n'))
+  const known = new Map(linesOf(all).map((line) => line.split(' ')).map(([id, exact, again]) => [id, { from: `${id}^`, to: id, exact, again }]))
+  const theirs = same.filter((id) => known.has(id) && !mine.includes(id)).map((id) => known.get(id))
+  const isSame = async (one, their) => one.exact === their.exact || (one.again === their.again && isPartOf(folder, one, their))
+  const found = await Promise.all(mine.map(async (id) => known.has(id) && (await Promise.all(theirs.map((their) => isSame(known.get(id), their)))).includes(true)))
+  return found.includes(false)
 }
 
-/** Whether one commit alone changes exactly what some work does. After a squash, all of it is in one. */
-export async function isAllIn(folder, { base, head }, id) {
-  const [all, one] = await Promise.all([changeFrom(folder, base, head), changeFrom(folder, `${id}^`, id)])
-  return all !== null && all === one
+/**
+ * Whether everything that changes from one commit `to` another is also in a second change, in exactly the same way. That
+ * one can be about more files. Other people can have changed the same files in between, and what they did has to look the
+ * same before and after both, line by line. When a file has the same lines twice, only that says which of them it is.
+ */
+export async function isPartOf(folder, one, other) {
+  const paths = (await gitOnce(folder, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', one.from, one.to]))?.split('\0').filter(Boolean)
+  if (!paths?.length) return Boolean(paths)
+  const [before, after] = await Promise.all(['from', 'to'].map((when) => gitOnce(folder, ['--literal-pathspecs', 'diff-tree', ...PLAIN_DIFF, '-U0', one[when], other[when], '--', ...paths], marksOf)))
+  return before !== null && after !== null && before.split(' ')[1] === after.split(' ')[1]
 }
 
-/** What's different between two commits, as a mark that stays the same when somebody does it again somewhere else. */
-const changeFrom = (folder, a, b) => gitOnce(folder, ['diff-tree', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', a, b],
-  // The rest of a file can be another one there, so where in it something is doesn't count.
-  (text) => createHash('sha1').update(text.replace(/^(index |@@ ).*\n/gm, '')).digest('hex'))
+const PLAIN_DIFF = ['-p', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames']
+
+/**
+ * Two marks for what's different: one of exactly this, and one that stays the same when somebody does it again while
+ * other people change the same files. Then it doesn't count which version of a file it is, and where in it something is.
+ * When a file has no text, the version is all that Git says about it.
+ */
+function marksOf(text) {
+  const exact = text.replace(/^\n+|\n+$/g, '')
+  const again = exact.split(/^(?=diff --git )/m).map((file) => (/^Binary files /m.test(file) ? file : file.replace(/^index .*\n/gm, '').replace(/^@@ .*$/gm, '@@')))
+  return [exact, again.join('')].map((some) => createHash('sha1').update(some).digest('hex')).join(' ')
+}
 
 /** The newest commit of a branch that somebody merged here, see `mergesInto`. Null when that merge brought several of them. */
 export async function tipOfMerged(folder, { head, isForward }) {
@@ -421,8 +579,18 @@ export async function tipOfMerged(folder, { head, isForward }) {
 /** How many commits each of two commits has that the other one doesn't. Null when one isn't on this computer. */
 export async function apart(folder, a, b) {
   if (a === b) return { onlyA: 0, onlyB: 0 }
-  const counts = (await gitOnce(folder, ['rev-list', '--left-right', '--count', `${a}...${b}`]))?.trim().split('\t').map(Number)
-  return counts ? { onlyA: counts[0], onlyB: counts[1] } : null
+  const counts = await gitOnce(folder, howFar(a, b))
+  return counts && readApart(counts, a, b)
+}
+/** It's the same question from both sides, so Git only hears one of them. */
+const howFar = (a, b) => ['rev-list', '--left-right', '--count', [a, b].sort().join('...')]
+function readApart(counts, a, b) {
+  const [first, second] = counts.trim().split('\t').map(Number)
+  return a < b ? { onlyA: first, onlyB: second } : { onlyA: second, onlyB: first }
+}
+/** Starting Git takes long on Windows, so nobody has to ask for what it said already. */
+function keepApart(folder, a, b, { ahead, behind }) {
+  if (ahead !== undefined) keep(questionIn(folder, howFar(a, b)), (a < b ? [ahead, behind] : [behind, ahead]).join('\t'))
 }
 
 /** Every commit that isn't in any of the others, the newest first. `mark` stays the same when somebody writes it again. */

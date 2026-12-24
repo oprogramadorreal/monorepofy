@@ -12,6 +12,7 @@ import { projectsInOrca } from './orca.mjs'
 import { isInside, isSame, keyOf } from './paths.mjs'
 import { membersOf, placeOf, projectAt } from './project.mjs'
 import { readRepository } from './repository.mjs'
+import { standingOf, unreadable } from './standing.mjs'
 import { branchesToAsk, distances, hasCommit, isAtGoal, isFresh, isOpen, lookEverywhere, piecesOf, slugsOf, takersOf } from './work.mjs'
 
 /** Orca's project settings seldom change, and asking for them starts a program. */
@@ -270,6 +271,7 @@ export class Session {
     this.found = {
       project,
       ...groupWork({ pieces, descriptions, runs, project, now, gitHubAbout, repoAt: this.repoAt }),
+      standings: await Promise.all(seen.filter(({ repo }) => repo.checkout).map((item) => this.standingIn(item))),
       older: read.flatMap((item) => item.older),
       problems: [...seen.map((item) => ({ repo: item.repo.name, text: this.problemIn(item) })), ...pieces.map(({ repo, problem }) => ({ repo, text: problem }))].filter(({ text }) => text),
       github: { at: pulls.at, missing: pulls.missing, problem: pulls.problem, isUsed: seen.some((item) => slugsOf(item).length) },
@@ -278,6 +280,12 @@ export class Session {
       at: now
     }
     return this.found
+  }
+
+  /** How a repository stands in the folder that's open, see `standingOf`. */
+  async standingIn({ repo, looks }) {
+    const here = looks.find(({ look }) => isSame(look.folder, repo.checkout))?.look
+    return here ? standingOf(repo, here, looks[0].look, this.lookAt) : unreadable(repo.name, repo.checkout)
   }
 
   /** What Git can't read of a repository. */

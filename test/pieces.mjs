@@ -12,7 +12,7 @@ export function piece(repo, branch, more = {}) {
   const place = more.place ?? null
   return {
     id: [repo, branch ?? '', place?.id ?? ''].join('\n'), repo, about: null, branch, place, folder: join(place?.root ?? SHOP, repo), source: join(SHOP, repo), isCheckedOut: Boolean(place), isLoose: !branch || branch === 'main',
-    startedAt: null, task: null, isOver: false, isAway: false, isAside: false, alsoIn: null, hasLanded: false, tip: null, had: [], reviewedOn: null, slug: `example/${repo}`, pull: null, otherPulls: [], isFollowed: true, busy: null, into: 'main', isIntoHere: true, isMixed: false, uncommitted: 0, conflicts: 0, earlier: {}, sinceHead: null, inCommits: [], apart: null, github: 'known', pushed: null, base: 'b', head: 'h',
+    startedAt: null, task: null, isOver: false, isAway: false, isAside: false, alsoIn: null, moreIn: [], hasLanded: false, tip: null, had: [], reviewedOn: null, slug: `example/${repo}`, pull: null, otherPulls: [], isFollowed: true, busy: null, into: 'main', isIntoHere: true, isMixed: false, uncommitted: 0, conflicts: 0, earlier: {}, sinceHead: null, inCommits: [], apart: null, github: 'known', pushed: null, base: 'b', head: 'h',
     commits: [{ id: 'h', title: 'Do it', agents: [] }], otherCommits: [], files: [{ path: 'app.js', status: 'M', added: 1, removed: 1 }], isEmpty: false, changedAt: 1, problem: null, notPushed: null, notHere: 0, notInPull: null, onlyInPull: null, ...more
   }
 }

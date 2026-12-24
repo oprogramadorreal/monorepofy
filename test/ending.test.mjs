@@ -303,7 +303,105 @@ test("what's left here of a branch after the merge is only new work when its pul
     return [nextOf(change).title, title, text]
   }
   assert.deepEqual(await approved(head), ['Merged', 'Approved by Codex', 'Exactly as it is now.'])
+  // Here, it can still be as it was before somebody added more.
+  const older = () => git(web, 'reset', '-q', '--hard', `${head}~1`)
+  for (const doIt of [older, () => { older(); sayItBetter() }]) assert.deepEqual(await approved(head, doIt), ['Merged', 'Approved by Codex', 'Here, web has less than that.'], String(doIt))
   assert.deepEqual(await approved(null), ['Merged', 'Changed after the approval', "The version of web that Codex approved is here, and not what's in the pull request."])
+})
+
+test("what somebody added to a pull request on GitHub before the merge makes nothing new out of what's here", async () => {
+  const folder = manyRepos('web')
+  const web = join(folder, 'web')
+  const start = git(web, 'rev-parse', 'main')
+  git(web, 'switch', '-q', '--detach', 'main')
+  const newer = commit(web, { 'other.js': 'x\n' })
+  git(web, 'switch', '-qc', 'login', start)
+  const here = commit(web, { 'login.js': 'x\n' })
+  // There's a button on GitHub that gets what's new on main into a branch. Somebody fetched after that.
+  git(web, 'switch', '-q', '--detach', here)
+  git(web, 'merge', '-q', '--no-edit', newer)
+  const head = git(web, 'rev-parse', 'HEAD')
+  for (const [name, id] of [['main', newer], ['login', head]]) git(web, 'update-ref', `refs/remotes/origin/${name}`, id)
+  git(web, 'switch', '-q', 'login')
+  const look = async () => {
+    const session = openSession(folder, { 'example/web': [pull({ number: 7, repo: 'example/web', from: 'example/web', branch: 'login', head, baseHead: newer, state: 'merged', endedAt: Date.now(), isOwn: false })] })
+    await session.look()
+    await session.askGitHub()
+    return session.found.changes.map((change) => nextOf(change).title)
+  }
+  assert.deepEqual(await look(), ['Merged'])
+  // A new branch with that name has nothing to do with it, as long as nobody did anything on it.
+  git(web, 'reset', '-q', '--hard', start)
+  assert.deepEqual(await look(), [])
+})
+
+test("a branch is something else than its pull request once somebody takes out what corrected it", async () => {
+  const folder = manyRepos('api')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'switch', '-qc', 'deploy')
+  commit(api, { 'target.txt': 'production\n', 'deploy.js': 'x\n' }, 'Deploy it')
+  const head = commit(api, { 'target.txt': 'staging\n' }, 'Try it first')
+  push(api, 'deploy')
+  git(api, 'switch', '-q', 'main')
+  git(api, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #1', 'deploy')
+  push(api, 'main')
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', branch: 'deploy', id: head, base: start }] }] })
+  const said = async (message, from = `${head}~1`) => {
+    git(api, 'switch', '-qC', 'deploy', from)
+    if (message) git(api, 'commit', '-q', '--amend', '-m', message)
+    const session = openSession(folder, { 'example/api': [pull({ branch: 'deploy', head, baseHead: start, state: 'merged', endedAt: Date.now(), mergedAs: git(api, 'rev-parse', 'main') })] })
+    await session.look()
+    await session.askGitHub()
+    const [change] = session.found.changes
+    return [nextOf(change).title, approvalOf(change).title, approvalOf(change).text]
+  }
+  // Every commit here was in the pull request too. But what comes out of them wasn't.
+  assert.deepEqual(await said('Deploy it now'), ['Open a pull request for api', 'Changed after the approval', "The version of api that Codex approved is in the pull request, and not what's here now."])
+  // Without a new commit, it's only from before that. And here, only the words are new.
+  assert.deepEqual(await said(null), ['Merged', 'Approved by Codex', 'Here, api has less than that.'])
+  assert.deepEqual(await said('Try it on staging first', head), ['Merged', 'Approved by Codex', 'Exactly as it is now.'])
+})
+
+test("what's left of a branch isn't all of it only because nothing is different since its start", async () => {
+  const folder = manyRepos('api')
+  const api = join(folder, 'api')
+  const start = git(api, 'rev-parse', 'main')
+  git(api, 'switch', '-qc', 'deploy')
+  commit(api, { 'target.txt': 'production\n' }, 'Deploy it')
+  // Some people do that to run the checks again.
+  git(api, 'commit', '-q', '--allow-empty', '-m', 'Try again')
+  const head = commit(api, { 'target.txt': 'staging\n' }, 'Try it first')
+  push(api, 'deploy')
+  saveRun({ workspace: folder, status: 'approved', rounds: [{ number: 1, result: 'approved', commits: [{ repo: 'api', branch: 'deploy', id: head, base: start }] }] })
+  const said = async (merge, doIt, about = {}) => {
+    git(api, 'switch', '-qC', 'main', start)
+    merge()
+    push(api, 'main')
+    const mergedAs = git(api, 'rev-parse', 'main')
+    git(api, 'switch', '-qC', 'deploy', head)
+    doIt()
+    const session = openSession(folder, { 'example/api': [pull({ branch: 'deploy', head, baseHead: start, state: 'merged', endedAt: Date.now(), mergedAs, ...about })] })
+    await session.look()
+    await session.askGitHub()
+    const [change] = session.found.changes
+    return [nextOf(change).title, approvalOf(change).text]
+  }
+  const less = ['Merged', 'Here, api has less than that.']
+  const withMerge = () => git(api, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #1', head)
+  const byHand = () => git(api, 'merge', '-q', '--ff-only', head)
+  const asOne = () => { git(api, 'merge', '-q', '--squash', head); commit(api, {}, 'Deploy it (#1)') }
+  const without = () => { git(api, 'reset', '-q', '--hard', 'HEAD~1'); git(api, 'commit', '-q', '--amend', '--allow-empty', '-m', 'Once more') }
+  const onTop = () => { git(api, 'merge', '-q', '--no-edit', 'main'); git(api, 'commit', '-q', '--allow-empty', '-m', 'Once more') }
+  // Without the first and the last commit, there's nothing to see here at all.
+  const nothing = () => { git(api, 'reset', '-q', '--hard', start); git(api, 'commit', '-q', '--allow-empty', '-m', 'Try again') }
+  for (const merge of [withMerge, byHand]) {
+    assert.deepEqual(await said(merge, without), less, String(merge))
+    // GitHub doesn't always say where it started, and then Git can't either.
+    assert.deepEqual(await said(merge, without, { baseHead: null }), ['Merged', `api can have more than that. ${less[1]}`], String(merge))
+  }
+  assert.deepEqual(await said(asOne, nothing), less)
+  assert.deepEqual(await said(asOne, onTop), ['Merged', 'Exactly as it is now.'])
 })
 
 test('a pull request that somebody changed on GitHub before the merge is merged, also when nobody fetched that', async () => {

@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "monorepofy",
   "name": "Monorepofy",
-  "version": "0.2.1",
-  "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands, in one place.",
+  "version": "0.3.0",
+  "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands. Pull all repositories, or take them back to their main branch, with one button.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/monorepofy",
   "license": "MIT",
@@ -17,6 +17,8 @@
   "screenshots": [
     { "path": "images/panel-dark.png", "theme": "dark", "alt": "The panel twice: every change in the project, and one of them with its three repositories", "caption": "Every change with what it needs next, and one of them in detail" },
     { "path": "images/panel-light.png", "theme": "light", "alt": "The panel twice: every change in the project, and one of them with its three repositories", "caption": "Every change with what it needs next, and one of them in detail" },
+    { "path": "images/repositories-dark.png", "theme": "dark", "alt": "The second tab of the panel twice: all repositories with the branch that each one is on, and one of them with its branches", "caption": "Which branch every repository is on, and buttons to pull or switch all of them" },
+    { "path": "images/repositories-light.png", "theme": "light", "alt": "The second tab of the panel twice: all repositories with the branch that each one is on, and one of them with its branches", "caption": "Which branch every repository is on, and buttons to pull or switch all of them" },
     { "path": "images/review-dark.png", "theme": "dark", "alt": "The review tab: one change with its files from four repositories, and what's different in them", "caption": "All files of one change in one tab, from every repository" },
     { "path": "images/review-light.png", "theme": "light", "alt": "The review tab: one change with its files from four repositories, and what's different in them", "caption": "All files of one change in one tab, from every repository" }
   ],
