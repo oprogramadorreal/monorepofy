@@ -17,7 +17,7 @@ One change often needs more than one repository. Monorepofy shows it as the one 
 2. Paste this address, then press **Continue** and **Install**:
 
    ```
-   https://github.com/oprogramadorreal/monorepofy/tree/main
+   https://github.com/oprogramadorreal/monorepofy
    ```
 
 3. Look at what the plugin can access, then press **Enable plugin**.
@@ -79,7 +79,7 @@ Run this in a terminal. On Linux, the command is `orca-ide`.
 orca plugin update oprogramadorreal.monorepofy
 ```
 
-If it says that the plugin is pinned to a commit, install it again as above. The `/tree/main` in the address is what makes it follow new versions.
+This gets the newest version, and you only have to approve it again when it needs new access. If it says that the plugin is pinned to a commit, install it again as above.
 
 ## Remove
 
