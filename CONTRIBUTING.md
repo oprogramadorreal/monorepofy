@@ -64,7 +64,14 @@ The sign in Orca's sidebar is the `path` of the panel in [orca-plugin.json](orca
 
 ## Release it
 
-Orca installs what's on `main`. Raise `version` in [orca-plugin.json](orca-plugin.json) in the same pull request as every change that people would notice: the last number for a fix, the middle one for something new.
+1. Raise `version` in [orca-plugin.json](orca-plugin.json), in the same pull request as every change that people would notice: the last number for a fix, the middle one for something new.
+2. Merge the pull request into `main`.
+
+GitHub tests it on Windows, macOS and Linux. If everything passes, it publishes that commit as the new version, with the commit messages as the release notes. If something fails, push a fix. You don't have to raise the version again.
+
+What gets merged without a new version stays unpublished until the next one. Only people who installed the plugin from `/tree/main` get it before that.
+
+People get the new version with `orca plugin update oprogramadorreal.monorepofy`. Orca doesn't tell them about it, because it only looks for updates of plugins from a catalog.
 
 An update that needs new access has to be approved again by everyone who uses the plugin. New access means a new panel, editor, command, shortcut, event, server or capability in `orca-plugin.json`, so only add one when it's worth that.
 
