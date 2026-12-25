@@ -218,6 +218,19 @@ export function stop() {
   void inThisOne('stop')
 }
 
+/** Has an agent sum up what the pull brought that the panel shows. What goes wrong with that stays next to its button. */
+export async function summarize() {
+  const [where, now] = [read(workspace), read(job)]
+  if (!where || !now?.summary || now.summary.state === 'opening' || isOff()) return
+  const say = (next: Job) => read(job)?.at === now.at && set(job, next)
+  say({ ...now, summary: { state: 'opening', problem: '' } })
+  try {
+    say(await plugin.request('summarize', { workspaceId: where.id, at: now.at }, { timeoutMs: 110_000 }))
+  } catch (error) {
+    say({ ...now, summary: { ...now.summary, problem: message(error) } })
+  }
+}
+
 /** Somebody read what became of it. */
 export function forget() {
   set(job, null)

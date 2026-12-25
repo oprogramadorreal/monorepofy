@@ -15,8 +15,13 @@ import { pullOf, standingNow, switchOf, UNREADABLE } from './standing.mjs'
 /**
  * What became of one repository: it's `done`, it was the `same` already, it's `alone` without a branch on a remote, it
  * `stays` as it is, or it `failed`. With `unsure`, Git stopped somewhere in between, and somebody has to look. `trouble`
- * is what went wrong after it was done.
- * @typedef {{ state: 'done' | 'same' | 'alone' | 'stays' | 'failed' | 'unsure', text: string, trouble?: string }} Result
+ * is what went wrong after it was done. `brought` is there when a pull moved the branch, also when something else went
+ * wrong then.
+ * @typedef {{ state: 'done' | 'same' | 'alone' | 'stays' | 'failed' | 'unsure', text: string, trouble?: string, brought?: Brought }} Result
+ *
+ * The commits that a pull brought to a branch: everything after `from`, up to `to`. They stay the same ones, whatever
+ * happens in the repository later.
+ * @typedef {{ folder: string, branch: string, from: string, to: string, commits: number }} Brought
  */
 const say = (state, text) => ({ state, text })
 export const CHANGED = say('stays', 'It changed after the panel showed it. Look at it, and press once more.')
@@ -117,7 +122,7 @@ export async function fetchOne({ folder, remote, remotes, follows, isUnreadable 
 
 /**
  * What Git has to do in a repository, and how it is after that.
- * @typedef {{ args: string[], settings?: Record<string, string>, more?: Record<string, string>, to: { branch: string, head: string }, text: string }} Step
+ * @typedef {{ args: string[], settings?: Record<string, string>, more?: Record<string, string>, to: { branch: string, head: string }, text: string, brought?: Brought }} Step
  */
 
 /**
@@ -211,7 +216,8 @@ export async function pullOne(repo, seen, { isOne = false, objection = nothing }
       settings: { [`branch.${branch}.mergeOptions`]: '' },
       more: { GIT_REFLOG_ACTION: 'pull' },
       to: { branch, head: target },
-      text: plural(way.onlyB, 'new commit')
+      text: plural(way.onlyB, 'new commit'),
+      brought: { folder: now.folder, branch, from: now.head, to: target, commits: way.onlyB }
     }
   }, objection)
 }
@@ -245,25 +251,26 @@ export const switchOne = (repo, seen, { to, remote, isSure = false, objection = 
 }, objection)
 
 /** Looks at what's there after Git is done, because Git can say yes and leave something behind, or no and be there. */
-async function outcome(repo, before, answer, { to, text }) {
+async function outcome(repo, before, answer, { to, text, brought }) {
   if (answer.error?.code === 'STILL_RUNNING') return say('unsure', whyNot(answer))
   const after = await standingNow(repo)
   const why = answer.error && whyNot(answer)
   if (!after) return say('unsure', [why, UNREADABLE].filter(Boolean).join(' '))
   const isAt = (place) => after.branch === place.branch && after.head === place.head && !after.busy
   const hasSameFiles = after.files.join('\n') === before.files.join('\n')
+  const moved = (state, text) => ({ ...say(state, text), ...(brought && { brought }) })
   if (isAt(to)) {
-    if (!hasSameFiles) return say('unsure', `${text}, but some files aren't as Git has them. Another program can have had them open. Look at it in Source Control.`)
+    if (!hasSameFiles) return moved('unsure', `${text}, but some files aren't as Git has them. Another program can have had them open. Look at it in Source Control.`)
     // Git leaves a repository inside of this one where it is, also when this one wants another commit of it now.
     const left = after.inners.filter((path) => !before.inners.includes(path))
     const trouble = why ?? (left.length ? `${left.join(', ')} ${left.length > 1 ? 'are repositories' : 'is a repository'} inside of it, and still at another commit. Before you run git submodule update, save the files in there that Git ignores, because it can replace them.` : null)
-    return { ...say('done', text), ...(trouble && { trouble }) }
+    return { ...moved('done', text), ...(trouble && { trouble }) }
   }
   if (isAt(before) && hasSameFiles) return say('failed', why ?? 'Git said that it worked, but nothing moved.')
   if (to.branch === before.branch && after.branch !== to.branch) {
     const { branch } = after
     const mine = await after.look.tipOf(`refs/heads/${to.branch}`)
-    if (mine === to.head && !why) return { ...say('done', text), trouble: `Somebody went to ${branch ?? 'a commit'} at the same moment, and that's what's checked out now.` }
+    if (mine === to.head && !why) return { ...moved('done', text), trouble: `Somebody went to ${branch ?? 'a commit'} at the same moment, and that's what's checked out now.` }
     // Git moves the branch that's checked out by then, as long as it was at the same commit.
     const was = before.look.branches.find(({ name }) => name === branch)?.head
     if (!why && mine === before.head && was === mine && isAt({ branch, head: to.head })) return say('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To see where it was before, run git reflog in it.`)
@@ -294,7 +301,7 @@ const STILL_HERE_MS = 60_000
  * @param {{ repo: string, gitFolder: string, work: () => Promise<Result> }[]} items
  * @param {(job: Job) => void} tell Hears about every step.
  * @param {() => Promise<unknown>} [last] What belongs to it once Git is done with all of them.
- * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void> }} Job
+ * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, summary?: import('./protocol').Summary }} Job
  * @returns {Job} With `stop`, the ones that nobody started yet stay as they are. The others get to their end: Git doesn't
  *   clean up when somebody ends it on Windows.
  */

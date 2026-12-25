@@ -72,7 +72,8 @@ const branches = [
   branch('order-again', 1, { isCurrent: true }), branch('main', 5), branch('fix-totals', 3, { remote: 'origin' }), branch('passkeys', 26, { where: 'passkeys' }),
   ...['faster-search', 'gift-cards', 'new-taxes', 'refunds', 'try-queues'].map((name, index) => branch(name, 50 + 40 * index))
 ]
-const job = (more: Partial<Job>): Job => ({ kind: 'pull', at, only: null, isRunning: false, isStopping: false, done: 7, total: 7, tone: 'success', title: '', text: '', open: [], fine: [], failed: [], ...more })
+const job = (more: Partial<Job>): Job => ({ kind: 'pull', at, only: null, isRunning: false, isStopping: false, done: 7, total: 7, tone: 'success', title: '', text: '', open: [], fine: [], failed: [], summary: null, ...more })
+const pulled = (more: Partial<Job> = {}) => job({ title: '3 updated · 4 had nothing new', fine: [{ repo: 'api', text: '6 new commits' }, { repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }], summary: { state: 'none', problem: '' }, ...more })
 
 const found: View = {
   project: { name: 'Shop', repos: 7, isTask: true, isMultiRepo: true },
@@ -123,10 +124,14 @@ export default defineCheck({
   'repositories with other main branches': second({ ...everyone, rows: [...everyone.rows.slice(1), repo('old', { branch: 'master', home: 'master' }), repo('strange', { branch: 'x', home: null, isHome: false, follows: null })], home: null }),
   'while it pulls': second(everyone, { job: job({ isRunning: true, done: 3, tone: 'accent', title: 'Pulling 3 of 7', text: 'infra, mobile and shared' }) }),
   'after it pulled': second(everyone, { job: job({
-    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'], fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
+    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'], summary: { state: 'none', problem: '' }, fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
     open: [{ repos: ['infra', 'mobile'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['api'], tone: 'warning', text: '2 files not committed. To pull it anyway, press it in the list.' }]
   }) }),
+  'after it pulled without problems': second(everyone, { job: pulled() }),
+  'while it opens an agent': second(everyone, { job: pulled({ summary: { state: 'opening', problem: '' } }) }),
+  'after it opened an agent': second(everyone, { job: pulled({ summary: { state: 'open', problem: '' } }) }),
+  'without an agent to open': second(everyone, { job: pulled({ summary: { state: 'none', problem: 'Choose a default agent in Settings → Agents first, so that Orca knows which one to open.' } }) }),
   'one of the repositories': second(everyone, { repo: 'api' }),
-  'one repository after a pull': second(everyone, { repo: 'docs', job: job({ only: 'docs', title: 'docs was updated', text: '4 new commits' }) }),
+  'one repository after a pull': second(everyone, { repo: 'docs', job: job({ only: 'docs', title: 'docs was updated', text: '4 new commits', summary: { state: 'none', problem: '' } }) }),
   "a repository that Git can't read": second({ ...everyone, rows: [repo('web', { branch: null, home: null, isHome: false, follows: null, fetchedAt: null, notes: [note('danger', "Git can't read it. Run git status in it to see why.")], whyNoPull: "Git can't read it. Run git status in it to see why.", whyNoFetch: "Git can't read it. Run git status in it to see why." })] }, { repo: 'web' })
 })

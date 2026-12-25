@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { Problem } from './problem.mjs'
 import { run } from './run.mjs'
 
 /** As Orca names it: the owner of the repository it was installed from, or `local` for a folder. */
@@ -27,17 +28,25 @@ export function orcaExecutable({ env = process.env, platform = process.platform,
   return resources.filter(Boolean).map((folder) => join(folder, 'bin', name)).find((file) => existsSync(file)) ?? null
 }
 
-/** What Orca answers, or null when it doesn't. Not from a project: a sandboxed Orca leaves a debug.log wherever it runs. */
-async function ask(args) {
+/**
+ * What Orca says to that, also when it's no. Null when it says nothing. Not from a project: a sandboxed Orca leaves a
+ * debug.log wherever it runs.
+ */
+async function call(args, timeoutMs = 15_000) {
   const program = orcaExecutable()
   if (!program) return null
-  const { stdout } = await run(program, [...args, '--json'], { cwd: tmpdir(), timeoutMs: 15_000 })
+  const { stdout } = await run(program, [...args, '--json'], { cwd: tmpdir(), timeoutMs })
   try {
-    const reply = JSON.parse(stdout)
-    return reply.ok ? reply.result : null
+    return JSON.parse(stdout)
   } catch {
     return null
   }
+}
+
+/** What Orca answers, or null when it doesn't. */
+async function ask(args) {
+  const reply = await call(args)
+  return reply?.ok ? reply.result : null
 }
 
 const isLocal = (host) => (host ?? 'local') === 'local'
@@ -72,4 +81,39 @@ const realOf = (path) => realpath(path).catch(() => resolve(path))
 /** Shows the panel in the right sidebar. An installed plugin and a folder in development have other names. */
 export async function openPanel() {
   for (const key of pluginKeys) if (await ask(['plugin', 'open', key, '--panel=changes'])) return
+}
+
+/**
+ * The agent that the person chose for new tabs. Orca doesn't say so when they let it choose, or when theirs isn't
+ * installed anymore. Then this only takes one when there's no other: they decide which company gets to read their code.
+ */
+async function defaultAgent(where) {
+  const agents = (await ask(['agent', 'installed', where]))?.agents
+  if (!agents) throw new Problem("Orca didn't say which agents it has. Try again in a moment.")
+  if (!agents.length) throw new Problem("Orca can't find an agent on this computer. Install one, or turn one on in Settings → Agents.")
+  const agent = agents.find((item) => item.default) ?? (agents.length === 1 ? agents[0] : null)
+  if (!agent) throw new Problem('Choose a default agent in Settings → Agents first, so that Orca knows which one to open.')
+  return agent
+}
+
+/** What Orca says when the agent got its first message: it's in the chat, or in the terminal. */
+const ARRIVED = ['journaled', 'handed-to-terminal']
+
+/**
+ * Opens the default agent in a new tab of a workspace and gives it something to do. It's a chat or a terminal, as the
+ * person likes that agent, and Orca shows the tab right away.
+ * @returns {Promise<{ isAsked: boolean }>} Whether it got that for sure. Otherwise only the tab is there.
+ */
+export async function openAgent({ folder, prompt }) {
+  const where = `--worktree=path:${folder}`
+  const { id, name } = await defaultAgent(where)
+  // With the value in the same word, a text can't become an option.
+  const args = ['agent', 'launch', `--agent=${id}`, where, `--prompt=${prompt}`, '--focus']
+  let reply = await call(args, 60_000)
+  // Only the answer got lost, and the agent can be there. With this ID, Orca tells about that one and never opens another.
+  const lost = reply?.error?.data?.operationId
+  if (lost) reply = await call([...args, `--retry-launch=${lost}`], 30_000)
+  if (reply?.ok) return { isAsked: ARRIVED.includes(reply.result.prompt?.outcome) }
+  if (!reply || lost) throw new Problem(`Orca didn't say whether it opened ${name}. Look for a new tab before you press again.`)
+  throw new Problem(`Orca couldn't open ${name}: ${reply.error?.message ?? "it didn't say why"}`)
 }

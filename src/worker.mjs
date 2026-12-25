@@ -12,8 +12,9 @@ import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
-import { branchRows, jobView, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
+import { branchRows, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
+import { broughtBy, promptFor } from './summary.mjs'
 import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
 import { setViewed, stateOf } from './viewed.mjs'
@@ -26,7 +27,7 @@ const MOST_SESSIONS = 4
  * and Linux needs it for everything.
  */
 const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
-/** How long to show that something worked. After that, only what somebody has to do something about. */
+/** How long to show that something worked. After that, only what somebody has to do something about, or what they can have summed up. */
 const GOOD_NEWS_MS = 60_000
 /** Orca takes 200 messages from a plugin in 10 seconds. */
 const TELL_AGAIN_MS = 250
@@ -187,7 +188,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const job = jobs.get(id)
     if (!job) return null
     const shown = jobView(job)
-    return !job.isRunning && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
+    return !job.isRunning && !shown.summary && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
 
   /** Says for a folder whether an agent is at work in it, or in one around it. Orca can leave out what it doesn't know. */
@@ -241,6 +242,24 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('forget', ({ workspaceId }) => {
     if (!jobs.get(workspaceId)?.isRunning) jobs.delete(workspaceId)
     return null
+  })
+
+  /** An agent reads everything that this pull brought. The commits are from the pull itself, so what happened since then doesn't matter. */
+  orca.panels.handle('summarize', async ({ workspaceId, at }) => {
+    const { front } = await localWorkspace(workspaceId)
+    const job = jobs.get(front.id)
+    if (job?.at !== at || !jobView(job).summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, or Orca started the plugin again.")
+    // Somebody can press twice.
+    if (job.summary?.state === 'opening') return jobView(job)
+    const before = job.summary ?? NO_SUMMARY
+    job.summary = { state: 'opening', problem: '' }
+    try {
+      const { isAsked } = await cli.openAgent({ folder: front.path, prompt: promptFor(broughtBy(job.results), front.path) })
+      job.summary = { state: 'open', problem: isAsked ? '' : "The agent is open, but Orca can't say whether it knows what to do. Look at its tab." }
+    } catch ({ message }) {
+      job.summary = { ...before, problem: message }
+    }
+    return jobView(job)
   })
 
   orca.panels.handle('branches', async ({ workspaceId, repo }) => {

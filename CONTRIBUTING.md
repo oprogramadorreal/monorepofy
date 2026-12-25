@@ -18,12 +18,14 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 | What counts as one change, and what's in the way of a merge | [src/changes.mjs](src/changes.mjs) |
 | What the second tab says about each repository | [src/rows.mjs](src/rows.mjs) |
 | What its buttons do, and when they leave a repository alone | [src/actions.mjs](src/actions.mjs) and [src/standing.mjs](src/standing.mjs) |
+| What an agent is asked to say about a pull | [src/summary.mjs](src/summary.mjs) |
 | The review tab | [src/review](src/review) for the page, and [src/review.mjs](src/review.mjs) for what's in it |
 | What agents are told, and their tools | [src/server.mjs](src/server.mjs), and [src/report.mjs](src/report.mjs) for the answers |
 
 A few rules hold it together:
 
 - **Only look, until a person presses a button.** Fetching, pulling and going to another branch are in [src/actions.mjs](src/actions.mjs), and nothing else in here changes a repository. Agents have no tool for it. Commits, pushes and pull requests are Orca's job and the agents', and nothing in here changes GitHub.
+- **Only start an agent when a person asks for one.** It costs them money, and it sends their code to the company behind it. So the button says what it does, and nobody else decides which agent that is.
 - **Never lose anything.** No merges, rebases, stashes or force, and nothing gets deleted, whatever somebody's Git settings say. When there's a doubt, a repository stays as it is, and the panel says why.
 - **Never sound more certain than you are.** A guess says that it is one. When GitHub doesn't answer, the panel says that too, and nothing looks ready to merge.
 - **Treat what's in a repository as somebody else's.** File names, titles and branches can say anything, so they only ever travel as values and show up as text.
@@ -94,6 +96,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/changes.mjs`, `src/view.mjs` | Puts the work of all repositories together into changes, and says it in words |
 | `src/standing.mjs`, `src/rows.mjs` | Where each repository stands and whether it can move, and that in words |
 | `src/actions.mjs` | Fetches, pulls and goes to other branches. Nothing else changes a repository |
+| `src/summary.mjs` | What an agent is asked after a pull, with the exact commits that came in |
 | `src/git.mjs`, `src/github.mjs`, `src/orca.mjs` | Every call to Git, to GitHub's command line and to Orca's. If an update of one of them breaks something, look here first |
 | `src/lfs.mjs`, `src/disk.mjs` | Large files that Git keeps somewhere else, and reading files without following links out of a repository |
 | `src/run.mjs`, `src/paths.mjs`, `src/problem.mjs` | Small helpers: starting a program, comparing paths, and problems that a person should read about |

@@ -18,7 +18,10 @@ function newShared() {
   return {
     folder, repo, seen, ...others,
     fetch: async () => fetchOne(await seen()),
-    pull: async (how) => pullOne(repo, await seen(), how),
+    pull: async (how) => {
+      const { brought, ...result } = await pullOne(repo, await seen(), how)
+      return result
+    },
     goTo: async (to, how) => switchOne(repo, await seen(), { to, ...how }),
     head: () => git(folder, 'rev-parse', 'HEAD'),
     branch: () => git(folder, 'branch', '--show-current')
@@ -66,6 +69,32 @@ test('moves a branch forward to what is on the remote, and only when it has noth
   assert.deepEqual([await pull(), head()], [{ state: 'stays', text: '1 commit here and 1 on origin/main. Merge or rebase it yourself, or ask an agent.' }, own])
   git(folder, 'merge', '-q', 'origin/main', '-X', 'ours')
   assert.deepEqual(await pull(), { state: 'same', text: 'Nothing new.' })
+})
+
+test('knows exactly which commits a pull brought, whatever happens after that', async () => {
+  const { folder, repo, seen, pushTheirs, goTo, head } = newShared()
+  const pull = async () => pullOne(repo, await seen())
+  const from = head()
+  const theirs = [pushTheirs('main', { 'new.js': 'x\n' }), pushTheirs('main', { 'new.js': 'y\n' })]
+  const { brought } = await pull()
+  assert.deepEqual(brought, { folder, branch: 'main', from, to: theirs[1], commits: 2 })
+  assert.equal((await pull()).brought, undefined)
+  commit(folder, { 'app.js': 'mine\n' }, 'Mine')
+  git(folder, 'branch', 'login')
+  assert.equal((await goTo('login')).brought, undefined)
+  assert.deepEqual(git(folder, 'log', '--reverse', '--format=%H', `${brought.from}..${brought.to}`).split('\n'), theirs)
+})
+
+test('knows them also when something else goes wrong then', async () => {
+  const { folder, repo, seen, pushTheirs, head } = newShared()
+  const hook = (line) => chmodSync(write(folder, '.git/hooks/post-merge', `#!/bin/sh\n${line}\n`), 0o755)
+  for (const [line, wanted] of [['git switch -q -c other', 'done'], ['echo changed > app.js', 'unsure']]) {
+    const [from, to] = [head(), pushTheirs('main', { 'new.js': `${line}\n` })]
+    hook(line)
+    const { state, brought } = await pullOne(repo, await seen())
+    assert.deepEqual([state, brought], [wanted, { folder, branch: 'main', from, to, commits: 1 }])
+    git(folder, 'switch', '-q', 'main')
+  }
 })
 
 test('only new files are no reason to skip one, because Git never overwrites them', async () => {

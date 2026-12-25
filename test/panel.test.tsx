@@ -23,7 +23,7 @@ const view = (more: Partial<View> = {}): View => ({
   project: { name: 'Shop', repos: 3, isTask: false, isMultiRepo: true }, changes: [card('one'), card('two', { isHere: false })], finished: [], loose: [], waiting: [], quiet: ['docs'], older: [], leftOut: [], problems: [],
   github: { at: 1, problem: null, missing: [], isUsed: true }, detail: null, repositories: all(), at: 1, ...more
 })
-const job = (more: Partial<Job> = {}): Job => ({ kind: 'pull', at: 5, only: null, isRunning: true, isStopping: false, done: 1, total: 3, tone: 'accent', title: 'Pulling 1 of 3', text: 'web', open: [], fine: [], failed: [], ...more })
+const job = (more: Partial<Job> = {}): Job => ({ kind: 'pull', at: 5, only: null, isRunning: true, isStopping: false, done: 1, total: 3, tone: 'accent', title: 'Pulling 1 of 3', text: 'web', open: [], fine: [], failed: [], summary: null, ...more })
 const branch = (name: string, more: Partial<Branch> = {}): Branch => ({ name, remote: null, at: 1, isCurrent: false, where: null, ...more })
 
 let panel: TestPanel
@@ -31,7 +31,7 @@ afterEach(() => panel?.unmount())
 
 type World = {
   view?: Partial<View>; details?: Record<string, Detail>; trouble?: string; refuse?: string; onLook?: () => Promise<void>
-  job?: Job | null; branches?: Branch[]; answer?: { job: Job | null; question: Question | null }; onAct?: () => Promise<void>
+  job?: Job | null; summarize?: () => Promise<Job>; branches?: Branch[]; answer?: { job: Job | null; question: Question | null }; onAct?: () => Promise<void>
 }
 
 /** `world` is what the worker answers. Tests change it. */
@@ -52,6 +52,7 @@ async function open(world: World = {}) {
         return { workspace: here, view: view({ ...world.view, detail: found ?? null }), job: world.job ?? null, againInMs: 30_000 }
       },
       openReview: act, openWorkspace: act, openSourceControl: act, stop: act,
+      summarize: () => world.summarize!(),
       forget: () => {
         world.job = null
         return act()
@@ -220,6 +221,35 @@ test('shows which branch every repository is on, and pulls all of them', async (
   await panel.post('progress', { workspaceId: here.id, job: world.job })
   await press('Close')
   assert.ok(!sees('1 updated · 1 skipped · 1 failed') && asked('forget').length === 1)
+  isClean()
+})
+
+test('has an agent sum up what a pull brought, and says how that goes', async () => {
+  const done = (state: 'none' | 'open', problem = '') => job({ isRunning: false, done: 3, tone: 'success', title: '2 updated', text: '', fine: [{ repo: 'docs', text: '2 new commits' }], summary: { state, problem } })
+  const world: World = { job: done('none') }
+  const states: boolean[] = []
+  world.summarize = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    states.push(isDisabled('Opening'))
+    return (world.job = done('open'))
+  }
+  await open(world)
+  await goToRepositories()
+  // Nobody has to open "What changed" to find it.
+  assert.match(String(panel.find({ role: 'button', text: 'Summarize changes' })?.props.tooltip), /default agent .* new tab/)
+  await press('Summarize changes')
+  assert.deepEqual([asked('summarize'), states, isDisabled('Summarize again'), sees('2 updated')], [[{ workspaceId: here.id, at: 5 }], [true], false, true])
+  world.summarize = async () => { throw new Error('Nobody knows this pull anymore.') }
+  await press('Summarize again')
+  assert.ok(sees('Nobody knows this pull anymore.') && !isDisabled('Summarize again'))
+  // What went wrong stays there when the panel looks at everything again, because the worker knows it too.
+  world.job = done('none', 'Choose a default agent first.')
+  await panel.post('changed', null)
+  await panel.post('changed', null)
+  assert.ok(sees('Choose a default agent first.') && !isDisabled('Summarize changes'))
+  world.job = job({ isRunning: false, title: '3 had nothing new' })
+  await panel.post('changed', null)
+  assert.ok(sees('3 had nothing new') && !sees(/^Summarize/))
   isClean()
 })
 
