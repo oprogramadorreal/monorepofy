@@ -109,10 +109,11 @@ export async function openAgent({ folder, prompt }) {
   const { id, name } = await defaultAgent(where)
   // With the value in the same word, a text can't become an option.
   const args = ['agent', 'launch', `--agent=${id}`, where, `--prompt=${prompt}`, '--focus']
-  let reply = await call(args, 60_000)
+  // Orca waits up to a minute for the agent to be ready, for example while somebody says that they trust the folder.
+  let reply = await call(args, 75_000)
   // Only the answer got lost, and the agent can be there. With this ID, Orca tells about that one and never opens another.
   const lost = reply?.error?.data?.operationId
-  if (lost) reply = await call([...args, `--retry-launch=${lost}`], 30_000)
+  if (lost) reply = await call([...args, `--retry-launch=${lost}`])
   if (reply?.ok) return { isAsked: ARRIVED.includes(reply.result.prompt?.outcome) }
   if (!reply || lost) throw new Problem(`Orca didn't say whether it opened ${name}. Look for a new tab before you press again.`)
   throw new Problem(`Orca couldn't open ${name}: ${reply.error?.message ?? "it didn't say why"}`)

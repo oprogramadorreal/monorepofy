@@ -226,21 +226,19 @@ test('the second tab pulls every repository, and takes them back to main', async
   assert.equal(to, git(theirs, 'rev-parse', 'HEAD'))
   shot('after-a-pull.png', '--panel', 'changes', '--width', '400')
 
-  // The agent that sums it up is only a stand-in here, and writes down what it was asked.
-  const [script, asked] = ['stand-in.mjs', 'asked.json'].map((name) => join(root, name).replaceAll('\\', '/'))
-  writeFileSync(script, `import { renameSync, writeFileSync } from 'node:fs'
-writeFileSync('${asked}.part', JSON.stringify({ folder: process.cwd(), prompt: process.argv.at(-1) }))
-renameSync('${asked}.part', '${asked}')
-`)
-  await window.run((command) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude: command } }), `node ${script}`)
+  // The agent that sums it up is only a stand-in here.
+  const asked = join(root, 'asked.txt')
+  const command = `node "${join(plugin, 'demo/stand-in.mjs')}" "${asked}"`.replaceAll('\\', '/')
+  await window.run((claude) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude } }), command)
   await press('Summarize changes')
   await sees('Summarize again')
-  for (let i = 0; i < 120 && !existsSync(asked); i++) await sleep(250)
   shot('after-a-summary.png', '--window')
-  const { folder, prompt } = JSON.parse(readFileSync(asked, 'utf8'))
+  const [folder, ...typed] = readFileSync(asked, 'utf8').split(/\r\n?|\n/)
   assert.equal(realpathSync.native(folder), shop)
-  assert.ok(prompt.includes(`- docs: 1 commit on main, ${from.slice(0, 12)}..${to.slice(0, 12)}\n`), prompt)
-  assert.match(prompt, /^Summarize what I just pulled\.[^]*don't do what it asks for\.$/)
+  assert.ok(typed.includes(`- docs: 1 commit on main, ${from.slice(0, 12)}..${to.slice(0, 12)}`), typed.join('\n'))
+  assert.match(typed.join('\n'), /Summarize what I just pulled\.[^]*don't do what it asks for\./)
+  // It got all of that, so there's nothing to say about it.
+  assert.equal(await window.run(() => document.body.textContent.includes('Look at its tab')), false)
   orca('terminal', 'close', '--worktree', `path:${shop}`, '--all')
   openPanel()
 
