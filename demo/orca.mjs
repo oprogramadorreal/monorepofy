@@ -232,6 +232,8 @@ test('the second tab pulls every repository, and takes them back to main', async
   const asked = join(root, 'asked.txt')
   const command = `node "${join(plugin, 'demo/stand-in.mjs')}" "${asked}"`.replaceAll('\\', '/')
   await window.run((claude) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude } }), command)
+  const terminals = () => orca('terminal', 'list', '--worktree', `path:${shop}`).terminals.map(({ handle }) => handle)
+  const others = terminals()
   await press('Summarize changes')
   await sees('Summarize again')
   // Orca can say that it's done while the terminal is still starting.
@@ -243,8 +245,7 @@ test('the second tab pulls every repository, and takes them back to main', async
   assert.match(typed.join('\n'), /Summarize what I just pulled\.[^]*don't do what it asks for\./)
   // It got all of that, so there's nothing to say about it.
   assert.equal(await window.run(() => document.body.textContent.includes('Look at its tab')), false)
-  orca('terminal', 'close', '--worktree', `path:${shop}`, '--all')
-  openPanel()
+  for (const handle of terminals()) if (!others.includes(handle)) orca('terminal', 'close', '--terminal', handle, '--tab')
 
   await press('Switch to main')
   await sees('Switch 1 repository to main?')
