@@ -63,10 +63,12 @@ mkdirSync(PICTURES, { recursive: true })
 const window = await connectTo(ORCA_PORT)
 after(() => window.close())
 const openPanel = () => orca('plugin', 'open', 'local.monorepofy', '--panel', 'changes')
-const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words)
-/** Presses what starts with these words, as soon as it's there. */
+const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words).catch(async () => {
+  throw new Error(`Nobody sees "${words}", only this:\n${await window.run(() => document.body.innerText)}`)
+})
+/** Presses what starts with these words, as soon as it's there and somebody could do that. */
 const press = (words) => window.waitFor((wanted) => {
-  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent }) => textContent.trim().startsWith(wanted))
+  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent, disabled }) => textContent.trim().startsWith(wanted) && !disabled)
   found?.click()
   return Boolean(found)
 }, words)
@@ -232,6 +234,8 @@ test('the second tab pulls every repository, and takes them back to main', async
   await window.run((claude) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude } }), command)
   await press('Summarize changes')
   await sees('Summarize again')
+  // Orca can say that it's done while the terminal is still starting.
+  for (let i = 0; i < 80 && !(existsSync(asked) && readFileSync(asked, 'utf8').includes('asks for.')); i++) await sleep(250)
   shot('after-a-summary.png', '--window')
   const [folder, ...typed] = readFileSync(asked, 'utf8').split(/\r\n?|\n/)
   assert.equal(realpathSync.native(folder), shop)
