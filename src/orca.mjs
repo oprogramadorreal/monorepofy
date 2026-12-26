@@ -84,15 +84,16 @@ export async function openPanel() {
 }
 
 /**
- * The agent that the person chose for new tabs. Orca doesn't say so when they let it choose, or when theirs isn't
- * installed anymore. Then this only takes one when there's no other: they decide which company gets to read their code.
+ * The agent that the person chose for new tabs. Orca marks none when they let it choose, when they want no agent there,
+ * or when theirs isn't installed anymore. Then this doesn't take another one, also when there's only one: they decide
+ * which company gets to read their code.
  */
 async function defaultAgent(where) {
   const agents = (await ask(['agent', 'installed', where]))?.agents
   if (!agents) throw new Problem("Orca didn't say which agents it has. Try again in a moment.")
   if (!agents.length) throw new Problem("Orca can't find an agent on this computer. Install one, or turn one on in Settings → Agents.")
-  const agent = agents.find((item) => item.default) ?? (agents.length === 1 ? agents[0] : null)
-  if (!agent) throw new Problem('Choose a default agent in Settings → Agents first, so that Orca knows which one to open.')
+  const agent = agents.find((item) => item.default)
+  if (!agent) throw new Problem("Choose a default agent in Settings → Agents first. Auto isn't enough, because Orca doesn't say which one that is.")
   return agent
 }
 

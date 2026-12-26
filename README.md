@@ -48,7 +48,7 @@ The **Repositories** tab of the panel shows which branch each repository is on, 
 </picture>
 
 - **Pull all** gets what's new for the branch that each repository is on. **Fetch all** only looks what's there.
-- **Summarize changes** shows up when a pull brought something. Your default agent reads all of it, from every repository, and tells you in a new tab what's different now and what belongs together.
+- **Summarize changes** shows up when a pull brought something. Your default agent reads all of it, from every repository, and tells you in a new tab what's different now and what belongs together. For that, choose a default agent in **Settings → Agents**. **Auto** isn't enough.
 - **Switch to main** takes every repository back to its main branch, whatever that's called. In a task folder it's **Back to** the branch of the task. You see what will happen before it does.
 - **Press a repository** to do the same only there, or to go to another of its branches.
 

@@ -54,7 +54,7 @@ function Going({ now }: { now: Job }) {
 function Summarize({ summary: { state } }: { summary: Summary }) {
   const words = { none: 'Summarize changes', opening: 'Opening', open: 'Summarize again' }[state]
   return (
-    <Button size="sm" variant="outline" icon="agent" tooltip="Your default agent reads what came in, and sums it up in a new tab" disabled={state === 'opening' || isOff()} onPress={summarize}>
+    <Button size="sm" variant="outline" icon="agent" tooltip="Opens your default agent in a new tab, with its usual permissions. It reads what came in, and sums it up." disabled={state === 'opening' || isOff()} onPress={summarize}>
       {words}
     </Button>
   )

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fetchOne, pullOne, startJob, switchOne } from '../src/actions.mjs'
+import { identityOf } from '../src/disk.mjs'
 import { standingNow } from '../src/standing.mjs'
 import { commit, git, isThere, newFolder, newRemote, newRepo, read, write } from './helpers.mjs'
 
@@ -77,7 +78,7 @@ test('knows exactly which commits a pull brought, whatever happens after that', 
   const from = head()
   const theirs = [pushTheirs('main', { 'new.js': 'x\n' }), pushTheirs('main', { 'new.js': 'y\n' })]
   const { brought } = await pull()
-  assert.deepEqual(brought, { folder, branch: 'main', from, to: theirs[1], commits: 2 })
+  assert.deepEqual(brought, { folder, identity: identityOf(folder), branch: 'main', from, to: theirs[1], commits: 2 })
   assert.equal((await pull()).brought, undefined)
   commit(folder, { 'app.js': 'mine\n' }, 'Mine')
   git(folder, 'branch', 'login')
@@ -92,7 +93,7 @@ test('knows them also when something else goes wrong then', async () => {
     const [from, to] = [head(), pushTheirs('main', { 'new.js': `${line}\n` })]
     hook(line)
     const { state, brought } = await pullOne(repo, await seen())
-    assert.deepEqual([state, brought], [wanted, { folder, branch: 'main', from, to, commits: 1 }])
+    assert.deepEqual([state, brought], [wanted, { folder, identity: identityOf(folder), branch: 'main', from, to, commits: 1 }])
     git(folder, 'switch', '-q', 'main')
   }
 })
@@ -375,15 +376,16 @@ test('looks again at everything when it had to wait for another Git', async () =
 })
 
 test('says which branch moved when somebody went to another one in the same moment', async () => {
-  const { folder, pull, pushTheirs, head, branch } = newShared()
+  const { folder, repo, seen, pull, pushTheirs, head, branch } = newShared()
   git(folder, 'branch', 'login')
   const [before, next] = [head(), pushTheirs('main', { 'new.js': 'x\n' })]
   /** Git runs these in the middle of its work. */
   const hook = (name, line) => chmodSync(write(folder, `.git/hooks/${name}`, `#!/bin/sh\n${line}\n`), 0o755)
   // At this moment it read the files already, and didn't write down yet where the branch is.
   hook('post-index-change', 'git symbolic-ref HEAD refs/heads/login')
-  const { state, text } = await pull()
+  const { state, text, brought } = await pullOne(repo, await seen())
   assert.deepEqual([state, branch(), git(folder, 'rev-parse', 'login', 'main')], ['unsure', 'login', `${next}\n${before}`])
+  assert.deepEqual([brought.branch, brought.from, brought.to], ['login', before, next])
   assert.equal(text, `Somebody went to login at the same moment, so that moved, and main didn't. To see where it was before, run git reflog in it.`)
   rmSync(join(folder, '.git/hooks/post-index-change'))
   git(folder, 'reset', '-q', '--keep', before.slice(0, 10))

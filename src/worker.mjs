@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { CHANGED, fetchOne, pullOne, startJob, switchOne } from './actions.mjs'
 import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
-import { filesIn } from './disk.mjs'
+import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { branchesIn } from './git.mjs'
 import { homeFolder, installServer } from './home.mjs'
 import * as realOrca from './orca.mjs'
@@ -230,6 +230,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
       for (const { folder } of found.standings) session.touch(folder)
       await refresh(session)
     })
+    job.place = { folder: front.path, identity: identityOf(front.path) }
     jobs.set(front.id, job)
     return { job: jobView(job), question: null }
   })
@@ -254,7 +255,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const before = job.summary ?? NO_SUMMARY
     job.summary = { state: 'opening', problem: '' }
     try {
-      const { isAsked } = await cli.openAgent({ folder: front.path, prompt: promptFor(broughtBy(job.results), front.path) })
+      const brought = broughtBy(job.results)
+      if ([job.place, ...brought].some(isMoved)) throw new Problem("Somebody moved or replaced a folder since this pull, so an agent can't read what came in.")
+      const { isAsked } = await cli.openAgent({ folder: front.path, prompt: promptFor(brought, front.path) })
       job.summary = { state: 'open', problem: isAsked ? '' : "The agent is open, but Orca can't say whether it knows what to do. Look at its tab." }
     } catch ({ message }) {
       job.summary = { ...before, problem: message }

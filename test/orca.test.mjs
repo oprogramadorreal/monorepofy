@@ -83,12 +83,12 @@ test("opens the person's default agent in the workspace, and shows it", async ()
   assert.deepEqual(asked('launch'), [['--agent=codex', `--worktree=path:${shop}`, `--prompt=${prompt}`, '--focus', '--json']])
 })
 
-test('chooses no agent for somebody who has several, and takes the only one', async () => {
-  const several = fakeOrca({ installed: { agents: [agent('claude'), agent('codex')] }, launch: [opened('journaled')] })
-  await assert.rejects(open, /^Problem: Choose a default agent in Settings → Agents first/)
-  assert.deepEqual(several('launch'), [])
-  const one = fakeOrca({ installed: { agents: [agent('codex')] }, launch: [opened('handed-to-terminal')] })
-  assert.deepEqual([await open(), one('launch').length, one('launch')[0][0]], [{ isAsked: true }, 1, '--agent=codex'])
+test('chooses no agent for somebody who did not, also when there is only one', async () => {
+  for (const agents of [[agent('claude'), agent('codex')], [agent('codex')]]) {
+    const asked = fakeOrca({ installed: { agents }, launch: [opened('journaled')] })
+    await assert.rejects(open, /^Problem: Choose a default agent in Settings → Agents first/)
+    assert.deepEqual(asked('launch'), [])
+  }
   fakeOrca({ installed: { agents: [] } })
   await assert.rejects(open, /^Problem: Orca can't find an agent on this computer/)
   fakeOrca({})

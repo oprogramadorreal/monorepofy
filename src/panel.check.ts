@@ -130,7 +130,7 @@ export default defineCheck({
   'after it pulled without problems': second(everyone, { job: pulled() }),
   'while it opens an agent': second(everyone, { job: pulled({ summary: { state: 'opening', problem: '' } }) }),
   'after it opened an agent': second(everyone, { job: pulled({ summary: { state: 'open', problem: '' } }) }),
-  'without an agent to open': second(everyone, { job: pulled({ summary: { state: 'none', problem: 'Choose a default agent in Settings → Agents first, so that Orca knows which one to open.' } }) }),
+  'without an agent to open': second(everyone, { job: pulled({ summary: { state: 'none', problem: "Choose a default agent in Settings → Agents first. Auto isn't enough, because Orca doesn't say which one that is." } }) }),
   'one of the repositories': second(everyone, { repo: 'api' }),
   'one repository after a pull': second(everyone, { repo: 'docs', job: job({ only: 'docs', title: 'docs was updated', text: '4 new commits', summary: { state: 'none', problem: '' } }) }),
   "a repository that Git can't read": second({ ...everyone, rows: [repo('web', { branch: null, home: null, isHome: false, follows: null, fetchedAt: null, notes: [note('danger', "Git can't read it. Run git status in it to see why.")], whyNoPull: "Git can't read it. Run git status in it to see why.", whyNoFetch: "Git can't read it. Run git status in it to see why." })] }, { repo: 'web' })

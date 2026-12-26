@@ -235,13 +235,14 @@ test('the second tab pulls every repository, and takes them back to main', async
   const terminals = () => orca('terminal', 'list', '--worktree', `path:${shop}`).terminals.map(({ handle }) => handle)
   const others = terminals()
   await press('Summarize changes')
-  await sees('Summarize again')
+  // It's off while Orca opens the tab, and somebody can press it again after that. In a picture it can still look off.
+  await window.waitFor(() => [...document.querySelectorAll('button')].some(({ textContent, disabled }) => textContent.trim() === 'Summarize again' && !disabled))
   // Orca can say that it's done while the terminal is still starting.
   for (let i = 0; i < 80 && !(existsSync(asked) && readFileSync(asked, 'utf8').includes('asks for.')); i++) await sleep(250)
   shot('after-a-summary.png', '--window')
   const [folder, ...typed] = readFileSync(asked, 'utf8').split(/\r\n?|\n/)
   assert.equal(realpathSync.native(folder), shop)
-  assert.ok(typed.includes(`- docs: 1 commit on main, ${from.slice(0, 12)}..${to.slice(0, 12)}`), typed.join('\n'))
+  assert.ok(typed.includes(`- docs: 1 commit on main, ${from}..${to}`), typed.join('\n'))
   assert.match(typed.join('\n'), /Summarize what I just pulled\.[^]*don't do what it asks for\./)
   // It got all of that, so there's nothing to say about it.
   assert.equal(await window.run(() => document.body.textContent.includes('Look at its tab')), false)

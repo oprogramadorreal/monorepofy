@@ -252,7 +252,7 @@ test('has the default agent sum up what a pull brought, and only once at a time'
   assert.equal((await worker.request('look', {})).job?.summary?.state, 'opening')
   answer()
   assert.deepEqual((await first).summary, { state: 'open', problem: '' })
-  assert.deepEqual([asked.length, asked[0].folder, asked[0].prompt.split('\n').filter((line) => /^- .+\.\./.test(line))], [1, folder, [`- api: 2 commits on main, ${from.slice(0, 12)}..${to.slice(0, 12)}`]])
+  assert.deepEqual([asked.length, asked[0].folder, asked[0].prompt.split('\n').filter((line) => /^- .+\.\./.test(line))], [1, folder, [`- api: 2 commits on main, ${from}..${to}`]])
   await assert.rejects(worker.request('summarize', { workspaceId, at: at - 1 }), /Nobody knows this pull anymore/)
   await worker.request('forget', { workspaceId })
   await assert.rejects(worker.request('summarize', { workspaceId, at }), /Nobody knows this pull anymore/)
@@ -273,6 +273,21 @@ test('says next to the pull why no agent opened, or that it can need help', asyn
   const { state, problem } = (await next())!
   assert.deepEqual([state, /Look at its tab/.test(problem)], ['open', true])
   assert.deepEqual(await next(), { state: 'open', problem: 'Try again.' })
+})
+
+test('asks nobody about a pull once another project is in its folder', async () => {
+  const { folder, api } = newShared()
+  const asked: Asked[] = []
+  // Windows never moves a folder that the worker watches, but a link to it can change.
+  const opened = newFolder()
+  leadElsewhere(opened, folder)
+  await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  const { at } = await ended()
+  leadElsewhere(opened, newShared().folder)
+  const { summary } = await worker.request('summarize', { workspaceId, at })
+  assert.deepEqual([summary, asked], [{ state: 'none', problem: "Somebody moved or replaced a folder since this pull, so an agent can't read what came in." }, []])
 })
 
 test('good news that somebody can have summed up stays, and other good news goes', async () => {

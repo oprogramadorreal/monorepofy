@@ -8,7 +8,7 @@ const [FROM, TO] = ['a', 'b'].map((sign) => sign.repeat(40))
 const brought = (repo, more = {}) => ({ repo, folder: join(SHOP, repo), branch: 'main', from: FROM, to: TO, commits: 2, ...more })
 /** The lines about the repositories. */
 const listIn = (prompt) => prompt.split('\n\n')[1].split('\n')
-const RANGE = `${'a'.repeat(12)}..${'b'.repeat(12)}`
+const RANGE = `${FROM}..${TO}`
 
 test('asks about every repository that got something, and about nothing else', () => {
   const results = [
@@ -45,6 +45,6 @@ test('only talks about several repositories when there are several', () => {
 
 test('says so when there are too many, and never leaves one out', () => {
   const many = (count) => Array.from({ length: count }, (_, index) => brought(`repository-number-${index}`))
-  assert.equal(listIn(promptFor(many(300), SHOP)).length, 300)
+  assert.equal(listIn(promptFor(many(200), SHOP)).length, 200)
   assert.throws(() => promptFor(many(1000), SHOP), /^Problem: 1,000 repositories are too many for one summary\.$/)
 })

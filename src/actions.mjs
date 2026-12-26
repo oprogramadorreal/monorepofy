@@ -20,8 +20,8 @@ import { pullOf, standingNow, switchOf, UNREADABLE } from './standing.mjs'
  * @typedef {{ state: 'done' | 'same' | 'alone' | 'stays' | 'failed' | 'unsure', text: string, trouble?: string, brought?: Brought }} Result
  *
  * The commits that a pull brought to a branch: everything after `from`, up to `to`. They stay the same ones, whatever
- * happens in the repository later.
- * @typedef {{ folder: string, branch: string, from: string, to: string, commits: number }} Brought
+ * happens in the repository later. `identity` says whether it's still that repository, see `isMoved`.
+ * @typedef {{ folder: string, identity: string | null, branch: string, from: string, to: string, commits: number }} Brought
  */
 const say = (state, text) => ({ state, text })
 export const CHANGED = say('stays', 'It changed after the panel showed it. Look at it, and press once more.')
@@ -217,7 +217,7 @@ export async function pullOne(repo, seen, { isOne = false, objection = nothing }
       more: { GIT_REFLOG_ACTION: 'pull' },
       to: { branch, head: target },
       text: plural(way.onlyB, 'new commit'),
-      brought: { folder: now.folder, branch, from: now.head, to: target, commits: way.onlyB }
+      brought: { folder: now.folder, identity: now.look.identity, branch, from: now.head, to: target, commits: way.onlyB }
     }
   }, objection)
 }
@@ -258,7 +258,7 @@ async function outcome(repo, before, answer, { to, text, brought }) {
   if (!after) return say('unsure', [why, UNREADABLE].filter(Boolean).join(' '))
   const isAt = (place) => after.branch === place.branch && after.head === place.head && !after.busy
   const hasSameFiles = after.files.join('\n') === before.files.join('\n')
-  const moved = (state, text) => ({ ...say(state, text), ...(brought && { brought }) })
+  const moved = (state, text, branch = to.branch) => ({ ...say(state, text), ...(brought && { brought: { ...brought, branch } }) })
   if (isAt(to)) {
     if (!hasSameFiles) return moved('unsure', `${text}, but some files aren't as Git has them. Another program can have had them open. Look at it in Source Control.`)
     // Git leaves a repository inside of this one where it is, also when this one wants another commit of it now.
@@ -273,7 +273,7 @@ async function outcome(repo, before, answer, { to, text, brought }) {
     if (mine === to.head && !why) return { ...moved('done', text), trouble: `Somebody went to ${branch ?? 'a commit'} at the same moment, and that's what's checked out now.` }
     // Git moves the branch that's checked out by then, as long as it was at the same commit.
     const was = before.look.branches.find(({ name }) => name === branch)?.head
-    if (!why && mine === before.head && was === mine && isAt({ branch, head: to.head })) return say('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To see where it was before, run git reflog in it.`)
+    if (!why && mine === before.head && was === mine && isAt({ branch, head: to.head })) return moved('unsure', `Somebody went to ${branch} at the same moment, so that moved, and ${to.branch} didn't. To see where it was before, run git reflog in it.`, branch)
   }
   return say('unsure', `It isn't as it was, and not as it should be. Look at it in Source Control.${why ? ` ${why}` : ''}`)
 }
@@ -301,7 +301,8 @@ const STILL_HERE_MS = 60_000
  * @param {{ repo: string, gitFolder: string, work: () => Promise<Result> }[]} items
  * @param {(job: Job) => void} tell Hears about every step.
  * @param {() => Promise<unknown>} [last] What belongs to it once Git is done with all of them.
- * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, summary?: import('./protocol').Summary }} Job
+ * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, place?: { folder: string, identity: string | null }, summary?: import('./protocol').Summary }} Job
+ * The panel's worker adds `place`, the folder of the workspace, and `summary`, how it goes with the agent that sums it up.
  * @returns {Job} With `stop`, the ones that nobody started yet stay as they are. The others get to their end: Git doesn't
  *   clean up when somebody ends it on Windows.
  */
