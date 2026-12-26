@@ -2,6 +2,7 @@
 // remote, and what became of them after somebody pressed a button. The work in them is in view.mjs.
 import { isInside } from './paths.mjs'
 import { nameOf, pullOf, switchOf, uncommitted, UNREADABLE } from './standing.mjs'
+import { broughtBy } from './summary.mjs'
 import { listed, number, plural, pullView, titleOf } from './view.mjs'
 
 const note = (tone, text) => ({ tone, text })
@@ -183,10 +184,13 @@ const DOING = { fetch: 'Fetching', pull: 'Pulling', switch: 'Switching' }
 const DID = { fetch: 'fetched', pull: 'updated', switch: 'switched' }
 const TONES = { done: 'success', same: 'neutral', alone: 'neutral', stays: 'warning', failed: 'danger', unsure: 'danger', stopped: 'neutral' }
 
+/** Nobody asked an agent yet to sum up what a pull brought. */
+export const NO_SUMMARY = { state: 'none', problem: '' }
+
 /** What the panel shows of what somebody started, while it's going on and after that. See `startJob`. */
-export function jobView({ kind, at, total, doing, results, isRunning, isStopping, isEnding }) {
+export function jobView({ kind, at, total, doing, results, isRunning, isStopping, isEnding, summary = null }) {
   const only = total === 1 ? (results[0]?.repo ?? doing[0] ?? null) : null
-  const job = { kind, at, only, isRunning, isStopping, done: results.length, total, tone: 'accent', title: '', text: '', open: [], fine: [], failed: [] }
+  const job = { kind, at, only, isRunning, isStopping, done: results.length, total, tone: 'accent', title: '', text: '', open: [], fine: [], failed: [], summary: !isRunning && broughtBy(results).length ? (summary ?? NO_SUMMARY) : null }
   if (isRunning) return { ...job, title: `${DOING[kind]} ${only ?? `${number(results.length)} of ${number(total)}`}`, text: isEnding ? 'Looking at them again' : only ? '' : listed(doing, 3) }
   if (only) return { ...job, ...lineFor(kind, results[0]), failed: results[0].state === 'failed' ? [only] : [] }
 

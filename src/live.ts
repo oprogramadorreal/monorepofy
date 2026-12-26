@@ -132,8 +132,10 @@ export function setup({ subscriptions, visible }: PanelContext) {
     plugin.on('changed', () => isVisible() && void look()),
     plugin.on('progress', ({ workspaceId, job: now }) => {
       if (read(isElsewhere) || workspaceId !== read(workspace)?.id) return
-      set(job, now)
-      if (!now.isRunning && isVisible()) void look()
+      // What became of it has buttons that do something with the rows below. So it only comes together with them, from the
+      // next look: the workspace can have got another folder in the meantime.
+      if (now.isRunning) set(job, now)
+      else void look()
     }),
     // What happened while nobody could see it.
     { dispose: watchVisible(visible) }
@@ -216,6 +218,19 @@ export function stop() {
   const now = read(job)
   if (now) set(job, { ...now, isStopping: true })
   void inThisOne('stop')
+}
+
+/** Has an agent sum up what the pull brought that the panel shows. What goes wrong with that stays next to its button. */
+export async function summarize() {
+  const [where, now] = [read(workspace), read(job)]
+  if (!where || !now?.summary || now.summary.state === 'opening' || isOff()) return
+  const say = (next: Job) => read(job)?.at === now.at && set(job, next)
+  say({ ...now, summary: { state: 'opening', problem: '' } })
+  try {
+    say(await plugin.request('summarize', { workspaceId: where.id, at: now.at }, { timeoutMs: 110_000 }))
+  } catch (error) {
+    say({ ...now, summary: { ...now.summary, problem: message(error) } })
+  }
 }
 
 /** Somebody read what became of it. */

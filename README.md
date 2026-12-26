@@ -48,6 +48,7 @@ The **Repositories** tab of the panel shows which branch each repository is on, 
 </picture>
 
 - **Pull all** gets what's new for the branch that each repository is on. **Fetch all** only looks what's there.
+- **Summarize changes** shows up when a pull brought something. Your default agent reads all of it, from every repository, and tells you in a new tab what's different now and what belongs together. For that, choose a default agent in **Settings → Agents**. **Auto** isn't enough.
 - **Switch to main** takes every repository back to its main branch, whatever that's called. In a task folder it's **Back to** the branch of the task. You see what will happen before it does.
 - **Press a repository** to do the same only there, or to go to another of its branches.
 
@@ -68,8 +69,9 @@ They can also link the pull requests of a change to each other. In a public pull
 - **It only looks, until you press a button.** Fetching, pulling and going to another branch are all that it can change. It never merges, rebases, stashes, forces or deletes anything, and your agents can't press these buttons. It changes nothing on GitHub. For the review tab, it adds a small folder to your workspace, `.orca/monorepofy`, and Git ignores it.
 - **It says why repositories belong together.** An agent said so, they're in the same workspace, or they're from the same task of Adversarial Collab. When only their branches have the same name, it says that this is a guess.
 - **“Merge this first” isn't a promise.** It means that nothing is in the way, as far as GitHub and the agents say. Whether the change is right is still up to you.
+- **A summary comes from an agent**, so it can be wrong. The plugin asks it to only read. What it's allowed to do is up to your settings for that agent, as in every other tab.
 - **It needs your project on this computer**, not on a server or in WSL. Pull requests only come from github.com. Everything else also works with repositories from somewhere else, or without a remote.
-- **It runs with your account's access**, because it starts Git, GitHub's command line and Orca's. It asks GitHub about the branches in your project, with your own sign-in, and nobody else. What it saves stays on your computer, in the `.monorepofy` folder in your home folder. What an agent looks up goes to the company behind that agent, like everything else it reads.
+- **It runs with your account's access**, because it starts Git, GitHub's command line and Orca's. It asks GitHub about the branches in your project, with your own sign-in, and nobody else. What it saves stays on your computer, in the `.monorepofy` folder in your home folder. What an agent looks up or sums up goes to the company behind that agent, like everything else it reads.
 
 ## Update
 

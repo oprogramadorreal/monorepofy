@@ -63,10 +63,12 @@ mkdirSync(PICTURES, { recursive: true })
 const window = await connectTo(ORCA_PORT)
 after(() => window.close())
 const openPanel = () => orca('plugin', 'open', 'local.monorepofy', '--panel', 'changes')
-const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words)
-/** Presses what starts with these words, as soon as it's there. */
+const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words).catch(async () => {
+  throw new Error(`Nobody sees "${words}", only this:\n${await window.run(() => document.body.innerText)}`)
+})
+/** Presses what starts with these words, as soon as it's there and somebody could do that. */
 const press = (words) => window.waitFor((wanted) => {
-  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent }) => textContent.trim().startsWith(wanted))
+  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent, disabled }) => textContent.trim().startsWith(wanted) && !disabled)
   found?.click()
   return Boolean(found)
 }, words)
@@ -222,7 +224,30 @@ test('the second tab pulls every repository, and takes them back to main', async
   await sees('1 to pull')
   await press('Pull all')
   await sees('1 updated')
-  assert.equal(git(docs, 'rev-parse', 'HEAD'), git(theirs, 'rev-parse', 'HEAD'))
+  const [from, to] = ['HEAD@{1}', 'HEAD'].map((at) => git(docs, 'rev-parse', at))
+  assert.equal(to, git(theirs, 'rev-parse', 'HEAD'))
+  shot('after-a-pull.png', '--panel', 'changes', '--width', '400')
+
+  // The agent that sums it up is only a stand-in here.
+  const asked = join(root, 'asked.txt')
+  const command = `node "${join(plugin, 'demo/stand-in.mjs')}" "${asked}"`.replaceAll('\\', '/')
+  await window.run((claude) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude } }), command)
+  const terminals = () => orca('terminal', 'list', '--worktree', `path:${shop}`).terminals.map(({ handle }) => handle)
+  const others = terminals()
+  await press('Summarize changes')
+  // It's off while Orca opens the tab, and somebody can press it again after that. In a picture it can still look off.
+  await window.waitFor(() => [...document.querySelectorAll('button')].some(({ textContent, disabled }) => textContent.trim() === 'Summarize again' && !disabled))
+  // Orca can say that it's done while the terminal is still starting.
+  for (let i = 0; i < 80 && !(existsSync(asked) && readFileSync(asked, 'utf8').includes('asks for.')); i++) await sleep(250)
+  shot('after-a-summary.png', '--window')
+  const [folder, ...typed] = readFileSync(asked, 'utf8').split(/\r\n?|\n/)
+  assert.equal(realpathSync.native(folder), shop)
+  assert.ok(typed.includes(`- docs: 1 commit on main, ${from}..${to}`), typed.join('\n'))
+  assert.match(typed.join('\n'), /Summarize what I just pulled\.[^]*don't do what it asks for\./)
+  // It got all of that, so there's nothing to say about it.
+  assert.equal(await window.run(() => document.body.textContent.includes('Look at its tab')), false)
+  for (const handle of terminals()) if (!others.includes(handle)) orca('terminal', 'close', '--terminal', handle, '--tab')
+
   await press('Switch to main')
   await sees('Switch 1 repository to main?')
   assert.equal(git(api, 'branch', '--show-current'), 'try-queues')

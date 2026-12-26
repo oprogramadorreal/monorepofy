@@ -213,6 +213,17 @@ test('says what became of all of them, and what somebody has to look at', () => 
   assert.deepEqual([odd.tone, odd.title, odd.open], ['warning', '2 switched', [{ repos: ['api'], tone: 'warning', text: 'Git said: no more space' }]])
 })
 
+test('offers to sum up what a pull brought, as long as it brought something', () => {
+  const brought = { folder: '/code/shop/api', branch: 'main', from: 'a', to: 'b', commits: 1 }
+  const summaryOf = (results, more = {}) => jobView({ kind: 'pull', at: 1, total: results.length, doing: [], isRunning: false, isStopping: false, isEnding: false, results: results.map(([repo, state, more]) => ({ repo, state, text: '', ...more })), ...more }).summary
+  const none = { state: 'none', problem: '' }
+  assert.deepEqual([summaryOf([['api', 'done', { brought }]]), summaryOf([['api', 'done', { brought }], ['web', 'failed']]), summaryOf([['api', 'unsure', { brought }], ['web', 'stopped']])], [none, none, none])
+  assert.deepEqual([summaryOf([['api', 'same'], ['web', 'failed']]), summaryOf([['api', 'done']], { kind: 'fetch' }), summaryOf([['api', 'done', { brought }]], { total: 2, isRunning: true })], [null, null, null])
+  assert.deepEqual(summaryOf([['api', 'done', { brought }]], { summary: { state: 'open', problem: '' } }), { state: 'open', problem: '' })
+  // The panel doesn't have to know where the repositories are.
+  assert.doesNotMatch(JSON.stringify(jobView({ kind: 'pull', at: 1, total: 1, doing: [], results: [{ repo: 'api', state: 'done', text: '', brought }], isRunning: false })), /code/)
+})
+
 test('says what became of a single one, and how far something is', () => {
   const one = (...about) => [jobOf(...about)].map(({ tone, title, text, failed }) => [tone, title, text, failed])[0]
   assert.deepEqual(one('pull', [['api', 'done', '3 new commits']]), ['success', 'api was updated', '3 new commits', []])

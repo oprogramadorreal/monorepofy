@@ -4,9 +4,9 @@ import {
   Badge, Button, Callout, Collapsible, Heading, Input, List, ListItem, Progress, read, RelativeTime, Row, set, Skeleton,
   Stack, Text
 } from 'orca'
-import { act, branches, forget, isOff, job, openRepo, question, search, show, showRepo, stop, tab } from './live'
+import { act, branches, forget, isOff, job, openRepo, question, search, show, showRepo, stop, summarize, tab } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
-import type { Action, Branch, Job, Question, Repo, View } from './protocol'
+import type { Action, Branch, Job, Question, Repo, Summary, View } from './protocol'
 
 /** More than these are hard to look through, and searching is quicker. */
 const MOST_SHOWN = 50
@@ -50,6 +50,16 @@ function Going({ now }: { now: Job }) {
   )
 }
 
+/** Says what an agent will do before somebody presses it, because that isn't free. */
+function Summarize({ summary: { state } }: { summary: Summary }) {
+  const words = { none: 'Summarize changes', opening: 'Opening', open: 'Summarize again' }[state]
+  return (
+    <Button size="sm" variant="outline" icon="agent" tooltip="Opens your default agent in a new tab, with its usual permissions. It reads what came in, and sums it up." disabled={state === 'opening' || isOff()} onPress={summarize}>
+      {words}
+    </Button>
+  )
+}
+
 function Done({ now, rows }: { now: Job; rows: Repo[] }) {
   const again = now.kind === 'switch' ? [] : rows.filter(({ repo }) => now.failed.includes(repo))
   return (
@@ -67,7 +77,9 @@ function Done({ now, rows }: { now: Job; rows: Repo[] }) {
             <Stack gap="none">{now.fine.map(({ repo, text }) => <Text key={repo} size="xs" muted>{`${repo}: ${text}`}</Text>)}</Stack>
           </Collapsible>
         )}
-        <Row gap="sm">
+        {now.summary?.problem && <Text size="xs" tone={now.summary.state === 'open' ? 'warning' : 'danger'}>{now.summary.problem}</Text>}
+        <Row gap="sm" wrap>
+          {now.summary && <Summarize summary={now.summary} />}
           {again.length > 0 && <Button size="sm" variant="outline" disabled={isOff()} onPress={() => wish(now.kind, again, now.only !== null)}>Try again</Button>}
           <Button size="sm" variant="ghost" onPress={forget}>Close</Button>
         </Row>

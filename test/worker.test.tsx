@@ -9,9 +9,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 let worker: TestWorker
 afterEach(() => worker?.deactivate())
 
+/** What an agent gets when it opens. */
+type Asked = { folder: string; prompt: string }
+
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
-async function open(paths: string[], { pulls = {}, hostId = 'local' } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects }
+async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true }) } = {}) {
+  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects, openAgent }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {
@@ -23,7 +26,7 @@ async function open(paths: string[], { pulls = {}, hostId = 'local' } = {}) {
     }
   })
   worker = await mountWorker({ default: workerWith(cli, { ask: gitHub(pulls), runs: async () => [] }), deactivate }, { host })
-  return { cli, host }
+  return { cli, host, workspaces }
 }
 
 async function until(isTrue: () => boolean) {
@@ -227,6 +230,102 @@ test('fetches and pulls every repository on its branch, and says how far it is',
   await worker.request('forget', { workspaceId })
   assert.equal((await worker.request('look', {})).job, null)
   assert.deepEqual(worker.refusals, [])
+})
+
+test('has the default agent sum up what a pull brought, and only once at a time', async () => {
+  const { folder, api, web } = newShared()
+  const asked: Asked[] = []
+  let answer = () => {}
+  await open([folder], { openAgent: (about) => new Promise((resolve) => { asked.push(about); answer = () => resolve({ isAsked: true }) }) })
+  const from = git(`${folder}/api`, 'rev-parse', 'HEAD')
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  const to = api.pushTheirs('main', { 'new.js': 'y\n' })
+  await worker.request('act', await wish('pull'))
+  const { at, summary } = await ended()
+  assert.deepEqual(summary, { state: 'none', problem: '' })
+  // What comes in later is about another pull, also when this one is still what the panel shows.
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  git(`${folder}/web`, 'pull', '-q')
+  const first = worker.request('summarize', { workspaceId, at })
+  await until(() => asked.length > 0)
+  assert.equal((await worker.request('summarize', { workspaceId, at })).summary?.state, 'opening')
+  assert.equal((await worker.request('look', {})).job?.summary?.state, 'opening')
+  answer()
+  assert.deepEqual((await first).summary, { state: 'open', problem: '' })
+  assert.deepEqual([asked.length, asked[0].folder, asked[0].prompt.split('\n').filter((line) => /^- .+\.\./.test(line))], [1, folder, [`- api: 2 commits on main, ${from}..${to}`]])
+  await assert.rejects(worker.request('summarize', { workspaceId, at: at - 1 }), /Nobody knows this pull anymore/)
+  await worker.request('forget', { workspaceId })
+  await assert.rejects(worker.request('summarize', { workspaceId, at }), /Nobody knows this pull anymore/)
+  assert.equal(asked.length, 1)
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('says next to the pull why no agent opened, or that it can need help', async () => {
+  const { folder, api } = newShared()
+  const answers = [async () => { throw new Error('Choose a default agent first.') }, async () => ({ isAsked: false }), async () => { throw new Error('Try again.') }]
+  await open([folder], { openAgent: () => answers.shift()!() })
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  const { at } = await ended()
+  const next = async () => (await worker.request('summarize', { workspaceId, at })).summary
+  assert.deepEqual(await next(), { state: 'none', problem: 'Choose a default agent first.' })
+  assert.deepEqual((await worker.request('look', {})).job?.summary, { state: 'none', problem: 'Choose a default agent first.' })
+  const { state, problem } = (await next())!
+  assert.deepEqual([state, /Look at its tab/.test(problem)], ['open', true])
+  assert.deepEqual(await next(), { state: 'open', problem: 'Try again.' })
+})
+
+test('forgets a pull once the workspace has another folder, and asks nobody about it', async () => {
+  const { folder, api } = newShared()
+  const other = newShared().folder
+  const asked: Asked[] = []
+  // Windows never moves a folder that the worker watches, but a link to it can change.
+  const opened = newFolder()
+  leadElsewhere(opened, folder)
+  const { workspaces } = await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  // Orca can also give the same workspace another path, and then the old folder is still there.
+  for (const [text, change] of [['x\n', () => (workspaces[0].path = other)], ['y\n', () => leadElsewhere(opened, other)]] as const) {
+    workspaces[0].path = opened
+    api.pushTheirs('main', { 'new.js': text })
+    await worker.request('act', await wish('pull'))
+    const { at, summary } = await ended()
+    assert.equal(summary?.state, 'none')
+    change()
+    assert.equal((await worker.request('look', {})).job, null)
+    await assert.rejects(worker.request('summarize', { workspaceId, at }), /Nobody knows this pull anymore/)
+  }
+  assert.deepEqual(asked, [])
+})
+
+test('asks nobody about a repository that is not the same one anymore', async () => {
+  const { folder, api } = newShared()
+  const asked: Asked[] = []
+  await open([folder], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  const { at } = await ended()
+  remove(`${folder}/api/.git`)
+  const { summary } = await worker.request('summarize', { workspaceId, at })
+  assert.deepEqual([summary, asked], [{ state: 'none', problem: "Somebody moved or replaced a repository since this pull, so an agent can't read what came in." }, []])
+})
+
+test('good news that somebody can have summed up stays, and other good news goes', async () => {
+  const { folder, api } = newShared()
+  await open([folder])
+  const { now } = Date
+  const later = async () => {
+    Date.now = () => now() + 10 * 60_000
+    const { job } = await worker.request('look', {}).finally(() => (Date.now = now))
+    return job?.title ?? null
+  }
+  await worker.request('act', await wish('fetch'))
+  await ended()
+  assert.equal(await later(), null)
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  const before = progress().length
+  await worker.request('act', await wish('pull'))
+  await until(() => progress().length > before && progress().at(-1)?.isRunning === false)
+  assert.equal(await later(), '1 updated · 1 had nothing new')
 })
 
 test('sends all of them to their main branch after a yes, and one of them to a branch from the remote', async () => {

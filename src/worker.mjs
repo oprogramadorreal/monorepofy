@@ -5,15 +5,16 @@ import { join } from 'node:path'
 import { CHANGED, fetchOne, pullOne, startJob, switchOne } from './actions.mjs'
 import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
-import { filesIn } from './disk.mjs'
+import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { branchesIn } from './git.mjs'
 import { homeFolder, installServer } from './home.mjs'
 import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
-import { branchRows, jobView, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
+import { branchRows, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
+import { broughtBy, promptFor } from './summary.mjs'
 import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
 import { setViewed, stateOf } from './viewed.mjs'
@@ -26,7 +27,7 @@ const MOST_SESSIONS = 4
  * and Linux needs it for everything.
  */
 const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
-/** How long to show that something worked. After that, only what somebody has to do something about. */
+/** How long to show that something worked. After that, only what somebody has to do something about, or what they can have summed up. */
 const GOOD_NEWS_MS = 60_000
 /** Orca takes 200 messages from a plugin in 10 seconds. */
 const TELL_AGAIN_MS = 250
@@ -182,12 +183,15 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   // ---- Fetching, pulling and other branches ----------------------------------------------------
 
-  /** What became of the last thing that somebody started in a workspace, as long as that's worth knowing. */
-  function jobIn({ id }) {
+  /**
+   * What became of the last thing that somebody started in a workspace, as long as that's worth knowing. A workspace can
+   * get another folder, and then it isn't about what's in there now. While it's going on, somebody has to be able to stop it.
+   */
+  function jobIn({ id, path }) {
     const job = jobs.get(id)
-    if (!job) return null
+    if (!job || (!job.isRunning && isMoved({ folder: path, identity: job.identity }))) return null
     const shown = jobView(job)
-    return !job.isRunning && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
+    return !job.isRunning && !shown.summary && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
 
   /** Says for a folder whether an agent is at work in it, or in one around it. Orca can leave out what it doesn't know. */
@@ -199,6 +203,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
     const { front } = await localWorkspace(workspaceId)
+    const identity = identityOf(front.path)
     const { session, found } = await lookFrom(front.path)
     const agentsAt = await agentsNow()
     // Somebody can press twice.
@@ -229,6 +234,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
       for (const { folder } of found.standings) session.touch(folder)
       await refresh(session)
     })
+    job.identity = identity
     jobs.set(front.id, job)
     return { job: jobView(job), question: null }
   })
@@ -241,6 +247,26 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('forget', ({ workspaceId }) => {
     if (!jobs.get(workspaceId)?.isRunning) jobs.delete(workspaceId)
     return null
+  })
+
+  /** An agent reads everything that this pull brought. The commits are from the pull itself, so what happened since then doesn't matter. */
+  orca.panels.handle('summarize', async ({ workspaceId, at }) => {
+    const { front } = await localWorkspace(workspaceId)
+    const job = jobs.get(front.id)
+    if (job?.at !== at || !jobIn(front)?.summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, the workspace has another folder now, or Orca started the plugin again.")
+    // Somebody can press twice.
+    if (job.summary?.state === 'opening') return jobView(job)
+    const before = job.summary ?? NO_SUMMARY
+    job.summary = { state: 'opening', problem: '' }
+    try {
+      const brought = broughtBy(job.results)
+      if (brought.some(isMoved)) throw new Problem("Somebody moved or replaced a repository since this pull, so an agent can't read what came in.")
+      const { isAsked } = await cli.openAgent({ folder: front.path, prompt: promptFor(brought, front.path) })
+      job.summary = { state: 'open', problem: isAsked ? '' : "The agent is open, but Orca can't say whether it knows what to do. Look at its tab." }
+    } catch ({ message }) {
+      job.summary = { ...before, problem: message }
+    }
+    return jobView(job)
   })
 
   orca.panels.handle('branches', async ({ workspaceId, repo }) => {

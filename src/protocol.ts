@@ -109,6 +109,8 @@ export type Question = Line & {
   /** What to send after a yes. */
   ask: Wish | null
 }
+/** Whether an agent sums up what a pull brought, and why that didn't work, or what to look at. */
+export type Summary = { state: 'none' | 'opening' | 'open'; problem: string }
 /** What somebody started, and what became of it. */
 export type Job = Line & {
   kind: Action
@@ -124,6 +126,8 @@ export type Job = Line & {
   fine: { repo: string; text: string }[]
   /** The ones that can work another time. */
   failed: string[]
+  /** Null when there's nothing to sum up. */
+  summary: Summary | null
 }
 
 export type View = {
@@ -160,6 +164,8 @@ declare module 'orca' {
     stop: { input: { workspaceId: string }; output: null }
     /** Somebody read what became of it. */
     forget: { input: { workspaceId: string }; output: null }
+    /** Opens the default agent in a tab, to sum up what a pull brought. `at` says which one. */
+    summarize: { input: { workspaceId: string; at: number }; output: Job }
     branches: { input: { workspaceId: string; repo: string }; output: { branches: Branch[]; more: number } }
   }
   interface PluginPanelEvents {
