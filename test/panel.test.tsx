@@ -224,6 +224,36 @@ test('shows which branch every repository is on, and pulls all of them', async (
   isClean()
 })
 
+test('says what became of a pull only together with the rows that it is about', async () => {
+  const world: World = { job: job() }
+  await open(world)
+  await goToRepositories()
+  const theirs = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 failed', open: [{ repos: ['web'], tone: 'danger', text: 'No answer.' }], failed: ['web'], summary: { state: 'none', problem: '' } })
+  const isWaiting = () => sees('Pulling 1 of 3') && !sees('1 updated · 1 failed') && !sees('Try again') && !sees('Summarize changes') && isDisabled('Pull all')
+  // The worker can't answer right now.
+  world.trouble = 'Orca is busy.'
+  await panel.post('progress', { workspaceId: here.id, job: theirs })
+  assert.ok(isWaiting() && sees('Orca is busy.'))
+  // Or it takes a while.
+  world.trouble = undefined
+  world.job = theirs
+  const waited: boolean[] = []
+  world.onLook = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    waited.push(isWaiting())
+  }
+  await panel.post('progress', { workspaceId: here.id, job: theirs })
+  assert.deepEqual(waited, [true])
+  assert.ok(sees('1 updated · 1 failed') && sees('Try again') && sees('Summarize changes') && !isDisabled('Pull all'))
+  // The workspace has another folder now, so the worker doesn't say anything about the old one.
+  world.job = job()
+  await panel.post('changed', null)
+  world.job = null
+  await panel.post('progress', { workspaceId: here.id, job: theirs })
+  assert.ok(!sees('Pulling 1 of 3') && !sees('1 updated · 1 failed') && !sees('Try again') && !isDisabled('Pull all'))
+  isClean()
+})
+
 test('has an agent sum up what a pull brought, and says how that goes', async () => {
   const done = (state: 'none' | 'open', problem = '') => job({ isRunning: false, done: 3, tone: 'success', title: '2 updated', text: '', fine: [{ repo: 'docs', text: '2 new commits' }], summary: { state, problem } })
   const world: World = { job: done('none') }

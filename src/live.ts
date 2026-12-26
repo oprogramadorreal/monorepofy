@@ -132,8 +132,10 @@ export function setup({ subscriptions, visible }: PanelContext) {
     plugin.on('changed', () => isVisible() && void look()),
     plugin.on('progress', ({ workspaceId, job: now }) => {
       if (read(isElsewhere) || workspaceId !== read(workspace)?.id) return
-      set(job, now)
-      if (!now.isRunning && isVisible()) void look()
+      // What became of it has buttons that do something with the rows below. So it only comes together with them, from the
+      // next look: the workspace can have got another folder in the meantime.
+      if (now.isRunning) set(job, now)
+      else void look()
     }),
     // What happened while nobody could see it.
     { dispose: watchVisible(visible) }
