@@ -26,7 +26,7 @@ async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent =
     }
   })
   worker = await mountWorker({ default: workerWith(cli, { ask: gitHub(pulls), runs: async () => [] }), deactivate }, { host })
-  return { cli, host }
+  return { cli, host, workspaces }
 }
 
 async function until(isTrue: () => boolean) {
@@ -275,19 +275,38 @@ test('says next to the pull why no agent opened, or that it can need help', asyn
   assert.deepEqual(await next(), { state: 'open', problem: 'Try again.' })
 })
 
-test('asks nobody about a pull once another project is in its folder', async () => {
+test('forgets a pull once the workspace has another folder, and asks nobody about it', async () => {
   const { folder, api } = newShared()
+  const other = newShared().folder
   const asked: Asked[] = []
   // Windows never moves a folder that the worker watches, but a link to it can change.
   const opened = newFolder()
   leadElsewhere(opened, folder)
-  await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  const { workspaces } = await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  // Orca can also give the same workspace another path, and then the old folder is still there.
+  for (const [text, change] of [['x\n', () => (workspaces[0].path = other)], ['y\n', () => leadElsewhere(opened, other)]] as const) {
+    workspaces[0].path = opened
+    api.pushTheirs('main', { 'new.js': text })
+    await worker.request('act', await wish('pull'))
+    const { at, summary } = await ended()
+    assert.equal(summary?.state, 'none')
+    change()
+    assert.equal((await worker.request('look', {})).job, null)
+    await assert.rejects(worker.request('summarize', { workspaceId, at }), /Nobody knows this pull anymore/)
+  }
+  assert.deepEqual(asked, [])
+})
+
+test('asks nobody about a repository that is not the same one anymore', async () => {
+  const { folder, api } = newShared()
+  const asked: Asked[] = []
+  await open([folder], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
   api.pushTheirs('main', { 'new.js': 'x\n' })
   await worker.request('act', await wish('pull'))
   const { at } = await ended()
-  leadElsewhere(opened, newShared().folder)
+  remove(`${folder}/api/.git`)
   const { summary } = await worker.request('summarize', { workspaceId, at })
-  assert.deepEqual([summary, asked], [{ state: 'none', problem: "Somebody moved or replaced a folder since this pull, so an agent can't read what came in." }, []])
+  assert.deepEqual([summary, asked], [{ state: 'none', problem: "Somebody moved or replaced a repository since this pull, so an agent can't read what came in." }, []])
 })
 
 test('good news that somebody can have summed up stays, and other good news goes', async () => {

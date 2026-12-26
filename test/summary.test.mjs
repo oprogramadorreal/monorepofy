@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import test from 'node:test'
 import { broughtBy, promptFor } from '../src/summary.mjs'
 import { SHOP } from './pieces.mjs'
@@ -27,6 +27,10 @@ test('says where a repository is when its name does not', () => {
   assert.deepEqual(lines(brought('shop', { folder: SHOP })), [`- shop, in this folder itself: 2 commits on main, ${RANGE}`])
   const [line] = lines(brought('lib', { folder: join(SHOP, '..', 'lib') }))
   assert.match(line, /^- lib, in "?([A-Z]:)?\/code\/lib"?: 2 commits/)
+})
+
+test('a backslash in the name of a folder stays one', { skip: sep === '\\' && 'Windows has no such names.' }, () => {
+  assert.deepEqual(listIn(promptFor([brought('pay/api', { folder: join(SHOP, 'pay\\api') })], SHOP)), [`- pay/api, in "pay\\\\api": 2 commits on main, ${RANGE}`])
 })
 
 test('a name from somebody else stays one name', () => {

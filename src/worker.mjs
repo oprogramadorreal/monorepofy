@@ -183,10 +183,13 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   // ---- Fetching, pulling and other branches ----------------------------------------------------
 
-  /** What became of the last thing that somebody started in a workspace, as long as that's worth knowing. */
-  function jobIn({ id }) {
+  /**
+   * What became of the last thing that somebody started in a workspace, as long as that's worth knowing. A workspace can
+   * get another folder, and then it isn't about what's in there now. While it's going on, somebody has to be able to stop it.
+   */
+  function jobIn({ id, path }) {
     const job = jobs.get(id)
-    if (!job) return null
+    if (!job || (!job.isRunning && isMoved({ folder: path, identity: job.identity }))) return null
     const shown = jobView(job)
     return !job.isRunning && !shown.summary && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
@@ -200,6 +203,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
     const { front } = await localWorkspace(workspaceId)
+    const identity = identityOf(front.path)
     const { session, found } = await lookFrom(front.path)
     const agentsAt = await agentsNow()
     // Somebody can press twice.
@@ -230,7 +234,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
       for (const { folder } of found.standings) session.touch(folder)
       await refresh(session)
     })
-    job.place = { folder: front.path, identity: identityOf(front.path) }
+    job.identity = identity
     jobs.set(front.id, job)
     return { job: jobView(job), question: null }
   })
@@ -249,14 +253,14 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('summarize', async ({ workspaceId, at }) => {
     const { front } = await localWorkspace(workspaceId)
     const job = jobs.get(front.id)
-    if (job?.at !== at || !jobView(job).summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, or Orca started the plugin again.")
+    if (job?.at !== at || !jobIn(front)?.summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, the workspace has another folder now, or Orca started the plugin again.")
     // Somebody can press twice.
     if (job.summary?.state === 'opening') return jobView(job)
     const before = job.summary ?? NO_SUMMARY
     job.summary = { state: 'opening', problem: '' }
     try {
       const brought = broughtBy(job.results)
-      if ([job.place, ...brought].some(isMoved)) throw new Problem("Somebody moved or replaced a folder since this pull, so an agent can't read what came in.")
+      if (brought.some(isMoved)) throw new Problem("Somebody moved or replaced a repository since this pull, so an agent can't read what came in.")
       const { isAsked } = await cli.openAgent({ folder: front.path, prompt: promptFor(brought, front.path) })
       job.summary = { state: 'open', problem: isAsked ? '' : "The agent is open, but Orca can't say whether it knows what to do. Look at its tab." }
     } catch ({ message }) {

@@ -301,8 +301,8 @@ const STILL_HERE_MS = 60_000
  * @param {{ repo: string, gitFolder: string, work: () => Promise<Result> }[]} items
  * @param {(job: Job) => void} tell Hears about every step.
  * @param {() => Promise<unknown>} [last] What belongs to it once Git is done with all of them.
- * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, place?: { folder: string, identity: string | null }, summary?: import('./protocol').Summary }} Job
- * The panel's worker adds `place`, the folder of the workspace, and `summary`, how it goes with the agent that sums it up.
+ * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, identity?: string | null, summary?: import('./protocol').Summary }} Job
+ * The panel's worker adds `identity`, which folder the workspace was, and `summary`, how it goes with the agent that sums it up.
  * @returns {Job} With `stop`, the ones that nobody started yet stay as they are. The others get to their end: Git doesn't
  *   clean up when somebody ends it on Windows.
  */

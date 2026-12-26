@@ -1,6 +1,7 @@
 // What an agent is asked after a pull: to read everything that came in, and to say in a few words what that is. The person
 // sees this at the top of the new tab, so it's short and in plain words too.
-import { isInside, wayTo } from './paths.mjs'
+import { relative, sep } from 'node:path'
+import { isInside } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { plural } from './view.mjs'
 
@@ -10,10 +11,13 @@ const LONGEST_PROMPT = 30_000
 /** Somebody else can have chosen these names. In quotes, it's clear where an odd one starts and ends. */
 const named = (text) => (/^[\p{L}\p{N}_@.+#/-]+$/u.test(text) ? text : JSON.stringify(text))
 
+/** Forward slashes work everywhere. Outside of Windows, a backslash is a part of a name like any other. */
+const withSlashes = (path) => path.split(sep).join('/')
+
 /** Agents start in the folder of the workspace. They can be in WSL, where a whole path would be another one. */
 function placeOf({ repo, folder }, here) {
-  if (!isInside(folder, here)) return `${named(repo)}, in ${named(folder.replaceAll('\\', '/'))}`
-  const way = wayTo(folder, here)
+  if (!isInside(folder, here)) return `${named(repo)}, in ${named(withSlashes(folder))}`
+  const way = withSlashes(relative(here, folder))
   return way === repo ? named(repo) : `${named(repo)}, in ${way ? named(way) : 'this folder itself'}`
 }
 
