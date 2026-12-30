@@ -78,6 +78,14 @@ test('is quiet about what a whole team was asked, and what somebody took on them
   assert.deepEqual(told, [])
 })
 
+test('says nothing about what somebody started to review already', async () => {
+  const { inbox, told, look } = newInbox({ pulls: [asked('api'), asked('web')] })
+  await look()
+  await inbox.remember(inbox.changes().find(({ id }) => id === 'example/api#1').pulls, 'Codex')
+  await look(MINUTE)
+  assert.deepEqual(told, ['ana asks for your review'])
+})
+
 test('several new changes at once are one notification', async () => {
   const world = { pulls: ['api', 'web', 'docs'].map((repo) => asked(repo)) }
   const { told, look } = newInbox(world)
@@ -127,7 +135,7 @@ test('tries again when Orca did not show it', async () => {
 test('remembers which commits an agent got, for each account, and survives a broken file', async () => {
   const { inbox, look } = newInbox({ pulls: [asked('api')] })
   await look()
-  await inbox.remember([{ key: 'example/api#1', head: 'h' }], 'Codex')
+  await inbox.remember(inbox.changes()[0].pulls, 'Codex')
   const again = newInbox({ pulls: [] })
   await again.look()
   assert.deepEqual([...again.inbox.started()], [['example/api#1', { head: 'h', agent: 'Codex', at: 1_000_000 }]])

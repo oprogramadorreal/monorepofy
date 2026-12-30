@@ -59,7 +59,7 @@ node demo/together.mjs ../adversarial-collab
 
 ## Draw the pictures again
 
-The README and **Settings → Plugins** show the same pictures. The panel in them is really Orca's, with four of the states from [src/panel.check.ts](src/panel.check.ts). The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
+The README has all of the pictures, and **Settings → Plugins** as many as it can show. The panel in them is really Orca's, with six of the states from [src/panel.check.ts](src/panel.check.ts). The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
 
 ```
 gh workflow run pictures.yml

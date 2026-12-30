@@ -119,8 +119,10 @@ export class Inbox {
   started = () => (this.login ? this.of(this.login).started : new Map())
 
   async remember(pulls, agent) {
-    const { started } = this.of(this.login)
-    for (const { key, head } of pulls) {
+    const { told, started } = this.of(this.login)
+    for (const { key, head, ask } of pulls) {
+      // Whoever starts a review knows about it.
+      told.set(ask.id, this.now())
       started.delete(key)
       started.set(key, { head, agent, at: this.now() })
     }
