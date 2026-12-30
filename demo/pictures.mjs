@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { connectTo, openBrowser } from './browser.mjs'
+import { connectTo, openBrowser, skipWelcome } from './browser.mjs'
 import { newRoot, startDemo } from './serve.mjs'
 
 const { CI, ORCA_CLI_COMMAND, ORCA_PORT } = process.env
@@ -22,6 +22,7 @@ mkdirSync(folder, { recursive: true })
 // Orca saves one dot for every point of its window. Twice as large, the panel is sharp on every screen.
 const orca = await connectTo(ORCA_PORT)
 await orca.run((level) => window.api.ui.setZoomLevel(level), Math.log(2) / Math.log(1.2))
+await skipWelcome(orca)
 orca.close()
 
 /** Lets Orca draw one of the states in src/panel.check.ts, and says where the picture is. */

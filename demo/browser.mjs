@@ -96,6 +96,12 @@ export async function connectTo(port, isIt = ({ type }) => type === 'page') {
   return { send, run, errors, waitFor, close: () => socket.close() }
 }
 
+/** The questions that Orca asks somebody new would be in front of everything. `orca` is its window, see `connectTo`. */
+export const skipWelcome = (orca) => orca.run(async () => {
+  const detail = await window.api.onboarding.update({ closedAt: Date.now(), outcome: 'dismissed', checklist: { dismissed: true } })
+  window.dispatchEvent(new CustomEvent('orca:onboarding-reopened', { detail }))
+})
+
 async function until(isTrue, what) {
   for (const end = Date.now() + 20_000; Date.now() < end; await sleep(50)) {
     const found = await isTrue()

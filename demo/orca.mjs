@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { projectsInOrca } from '../src/orca.mjs'
 import { startAgent } from './agent.mjs'
-import { connectTo } from './browser.mjs'
+import { connectTo, skipWelcome } from './browser.mjs'
 
 const { CI, CODEX, ORCA_CLI_COMMAND, ORCA_PORT, PICTURES } = process.env
 if (!CI) throw new Error("This changes the Orca on this computer, so it only runs on one of GitHub's.")
@@ -157,11 +157,7 @@ test('a folder with several repositories becomes one project', async () => {
     mkdirSync(shop, { recursive: true })
     git(shop, 'clone', '-q', join(root, 'remotes', name))
   }
-  // The questions that Orca asks somebody new would be in front of everything.
-  await window.run(async () => {
-    const detail = await window.api.onboarding.update({ closedAt: Date.now(), outcome: 'dismissed', checklist: { dismissed: true } })
-    window.dispatchEvent(new CustomEvent('orca:onboarding-reopened', { detail }))
-  })
+  await skipWelcome(window)
   // Orca's command line can't do this. It's what the window calls when somebody imports a folder.
   const { importedCount } = await window.run((parentPath, projectPaths) => window.api.projectGroups.importNested({ parentPath, projectPaths, groupName: 'Shop', mode: 'project' }), shop, NAMES.map((name) => join(shop, name)))
   assert.equal(importedCount, 1)

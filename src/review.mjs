@@ -11,8 +11,8 @@ import { contentOf } from './viewed.mjs'
 const MOST_FILES = 3000
 const MOST_COMMITS = 30
 
-/** The ways to look at a change, and when each one says something that the first one doesn't. */
 const isLoose = ({ uncommitted }) => uncommitted > 0
+/** The ways to look at a change, and when each one says something that the first one doesn't. */
 const VIEWS = {
   all: ['All work', () => true],
   committed: ['Committed', (parts) => parts.some(({ commits }) => commits.length) && parts.some(isLoose)],
