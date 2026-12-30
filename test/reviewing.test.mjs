@@ -5,7 +5,7 @@ import { reviewPromptFor } from '../src/reviewing.mjs'
 import { SHOP } from './pieces.mjs'
 
 const [FROM, HEAD] = ['a', 'b'].map((sign) => sign.repeat(40))
-const pull = (repo, more = {}) => ({ number: 7, title: `About ${repo}`, url: `https://github.com/example/${repo}/pull/7`, into: 'main', from: FROM, head: HEAD, step: null, here: { name: repo, folder: join(SHOP, repo) }, ...more })
+const pull = (repo, more = {}) => ({ number: 7, title: `About ${repo}`, url: `https://github.com/example/${repo}/pull/7`, into: 'main', from: 'ana/api', start: FROM, head: HEAD, step: null, here: { name: repo, folder: join(SHOP, repo) }, ...more })
 const change = (pulls, more = {}) => ({ title: 'Order again', author: 'ana', how: 'linked', hasOrder: false, pulls, ...more })
 const linesIn = (prompt) => prompt.split('\n').filter((line) => line.startsWith('- ') && line.includes('..'))
 

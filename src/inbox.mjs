@@ -105,7 +105,7 @@ export class Inbox {
     if (ready.length) {
       try {
         await this.tell(newsAbout(ready))
-        for (const { pulls } of ready) for (const { ask } of pulls) saved.told.set(ask.id, this.now())
+        for (const { pulls } of ready) this.heard(pulls)
         await this.save()
       } catch {
         // Orca didn't take it. The next look tries again.
@@ -115,14 +115,19 @@ export class Inbox {
     return waits.length ? Math.max(1_000, Math.min(...waits)) : null
   }
 
+  /** Somebody knows about these. That goes for everything they were asked so far: an assignment stays when a request is gone. */
+  heard(pulls) {
+    const { told } = this.of(this.login)
+    for (const { ask } of pulls) for (const id of ask.ids) told.set(id, this.now())
+  }
+
   /** The last review that somebody started here, by pull request: with which agent, when, and which commit that was. */
   started = () => (this.login ? this.of(this.login).started : new Map())
 
-  async remember(pulls, agent) {
-    const { told, started } = this.of(this.login)
-    for (const { key, head, ask } of pulls) {
-      // Whoever starts a review knows about it.
-      told.set(ask.id, this.now())
+  /** Somebody can sign in with another account while an agent opens, so `login` is who started it. */
+  async remember(login, pulls, agent) {
+    const { started } = this.of(login)
+    for (const { key, head } of pulls) {
       started.delete(key)
       started.set(key, { head, agent, at: this.now() })
     }

@@ -177,7 +177,7 @@ export type Request = {
   reason: string
   also: string
   /** Where an agent starts. Null when Orca has none of these repositories. */
-  place: { name: string; isHere: boolean } | null
+  place: { id: string; name: string; isHere: boolean } | null
   pulls: Waiting[]
   /** `doing` is what takes a while when one starts. */
   review: { state: 'none' | 'starting' | 'open'; doing: string; agent: string; at: number | null; news: string; problem: string }
@@ -216,8 +216,8 @@ declare module 'orca' {
     summarize: { input: { workspaceId: string; at: number }; output: Job }
     agents: { input: null; output: Agent[] }
     efforts: { input: { agent: string }; output: Efforts }
-    /** Has an agent review these pull requests of a change. Without an effort, it thinks as hard as always. */
-    startReview: { input: { workspaceId?: string; id: string; keys: string[]; agent: string; effort: string | null }; output: Reviews }
+    /** Has an agent review these pull requests of a change, in the place that the card names. Without an effort, it thinks as hard as always. */
+    startReview: { input: { workspaceId?: string; keys: string[]; place: string; agent: string; effort: string | null }; output: Reviews }
     branches: { input: { workspaceId: string; repo: string }; output: { branches: Branch[]; more: number } }
   }
   interface PluginPanelEvents {

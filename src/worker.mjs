@@ -158,7 +158,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('look', async ({ workspaceId, open, isRefresh }) => {
     const { all, front } = await workspaces(workspaceId)
     void inbox.look({ isUrgent: isRefresh })
-    if (isRefresh) for (const [id, { doing }] of going) if (!doing) going.delete(id)
+    if (isRefresh) going = going.filter(({ doing }) => doing)
     const [seen, reviews] = await Promise.all([lookAtWorkspace(all, front, { open, isRefresh }), reviewsFrom({ all, front }, isRefresh)])
     const answer = { ...seen, againInMs: LOOK_AGAIN_MS, reviews, isForReviews }
     isForReviews = false
@@ -306,8 +306,12 @@ export const workerWith = (cli, others = {}) => (orca) => {
   let isForReviews = false
   /** The places from `placesIn`, and for which workspace in front that was. */
   let places = { until: 0, front: null, found: null }
-  /** What's going on with the reviews that are about to start, by the ID of the change, and why the last one didn't. */
-  const going = new Map()
+  /**
+   * What's going on with the reviews that are about to start, and why the last one didn't. It's by pull request, because a
+   * change can get more of them in the meantime.
+   */
+  let going = []
+  const goingWith = (keys) => going.find((item) => item.keys.some((key) => keys.includes(key)))
 
   orca.commands.register('reviews', async () => {
     isForReviews = true
@@ -340,7 +344,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const started = inbox.started()
     const changes = waiting.map((change) => {
       const place = placeFor(change, found)
-      return requestView(inPlace(change, place), { place, started, going: going.get(change.id) })
+      return requestView(inPlace(change, place), { place, started, going: goingWith(change.pulls.map(({ key }) => key)) })
     })
     return { login, at, problem, more, isKnown: pulls !== null, count: waiting.filter(isForMe).length, changes }
   }
@@ -352,43 +356,48 @@ export const workerWith = (cli, others = {}) => (orca) => {
    * An agent reviews one change. What it reads are the newest commits right now, which can be newer than what the panel
    * showed, and it only starts when all of them are here. That can take minutes, so the answer doesn't wait for it.
    */
-  orca.panels.handle('startReview', async ({ workspaceId, id, keys, agent, effort }) => {
+  orca.panels.handle('startReview', async ({ workspaceId, keys, place, agent, effort }) => {
     const where = await workspaces(workspaceId)
     // Somebody can press twice.
-    if (!going.get(id)?.doing) void begin(where, { id, keys, agent, effort })
+    if (!goingWith(keys)?.doing) void begin(where, { keys, place, agent, effort })
     return reviewsFrom(where)
   })
 
-  async function begin(where, { id, ...wanted }) {
-    const say = (doing, problem = '') => going.set(id, { doing, problem })
-    say('Getting the newest commits')
+  async function begin(where, wanted) {
+    const mine = { keys: wanted.keys, doing: 'Getting the newest commits', problem: '' }
+    const others = () => going.filter((item) => item !== mine)
+    going = [mine, ...others().filter(({ keys }) => !keys.some((key) => mine.keys.includes(key)))]
     try {
-      const problem = await startReview(where, { id, ...wanted, onOpen: () => (say('Opening the agent'), tellEverybody()) })
-      if (problem) say('', problem)
-      else going.delete(id)
+      mine.problem = await startReview(where, { ...wanted, onOpen: () => ((mine.doing = 'Opening the agent'), tellEverybody()) })
     } catch ({ message }) {
-      say('', message)
+      mine.problem = message
     }
+    mine.doing = ''
+    if (!mine.problem) going = others()
     tellEverybody()
   }
 
-  async function startReview(where, { id, keys, agent, effort, onOpen }) {
+  async function startReview(where, { keys, place: wantedPlace, agent, effort, onOpen }) {
     await inbox.lookAgain()
     if (inbox.problem) throw new Problem(`${inbox.problem} So nobody knows whether these are still the newest commits. Try again.`)
-    const change = inbox.changes().find(({ id: other, pulls }) => other === id || pulls.some(({ key }) => keys.includes(key)))
-    const wanted = change?.pulls.filter(({ key }) => keys.includes(key)) ?? []
-    if (!wanted.length || wanted.length < keys.length) throw new Problem("Some of this doesn't wait for your review anymore. Look at what's left, and press again.")
-    const place = placeFor({ pulls: wanted }, await placesFrom(where, true))
-    const { pulls } = inPlace({ pulls: wanted }, place)
+    const { login } = inbox
+    const change = inbox.changes().find(({ pulls }) => keys.length > 0 && keys.every((wanted) => pulls.some(({ key }) => key === wanted)))
+    if (!change) throw new Problem("Some of this doesn't wait for your review anymore. Look at what's left, and press again.")
+    // Whoever presses knows about it.
+    inbox.heard(change.pulls)
+    const place = (await placesFrom(where, true)).find(({ id }) => id === wantedPlace)
+    if (!place) throw new Problem("The project that the agent would open in isn't there anymore. Look at where it opens now, and press again.")
+    const { pulls } = inPlace({ pulls: change.pulls.filter(({ key }) => keys.includes(key)) }, place)
     const away = pulls.filter(({ here }) => !here)
-    if (away.length) throw new Problem(`${away.map(({ repo }) => repo).join(', ')} isn't in one project with the rest. Leave it out, or add it in Orca's project settings.`)
-    const brought = await Promise.all(pulls.map(async (pull) => ({ ...pull, ...(await bringPull(pull.here, pull)) })))
-    const failed = brought.filter(({ from }) => !from)
-    if (failed.length) throw new Problem(`${failed.map(({ here, number, text }) => `${here.name} #${number}: ${text}`).join(' ')} Nothing was started.`)
-    const prompt = reviewPromptFor({ ...change, pulls: brought }, place.folder)
+    if (away.length) throw new Problem(`${away.map(({ repo }) => repo).join(', ')} isn't in ${place.name}. Leave it out, or add it in Orca's project settings.`)
+    const brought = await Promise.all(pulls.map(async (pull) => ({ pull, result: await bringPull(pull.here, pull) })))
+    const failed = brought.filter(({ result }) => result.state !== 'done')
+    if (failed.length) throw new Problem(`${failed.map(({ pull: { here, number }, result }) => `${here.name} #${number}: ${result.text}`).join(' ')} Nothing was started.`)
+    const ready = brought.map(({ pull, result: { start } }) => ({ ...pull, start }))
+    const prompt = reviewPromptFor({ ...change, pulls: ready }, place.folder)
     onOpen()
     const { isAsked, name } = await cli.openAgent({ folder: place.folder, prompt, agent, effort })
-    await inbox.remember(brought, name)
+    await inbox.remember(login, ready, name)
     return isAsked ? '' : `${name} is open, but Orca can't say whether it knows what to do. Look at its tab.`
   }
 

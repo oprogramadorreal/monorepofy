@@ -8,14 +8,14 @@ import { plural } from './view.mjs'
 const quoted = (text) => JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text)
 
 /**
- * @param {object} change See `changesIn`. Each pull request has where it is in `here`, and what's new in it after `from`.
+ * @param {object} change See `changesIn`. Each pull request has where it is in `here`, and what's new in it after the commit `start`.
  * @param {string} folder The folder where the agent starts.
  */
 export function reviewPromptFor({ title, author, how, hasOrder, pulls }, folder) {
   const isOne = pulls.length === 1
   const lines = pulls.map((pull) => {
     const place = placeOf({ repo: pull.here.name, folder: pull.here.folder }, folder)
-    return `- ${pull.step ? `Step ${pull.step}: ` : ''}${place}: #${pull.number} ${quoted(pull.title)}, ${pull.from}..${pull.head}, into ${named(pull.into)}. ${pull.url}`
+    return `- ${pull.step ? `Step ${pull.step}: ` : ''}${place}: #${pull.number} ${quoted(pull.title)}, ${pull.start}..${pull.head}, into ${named(pull.into)}. ${pull.url}`
   })
   const together = {
     linked: `${named(author)} says that they belong together.`,

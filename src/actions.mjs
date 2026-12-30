@@ -129,7 +129,7 @@ export async function fetchOne({ folder, remote, remotes, follows, isUnreadable 
  * @param {{ folder: string, gitFolder: string, remote: string }} at The repository that the pull request is in, and which
  *   of its remotes that is.
  * @param {{ number: number, head: string, into: string, baseHead: string }} pull Which commits it's about.
- * @returns {Promise<Result & { from?: string }>} When it's `done`, the pull request is everything after `from`.
+ * @returns {Promise<Result & { start?: string }>} When it's `done`, the pull request is everything after the commit `start`.
  */
 export const bringPull = ({ folder, gitFolder, remote }, { number, head, into, baseHead }) => inTurn(() => inLine(gitFolder, async () => {
   const hasBoth = async () => {
@@ -148,8 +148,8 @@ export const bringPull = ({ folder, gitFolder, remote }, { number, head, into, b
     if (!(await hasBoth())) return say('failed', 'Somebody pushed to it at the same moment. Try again.')
   }
   const { stdout } = await run('git', ['merge-base', baseHead, head], { cwd: folder })
-  const from = stdout.trim()
-  return from ? { ...say('done', ''), from } : say('failed', `Git can't tell what's new in it, because not all of its history is here. Run git fetch --unshallow in it once.`)
+  const start = stdout.trim()
+  return start ? { ...say('done', ''), start } : say('failed', `Git can't tell what's new in it, because not all of its history is here. Run git fetch --unshallow in it once.`)
 }))
 
 // ---- Moving it ---------------------------------------------------------------------------------

@@ -100,12 +100,12 @@ const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [
 const MINUTE = 60_000
 const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Let customers order the same things again', step: null, size: '4 files, +30 −25', isReadable: true, notes: [note('success', 'Checks passed')], ...more })
 const request = (more: Partial<Request> = {}): Request => ({
-  id: 'again', title: 'Let customers order the same things again', who: 'ana asks for your review', at: at - 4 * MINUTE, way: 'shared → api → web', reason: 'ana linked these as one change.', also: '', place: { name: 'shop', isHere: true },
+  id: 'again', title: 'Let customers order the same things again', who: 'ana asks for your review', at: at - 4 * MINUTE, way: 'shared → api → web', reason: 'ana linked these as one change.', also: '', place: { id: 'shop', name: 'shop', isHere: true },
   pulls: [waiting('shared', 41, { step: 1 }), waiting('api', 187, { step: 2, size: '9 files, +280 −71' }), waiting('web', 266, { step: 3, size: '5 files, +102 −25', notes: [note('accent', 'Checks running')] })],
   review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: '' }, ...more
 })
 const guess = request({ id: 'export', title: 'export-csv', at: at - 3 * HOUR, way: 'api, web', reason: "These only have an author and a branch name in common, so this is a guess. Leave out what doesn't belong.", pulls: [waiting('api', 190, { title: 'Export orders as CSV' }), waiting('web', 271, { title: 'A button for the export', notes: [note('danger', 'Checks failed: test, lint')] })] })
-const single = request({ id: 'docs', title: 'Say how refunds work', who: 'Assigned to you, by ben', at: at - 26 * HOUR, way: '', reason: '', pulls: [waiting('docs', 12, { title: 'Say how refunds work', size: '1 file, +18 −2' })] })
+const single = request({ id: 'docs', title: 'Say how refunds work', who: 'Assigned to you, made by ben', at: at - 26 * HOUR, way: '', reason: '', pulls: [waiting('docs', 12, { title: 'Say how refunds work', size: '1 file, +18 −2' })] })
 const reviewsOf = (changes: Request[], more: Partial<Reviews> = {}): Reviews => ({ login: 'marta', at: at - 20_000, problem: null, isKnown: true, count: changes.length, more: 0, changes, ...more })
 const quiet = reviewsOf([])
 const AGENTS = [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }]
@@ -160,7 +160,7 @@ export default defineCheck({
   'after a review started': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 12 * MINUTE, news: '', problem: '' } })])),
   'something changed after a review': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 2 * HOUR, news: "api changed since then. web wasn't part of it.", problem: '' } })])),
   "a review that couldn't start": third(reviewsOf([request({ review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: "api #187: Can't reach origin. Are you online? Nothing was started." } })])),
-  'reviews in another project': third(reviewsOf([request({ place: { name: 'shop', isHere: false }, also: 'Also part of it, but not waiting for you: example/docs#7.' }), request({ id: 'far', title: 'Fix the clock', way: '', reason: '', place: null, pulls: [waiting('clock', 3, { title: 'Fix the clock', isReadable: false, notes: [note('warning', "This repository isn't in Orca")] })] })]), { view: { ...empty, project: { ...found.project, repos: 1 } } }),
+  'reviews in another project': third(reviewsOf([request({ place: { id: 'shop', name: 'shop', isHere: false }, also: 'Also part of it, but not waiting for you: example/docs#7.' }), request({ id: 'far', title: 'Fix the clock', way: '', reason: '', place: null, pulls: [waiting('clock', 3, { title: 'Fix the clock', isReadable: false, notes: [note('warning', "This repository isn't in Orca")] })] })]), { view: { ...empty, project: { ...found.project, repos: 1 } } }),
   'nothing to review': third(quiet),
   'nobody knows what to review': third(reviewsOf([], { login: null, at: null, isKnown: false, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal." })),
   'reviews that can be old': third(reviewsOf([request()], { problem: "GitHub didn't answer in time." }))

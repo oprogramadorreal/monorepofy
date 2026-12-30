@@ -4,7 +4,7 @@ import {
   Box, Button, Callout, Checkbox, EmptyState, Heading, IconButton, Link, read, RelativeTime, Row, Select, Skeleton, Stack, Text
 } from 'orca'
 import {
-  agentProblem, agents, choose, chooseAgent, chooseEffort, chosenAgent, efforts, isChoosing, isRefreshing, leaveOut, leftOut, refresh,
+  agentProblem, agents, choose, chooseAgent, chooseEffort, chosenAgent, efforts, isChoosing, isIn, isRefreshing, leaveOut, refresh,
   problem, reviewer, reviews, startReview
 } from './live'
 import { Ago, Notes, plural } from './pieces'
@@ -68,17 +68,18 @@ function Who() {
 
 // ---- One change ----------------------------------------------------------------------------------
 
-function PullRequest({ pull, of, canLeaveOut, isOff }: { pull: Waiting; of: string; canLeaveOut: boolean; isOff: boolean }) {
+function PullRequest({ pull, request }: { pull: Waiting; request: Request }) {
+  const { title, pulls, review } = request
   const name = `${pull.step ? `${pull.step}. ` : ''}${pull.repo}`
   return (
     <Stack gap="none">
       <Row justify="between" gap="sm">
-        {canLeaveOut && pull.isReadable
-          ? <Checkbox label={name} checked={!read(leftOut).includes(pull.key)} disabled={isOff} onChange={(isIn) => leaveOut(pull.key, !isIn)} />
+        {pulls.length > 1 && pull.isReadable
+          ? <Checkbox label={name} checked={isIn(request, pull)} disabled={review.state === 'starting'} onChange={(isIn) => leaveOut(pull.key, !isIn)} />
           : <Text size="sm" muted={!pull.isReadable}>{name}</Text>}
         <Link href={pull.url}>{`#${pull.number}`}</Link>
       </Row>
-      {pull.title !== of && <Text size="xs">{pull.title}</Text>}
+      {pull.title !== title && <Text size="xs">{pull.title}</Text>}
       <Text size="xs" muted>{pull.size}</Text>
       <Notes notes={pull.notes} />
     </Stack>
@@ -89,7 +90,7 @@ function Start({ request }: { request: Request }) {
   const { pulls, review } = request
   const agent = chosenAgent()
   const isStarting = review.state === 'starting'
-  const count = pulls.filter(({ key, isReadable }) => isReadable && !read(leftOut).includes(key)).length
+  const count = pulls.filter((pull) => isIn(request, pull)).length
   if (!read(agents)) return null
   if (!agent) return <Row><Button variant="solid" tone="accent" icon="agent" onPress={() => choose(true)}>Choose an agent</Button></Row>
   const words = isStarting ? review.doing : `${review.state === 'open' ? 'Review again' : 'Review'} with ${agent.name}`
@@ -115,7 +116,7 @@ function Change({ request }: { request: Request }) {
         {way && <Text size="xs" muted>{way}</Text>}
       </Stack>
       <Stack gap="sm">
-        {pulls.map((pull) => <PullRequest key={pull.key} pull={pull} of={title} canLeaveOut={pulls.length > 1} isOff={review.state === 'starting'} />)}
+        {pulls.map((pull) => <PullRequest key={pull.key} pull={pull} request={request} />)}
       </Stack>
       {reason && <Text size="xs" muted>{reason}</Text>}
       {also && <Text size="xs" muted>{also}</Text>}

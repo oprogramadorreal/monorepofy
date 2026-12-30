@@ -35,7 +35,7 @@ test('gets exactly the commits of a pull request, and leaves nothing that anybod
   write(folder, 'mine.js', 'not in a commit\n')
   git(folder, 'status')
   const before = everythingIn(folder)
-  assert.deepEqual(await bringPull(at, pull), { state: 'done', text: '', from: start })
+  assert.deepEqual(await bringPull(at, pull), { state: 'done', text: '', start })
   assert.deepEqual(everythingIn(folder), before)
   assert.equal(isThere(join(folder, '.git/FETCH_HEAD')), false)
   assert.equal(git(folder, 'show', `${pull.head}:new.js`), 'two')
@@ -48,7 +48,7 @@ test('asks nobody for commits that are here already', async () => {
   const { folder, start, pull, at } = newPull()
   await bringPull(at, pull)
   git(folder, 'remote', 'set-url', 'origin', join(folder, 'gone'))
-  assert.deepEqual(await bringPull(at, pull), { state: 'done', text: '', from: start })
+  assert.deepEqual(await bringPull(at, pull), { state: 'done', text: '', start })
 })
 
 test('says why it could not get them, and never takes other ones instead', async () => {

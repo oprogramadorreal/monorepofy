@@ -9,7 +9,7 @@ const asked = (repo, more = {}) => {
   const id = more.number ?? ++number
   return {
     repo: `example/${repo}`, number: id, title: `About ${repo}`, url: `https://github.com/example/${repo}/pull/${id}`, author: 'ana', body: '', kind: 'asked', branch: 'stores', into: 'main', head: `${repo}-head`, baseHead: 'b',
-    checks: { state: 'none', failed: [] }, hasConflicts: false, added: 3, removed: 1, files: 2, createdAt: id, ask: { id: `ask-${id}`, at: id * 1000, by: 'ana', isOwn: false }, isReviewed: false, ...more
+    checks: { state: 'none', failed: [] }, hasConflicts: false, added: 3, removed: 1, files: 2, createdAt: id, ask: { id: `ask-${id}`, ids: [`ask-${id}`], at: id * 1000, by: 'ana', isOwn: false }, isReviewed: false, ...more
   }
 }
 const links = (...lines) => ['Some words.', '', '<!-- monorepofy: related pull requests -->', 'Part of **Call sellers stores**. Merge in this order:', '', ...lines, '<!-- /monorepofy -->'].join('\n')
@@ -52,6 +52,21 @@ test('the same branch name from the same author is a guess, unless everybody use
   assert.equal(changesIn([asked('web', { author: 'ben' }), asked('api')]).length, 2)
 })
 
+test('what its author keeps apart stays apart, also with the same branch name', () => {
+  const body = links('1. example/api#2', '2. example/other#3 (from another change)', '3. example/web#4')
+  const changes = changesIn([asked('api', { number: 2, body }), asked('other', { number: 3 }), asked('web', { number: 4, body }), asked('docs', { number: 5 })])
+  assert.deepEqual(reposOf(changes).sort(), [['api', 'web', 'docs'], ['other']])
+})
+
+test('says who asked this person, and whose work it is', () => {
+  const ask = (by, at) => ({ id: by, ids: [by], at, by, isOwn: false })
+  const [change] = changesIn([asked('api', { ask: ask('ana', 1000) }), asked('web', { kind: 'team', ask: ask('ben', 2000) })])
+  const who = (change) => requestView(change, { place: null, started: new Map() }).who
+  assert.deepEqual([who(change), change.at], ['ana asks for your review', 1000])
+  const [other] = changesIn([asked('api', { ask: ask('ben', 1000) })])
+  assert.equal(who(other), 'ben asks for your review of what ana made')
+})
+
 test('says when only a guess holds some of them together', () => {
   const body = links('1. example/api#2', '2. example/web#4')
   const [change] = changesIn([asked('api', { number: 2, body }), asked('web', { number: 4, body }), asked('docs', { number: 5 })])
@@ -79,6 +94,6 @@ test('says in a few words what is new', () => {
   const [change] = changesIn([asked('api', { number: 2 }), asked('web', { number: 4 })])
   assert.deepEqual(newsAbout([change]), { title: 'ana asks for your review', body: 'stores\n2 pull requests: api, web' })
   const [one] = changesIn([asked('api', { number: 2, kind: 'assigned' })])
-  assert.deepEqual(newsAbout([one]), { title: 'Assigned to you, by ana', body: 'About api\napi #2' })
+  assert.deepEqual(newsAbout([one]), { title: 'Assigned to you, made by ana', body: 'About api\napi #2' })
   assert.deepEqual(newsAbout([change, one]), { title: '2 changes wait for your review', body: 'stores and About api' })
 })

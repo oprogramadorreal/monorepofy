@@ -103,10 +103,16 @@ function shot(file, ...what) {
   }
 }
 
-const newTask = () => orca('worktree', 'create', '--repo', `path:${shop}`, '--name', 'order-again', '--no-parent', '--activate').worktree.path
+/** Orca can put something in front of the name of the task, like who made it. */
+let branch
+function newTask() {
+  const { path } = orca('worktree', 'create', '--repo', `path:${shop}`, '--name', 'order-again', '--no-parent', '--activate').worktree
+  branch = git(join(path, 'api'), 'branch', '--show-current')
+  return path
+}
 /** Orca keeps branches with commits that aren't merged. Without them, the name of the task is free again. */
 function deleteBranches() {
-  for (const name of NAMES) if (git(join(shop, name), 'branch', '--list', 'order-again')) git(join(shop, name), 'branch', '-qD', 'order-again')
+  for (const name of NAMES) if (git(join(shop, name), 'branch', '--list', branch)) git(join(shop, name), 'branch', '-qD', branch)
 }
 /** What's still in a folder that should be gone, or null when it is. */
 async function leftIn(folder) {
@@ -148,19 +154,21 @@ test('the plugin starts, and a new task is one empty change', async () => {
   assert.deepEqual(changes.map(({ title, isHere, next }) => [title, isHere, next.title]), [['order-again', true, 'Nothing changed yet']])
 })
 
-test('an agent works in the task folder and describes its change', async () => {
+test('an agent works in the task folder and describes its change', async (t) => {
   commit(join(task, 'shared'), 'src/again.js', 'export const again = true\n', 'Say what it takes to order again')
   commit(join(task, 'api'), 'src/again.js', 'export const route = 1\n', 'Put an old order in the cart')
   write(join(task, 'web'), 'src/again.js', 'export const button = 1\n')
   const { child, send, call } = startAgent(task)
+  t.after(() => child.kill())
   const { result } = await send('initialize', { protocolVersion: '2025-11-25' })
-  assert.match(result.instructions, /4 Git repositories that belong together: api, docs, shared, web.*already on the branch order-again/s)
+  assert.match(result.instructions, /4 Git repositories that belong together: api, docs, shared, web/)
+  assert.ok(result.instructions.includes(`already on the branch ${branch},`), result.instructions)
   const answer = await call('describe_change', {
     title: TITLE, why: 'People buy the same things every month.',
     repositories: [{ name: 'shared', what: 'Says what it takes' }, { name: 'api', what: 'Puts an old order in the cart', after: ['shared'] }, { name: 'web', what: 'Shows the button', after: ['api'] }]
   })
   child.stdin.end()
-  assert.match(answer, /^Saved\.[^]*1\. shared, on order-again[^]*2\. api[^]*3\. web[^]*Nothing changed in docs\./)
+  assert.match(answer, /^Saved\.[^]*1\. shared, on \S*order-again[^]*2\. api[^]*3\. web[^]*Nothing changed in docs\./)
   const { changes } = await lookUntil(({ changes: [first] }) => first.next.title === "Commit what's left in web", "what's left in web")
   assert.deepEqual(changes.map(({ title, way }) => [title, way]), [[TITLE, 'shared → api → web']])
 })

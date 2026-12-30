@@ -18,19 +18,29 @@ export const keyOf = ({ repo, number: id }) => `${repo}#${id}`.toLowerCase()
  */
 export function changesIn(pulls) {
   const all = pulls.map((pull) => ({ ...pull, key: keyOf(pull), related: readRelated(pull.body) }))
+  const elsewhere = new Map(all.map(({ key, related }) => [key, (related?.items ?? []).filter(({ isFromElsewhere }) => isFromElsewhere).map(({ name }) => name.toLowerCase())]))
+  // What somebody says counts more than a guess.
+  const isApart = (some, others) => some.some(({ key }) => others.some((other) => elsewhere.get(key).includes(other.key) || elsewhere.get(other.key).includes(key)))
   const byKey = new Map(all.map((pull) => [pull.key, pull]))
   const linksOf = ({ author, related }) => (related?.items ?? []).filter(({ isFromElsewhere }) => !isFromElsewhere).map(({ name }) => byKey.get(name.toLowerCase())).filter((other) => other?.author === author)
   const linked = joined(all.map((pull) => [pull]), all.map((pull) => [pull, ...linksOf(pull)]))
   const alike = [...Map.groupBy(all.filter(({ branch }) => !SAYS_NOTHING.test(branch)), ({ author, branch }) => `${author}\n${branch}`).values()]
-  return joined(linked, alike).map((some) => changeOf(some, linked)).sort((a, b) => b.at - a.at)
+  return joined(linked, alike, isApart).map((some) => changeOf(some, linked)).sort((a, b) => b.at - a.at)
 }
 
-/** Joins the groups that have something in common with one of the others. */
-function joined(groups, others) {
+/** Joins the groups that have something in common with one of the others, except the ones that are apart. */
+function joined(groups, others, isApart = () => false) {
   let found = groups
   for (const other of others) {
-    const touched = found.filter((group) => group.some((item) => other.includes(item)))
-    if (touched.length > 1) found = [...found.filter((group) => !touched.includes(group)), touched.flat()]
+    // The rest goes with the largest group that it can be in.
+    const touched = found.filter((group) => group.some((item) => other.includes(item))).sort((a, b) => b.length - a.length)
+    const together = []
+    for (const group of touched) {
+      const fitting = together.find((item) => !isApart(item, group))
+      if (fitting) fitting.push(...group)
+      else together.push([...group])
+    }
+    found = [...found.filter((group) => !touched.includes(group)), ...together]
   }
   return found
 }
@@ -45,7 +55,8 @@ function changeOf(some, linked) {
     .sort((a, b) => (a.step ?? Infinity) - (b.step ?? Infinity) || a.repo.localeCompare(b.repo, 'en') || a.number - b.number)
   const isLinked = pulls.length > 1 && linked.some((group) => group.length === some.length && group.includes(some[0]))
   const oldest = some.toSorted((a, b) => a.createdAt - b.createdAt || (a.key < b.key ? -1 : 1))[0]
-  const newest = some.toSorted((a, b) => b.ask.at - a.ask.at)[0]
+  const kind = ['asked', 'assigned', 'team'].find((kind) => some.some((pull) => pull.kind === kind))
+  const newest = some.filter((pull) => pull.kind === kind).sort((a, b) => b.ask.at - a.ask.at)[0]
   const titles = new Set(some.map(({ title }) => title))
   const others = new Set(lists.flatMap(({ items }) => items).filter(({ isFromElsewhere, name }) => !isFromElsewhere && !some.some(({ key }) => key === name.toLowerCase())).map(({ name }) => name))
   return {
@@ -54,7 +65,7 @@ function changeOf(some, linked) {
     author: some[0].author,
     by: newest.ask.by,
     at: newest.ask.at,
-    kind: ['asked', 'assigned', 'team'].find((kind) => some.some((pull) => pull.kind === kind)),
+    kind,
     how: pulls.length === 1 ? 'alone' : isLinked ? 'linked' : 'name',
     hasOrder: pulls.some(({ step }) => step),
     others: [...others],
@@ -72,10 +83,12 @@ export function wayOf({ pulls, hasOrder }) {
   return hasOrder ? [...Map.groupBy(pulls, ({ step }) => step).values()].map(names).join(' → ') : names(pulls)
 }
 
+/** Whose work it is always shows: somebody else can have asked, and the agent is going to read it. */
+const ofWhom = ({ by, author }) => (by === author ? '' : ` of what ${author} made`)
 const WHO = {
-  asked: ({ by }) => `${by} asks for your review`,
-  assigned: ({ author }) => `Assigned to you, by ${author}`,
-  team: ({ by }) => `${by} asks your team`
+  asked: (change) => `${change.by} asks for your review${ofWhom(change)}`,
+  assigned: ({ author }) => `Assigned to you, made by ${author}`,
+  team: (change) => `${change.by} asks your team for a review${ofWhom(change)}`
 }
 const WHY = { alone: () => '', linked: ({ author }) => `${author} linked these as one change.`, name: () => 'These only have an author and a branch name in common, so this is a guess. Leave out what doesn\'t belong.' }
 
@@ -117,7 +130,7 @@ export function requestView(change, { place, started, going }) {
     way: pulls.length > 1 ? wayOf(change) : '',
     reason: WHY[how](change),
     also: others.length ? `Also part of it, but not waiting for you: ${listed(others, 6)}.` : '',
-    place: place && { name: place.name, isHere: place.isHere },
+    place: place && { id: place.id, name: place.name, isHere: place.isHere },
     pulls: pulls.map((pull) => ({
       key: pull.key, repo: nameOf(pull), number: pull.number, url: pull.url, title: pull.title, step: pull.step, size: `${plural(pull.files, 'file')}, +${number(pull.added)} −${number(pull.removed)}`,
       isReadable: Boolean(pull.here), notes: notesOf(pull, Boolean(place))

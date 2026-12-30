@@ -8,7 +8,7 @@ const SAVED = '.monorepofy/reviews.json'
 beforeEach(() => remove(join(home, SAVED)))
 
 const asked = (repo, more = {}) => ({
-  repo: `example/${repo}`, number: 1, title: `About ${repo}`, url: repo, author: 'ana', body: '', kind: 'asked', branch: `b-${repo}`, head: 'h', createdAt: 1, ...more, ask: { id: `ask ${repo}`, at: 1, by: 'ana', isOwn: false, ...more.ask }
+  repo: `example/${repo}`, number: 1, title: `About ${repo}`, url: repo, author: 'ana', body: '', kind: 'asked', branch: `b-${repo}`, head: 'h', createdAt: 1, ...more, ask: { id: `ask ${repo}`, ids: [more.ask?.id ?? `ask ${repo}`], at: 1, by: 'ana', isOwn: false, ...more.ask }
 })
 const SECOND = 1000
 const MINUTE = 60 * SECOND
@@ -78,10 +78,21 @@ test('is quiet about what a whole team was asked, and what somebody took on them
   assert.deepEqual(told, [])
 })
 
+test('an assignment that was there all along is no news once the request is gone', async () => {
+  const world = { pulls: [asked('api', { ask: { id: 'request', ids: ['assignment', 'request'] } })] }
+  const { told, look } = newInbox(world)
+  await look()
+  await look(MINUTE)
+  world.pulls = [asked('api', { kind: 'assigned', ask: { id: 'assignment', ids: ['assignment', 'request'] } })]
+  await look(MINUTE)
+  await look(MINUTE)
+  assert.equal(told.length, 1)
+})
+
 test('says nothing about what somebody started to review already', async () => {
   const { inbox, told, look } = newInbox({ pulls: [asked('api'), asked('web')] })
   await look()
-  await inbox.remember(inbox.changes().find(({ id }) => id === 'example/api#1').pulls, 'Codex')
+  inbox.heard(inbox.changes().find(({ id }) => id === 'example/api#1').pulls)
   await look(MINUTE)
   assert.deepEqual(told, ['ana asks for your review'])
 })
@@ -135,7 +146,7 @@ test('tries again when Orca did not show it', async () => {
 test('remembers which commits an agent got, for each account, and survives a broken file', async () => {
   const { inbox, look } = newInbox({ pulls: [asked('api')] })
   await look()
-  await inbox.remember(inbox.changes()[0].pulls, 'Codex')
+  await inbox.remember('marta', inbox.changes()[0].pulls, 'Codex')
   const again = newInbox({ pulls: [] })
   await again.look()
   assert.deepEqual([...again.inbox.started()], [['example/api#1', { head: 'h', agent: 'Codex', at: 1_000_000 }]])

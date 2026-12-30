@@ -180,8 +180,8 @@ test('knows what waits for the person, who asked for it, and when', async () => 
   const { login, pulls, more, problem } = await askRequests()
   assert.deepEqual([login, more, problem], ['Marta', 0, null])
   assert.deepEqual(pulls.map(({ repo, number, kind, author, ask }) => [repo, number, kind, author, ask]), [
-    ['example/api', 7, 'asked', 'ana', { id: 'again', at: Date.parse('2026-01-06T00:00:00Z'), by: 'carl', isOwn: false }],
-    ['example/api', 8, 'team', 'ghost', { id: 'team', at: Date.parse('2026-01-05T00:00:00Z'), by: 'ana', isOwn: false }]
+    ['example/api', 7, 'asked', 'ana', { id: 'again', ids: ['again', 'first'], at: Date.parse('2026-01-06T00:00:00Z'), by: 'carl', isOwn: false }],
+    ['example/api', 8, 'team', 'ghost', { id: 'team', ids: ['team'], at: Date.parse('2026-01-05T00:00:00Z'), by: 'ana', isOwn: false }]
   ])
   const [{ query, args }] = asked()
   assert.match(query, /is:open draft:false archived:false user-review-requested:@me[^]*assignee:@me -author:@me[^]*fragment asked[^]*fragment pull/)

@@ -7,7 +7,7 @@ const here = { id: 'identity:shop', name: 'shop', isOnThisComputer: true }
 const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Order again', step: null, size: '2 files, +5 −1', isReadable: true, notes: [], ...more })
 const none = { state: 'none' as const, doing: '', agent: '', at: null, news: '', problem: '' }
 const request = (more: Partial<Request> = {}): Request => ({
-  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, way: 'api → web', reason: 'ana linked these as one change.', also: '', place: { name: 'shop', isHere: true }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
+  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, way: 'api → web', reason: 'ana linked these as one change.', also: '', place: { id: 'here', name: 'shop', isHere: true }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
 })
 const reviewsOf = (changes: Request[], more: Partial<Reviews> = {}): Reviews => ({ login: 'marta', at: 1, problem: null, isKnown: true, count: changes.length, more: 0, changes, ...more })
 const [claude, codex] = [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }]
@@ -44,7 +44,7 @@ test('one press starts the review of a whole change with the default agent', asy
   assert.ok(sees('Reviews (1)') && sees('marta on GitHub') && sees('ana asks for your review') && sees('Claude reviews, with its usual effort'))
   assert.deepEqual(asked('startReview'), [], 'nothing starts by itself')
   await panel.press(button('Review with Claude')!)
-  assert.deepEqual(asked('startReview'), [{ workspaceId: here.id, id: 'one', keys: ['example/api#1', 'example/web#2'], agent: 'claude', effort: null }])
+  assert.deepEqual(asked('startReview'), [{ workspaceId: here.id, keys: ['example/api#1', 'example/web#2'], place: 'here', agent: 'claude', effort: null }])
   isClean()
 })
 
@@ -88,7 +88,8 @@ test('says why there are no agents, and asks again', async () => {
 })
 
 test('leaves out what somebody does not want, and what no agent can read', async () => {
-  await open({ reviews: reviewsOf([request({ pulls: [waiting('api', 1), waiting('web', 2, { title: 'A button for it' }), waiting('docs', 3, { isReadable: false })] })]) })
+  const world: World = { reviews: reviewsOf([request({ pulls: [waiting('api', 1), waiting('web', 2, { title: 'A button for it' }), waiting('docs', 3, { isReadable: false })] })]) }
+  await open(world)
   assert.ok(sees('A button for it') && sees('2 of 3 pull requests') && !panel.find({ type: 'Checkbox', label: 'docs' }))
   await panel.toggle({ label: 'web' })
   assert.ok(sees('1 of 3 pull requests'))
@@ -96,6 +97,11 @@ test('leaves out what somebody does not want, and what no agent can read', async
   assert.deepEqual(asked('startReview')[0].keys, ['example/api#1'])
   await panel.toggle({ label: 'api' })
   assert.equal(button('Review with Claude')!.props.disabled, true)
+  // The rest is reviewed and gone. This one has no checkbox anymore, so it can't stay out.
+  world.reviews = reviewsOf([request({ pulls: [waiting('web', 2)] })])
+  await panel.post('changed', null)
+  await panel.press(button('Review with Claude')!)
+  assert.deepEqual(asked('startReview')[1].keys, ['example/web#2'])
   isClean()
 })
 
@@ -139,7 +145,7 @@ test('never shows an unknown answer as nothing to do', async () => {
 
 test('shows what waits in every workspace, and without any', async () => {
   const away = request({ id: 'far', title: 'Fix the clock', place: null, pulls: [waiting('clock', 3, { isReadable: false })] })
-  await open({ reviews: reviewsOf([request({ place: { name: 'Shop', isHere: false } }), away]) }, { context: false })
+  await open({ reviews: reviewsOf([request({ place: { id: 'shop', name: 'Shop', isHere: false } }), away]) }, { context: false })
   assert.ok(sees('The agent opens in Shop, where these repositories are.') && sees('Not in Orca') && sees('Fix the clock'))
   assert.equal(panel.findAll({ role: 'button', text: 'Review with Claude' }).length, 1)
   await panel.press(button('Review with Claude')!)

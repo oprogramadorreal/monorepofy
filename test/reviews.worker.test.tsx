@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import type { Request, Reviews } from '../src/protocol'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, git, gitHub, home, isThere, manyRepos, newFolder, newRemote, orcaProject, orcaProjects, remove } from './helpers.mjs'
+import { commit, git, gitHub, home, isThere, manyRepos, newFolder, newRemote, orcaProject, orcaProjects, read, remove } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -30,14 +30,14 @@ function newPull(folder: string, repo: string, number: number) {
   }
   const pull = {
     repo: `example/${repo}`, number, url: `https://github.com/example/${repo}/pull/${number}`, title: `Stores in ${repo}`, state: 'open', branch: 'stores', head: push('one\n'), into: 'main', baseHead: from,
-    checks: { state: 'none', failed: [] }, hasConflicts: false, added: 1, removed: 0, files: 1, createdAt: number, author: 'ana', body: '', kind: 'asked', isReviewed: false, ask: { id: `ask-${number}`, at: number, by: 'ana', isOwn: false }
+    checks: { state: 'none', failed: [] }, hasConflicts: false, added: 1, removed: 0, files: 1, createdAt: number, from: `ana/${repo}`, author: 'ana', body: '', kind: 'asked', isReviewed: false, ask: { id: `ask-${number}`, ids: [`ask-${number}`], at: number, by: 'ana', isOwn: false }
   }
   return { pull, from, remote, push: (text: string) => (pull.head = push(text)) }
 }
 
 async function open(folders: string[], waiting: Pull[], { openAgent }: { openAgent?: (asked: Asked) => Promise<{ isAsked: boolean; name: string }> } = {}) {
   const started: Asked[] = []
-  const github = { problem: null as string | null, asked: 0 }
+  const github = { problem: null as string | null, asked: 0, login: 'marta' }
   const cli = {
     panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => orcaProjects,
     openAgent: async (asked: Asked) => (started.push(asked), openAgent ? openAgent(asked) : { isAsked: true, name: 'Codex' }),
@@ -45,7 +45,7 @@ async function open(folders: string[], waiting: Pull[], { openAgent }: { openAge
   }
   const askRequests = async () => {
     github.asked++
-    return github.problem ? { login: null, pulls: null, more: 0, problem: github.problem } : { login: 'marta', pulls: waiting.map(({ pull }) => structuredClone(pull)), more: 0, problem: null }
+    return github.problem ? { login: null, pulls: null, more: 0, problem: github.problem } : { login: github.login, pulls: waiting.map(({ pull }) => structuredClone(pull)), more: 0, problem: null }
   }
   const workspaces = folders.map((path, index) => ({ id: `identity:${index}`, kind: 'folder', name: `Workspace ${index}`, path, branch: 'main', hostId: 'local' }))
   const host = mockHost({
@@ -63,7 +63,7 @@ async function until(isTrue: () => Promise<boolean> | boolean) {
 }
 /** Presses the button, and waits for what becomes of it. */
 async function start(request: Request, more: Partial<{ keys: string[]; agent: string; effort: string | null }> = {}) {
-  const answer = await worker.request('startReview', { workspaceId: 'identity:0', id: request.id, keys: request.pulls.map(({ key }) => key), agent: 'codex', effort: 'high', ...more })
+  const answer = await worker.request('startReview', { workspaceId: 'identity:0', keys: request.pulls.map(({ key }) => key), place: request.place!.id, agent: 'codex', effort: 'high', ...more })
   let now = answer.changes[0]
   assert.equal(now.review.state, 'starting')
   await until(async () => (now = (await reviews()).changes[0]).review.state !== 'starting')
@@ -81,7 +81,7 @@ test('one press has the chosen agent review a change in every repository, wherev
   const { folder, other, api, web } = newChange()
   const { started, host } = await open([other, folder], [api, web])
   const { changes: [request], count, login } = await reviews()
-  assert.deepEqual([login, count, request.place, request.pulls.map(({ repo, isReadable }) => [repo, isReadable])], ['marta', 1, { name: 'Workspace 1', isHere: false }, [['api', true], ['web', true]]])
+  assert.deepEqual([login, count, request.place?.name, request.place?.isHere, request.pulls.map(({ repo, isReadable }) => [repo, isReadable])], ['marta', 1, 'Workspace 1', false, [['api', true], ['web', true]]])
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), { id: 'reviews', visible: true, text: '1 to review', tone: 'accent', tooltip: 'One change waits for your review' })
   const { at, ...review } = await start(request)
   assert.deepEqual([typeof at, review], ['number', { state: 'open', doing: '', agent: 'Codex', news: '', problem: '' }])
@@ -132,6 +132,53 @@ test('two presses are one review, and a failed one can start again', async () =>
   assert.deepEqual([(await start(request)).problem, (await reviews()).changes[0].review.state], ["Orca couldn't open Codex.", 'none'])
   const [first] = await Promise.all([start(request), start(request)])
   assert.deepEqual([first.state, first.problem, started.length], ['open', "Codex is open, but Orca can't say whether it knows what to do. Look at its tab.", 2])
+})
+
+test('one more pull request in the change does not make room for a second review of the rest', async () => {
+  const { folder, api, web } = newChange()
+  let finish = () => {}
+  const waiting = [web]
+  const { started } = await open([folder], waiting, { openAgent: () => new Promise((resolve) => (finish = () => resolve({ isAsked: true, name: 'Codex' }))) })
+  const { changes: [before] } = await reviews()
+  const reviewing = start(before)
+  await until(() => started.length === 1)
+  // It's older, so the change has another ID now.
+  waiting.push(api)
+  await worker.request('look', { workspaceId: 'identity:0', isRefresh: true })
+  await until(async () => (await reviews()).changes[0].pulls.length === 2)
+  const { changes: [now] } = await reviews()
+  assert.deepEqual([now.id === before.id, now.review.state, now.review.doing], [false, 'starting', 'Opening the agent'])
+  await worker.request('startReview', { workspaceId: 'identity:0', keys: now.pulls.map(({ key }) => key), place: now.place!.id, agent: 'codex', effort: null })
+  finish()
+  assert.deepEqual([(await reviewing).news, started.length], ["api wasn't part of it.", 1])
+})
+
+test('the agent opens where the card says, also for a part of the change', async () => {
+  const { folder, api, web } = newChange()
+  // This one is in front, and has just as much of what's left.
+  const front = `${newFolder()}/api`
+  git(folder, 'clone', '-q', `${folder}/api`, front)
+  git(front, 'remote', 'set-url', 'origin', 'https://github.com/example/api.git')
+  const { started } = await open([front, folder], [api, web])
+  const { changes: [request] } = await reviews()
+  assert.equal(request.place?.name, 'Workspace 1')
+  await start(request, { keys: ['example/api#1'] })
+  assert.equal(started[0].folder, folder)
+})
+
+test('a review belongs to the account that it started with', async () => {
+  const { folder, api, web } = newChange()
+  let finish = () => {}
+  const { started, github } = await open([folder], [api, web], { openAgent: () => new Promise((resolve) => (finish = () => resolve({ isAsked: true, name: 'Codex' }))) })
+  const reviewing = start((await reviews()).changes[0])
+  await until(() => started.length === 1)
+  github.login = 'other'
+  await worker.request('look', { workspaceId: 'identity:0', isRefresh: true })
+  await until(async () => (await reviews()).login === 'other')
+  finish()
+  assert.equal((await reviewing).state, 'none')
+  const { accounts } = JSON.parse(read(home, '.monorepofy/reviews.json'))
+  assert.deepEqual([accounts.marta.started.length, accounts.other?.started ?? []], [2, []])
 })
 
 test('the number in the status bar opens the tab once, and is gone without anything to review', async () => {

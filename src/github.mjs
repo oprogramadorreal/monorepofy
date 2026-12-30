@@ -197,7 +197,8 @@ const WAITING = {
  * Asks which open pull requests wait for the person who is signed in, in every repository that they can see.
  * @returns {Promise<{ login: string | null, pulls: object[] | null, more: number, problem: string | null }>} `pulls` is null
  *   without an answer. Each one has its `repo`, its `author`, its text as `body`, what `kind` it is, see `WAITING`, and
- *   who asked and when in `ask`. That has another ID when somebody asks again. `more` is how many didn't fit.
+ *   who asked and when in `ask`. That has another ID when somebody asks again, and all that this person was asked so far
+ *   in `ids`. `more` is how many didn't fit.
  */
 export async function askRequests() {
   const parts = Object.entries(WAITING).map(([kind, who]) => `${kind}: search(type: ISSUE, first: ${MOST_ASKED}, query: "is:pr is:open draft:false archived:false ${who} sort:updated-desc") { issueCount nodes { ...asked } }`)
@@ -218,6 +219,8 @@ function readRequest(node, kind, login, problem) {
   const isMe = (who) => who?.login?.toLowerCase() === login.toLowerCase()
   const events = nodesOf(node.timelineItems).filter(({ id }) => id)
   const event = events.findLast(({ requestedReviewer, assignee }) => (kind === 'asked' ? isMe(requestedReviewer) : kind === 'assigned' ? isMe(assignee) : requestedReviewer !== undefined && !requestedReviewer?.login))
+  const id = event?.id ?? `${kind} ${node.url}`
+  const mine = events.filter(({ requestedReviewer, assignee }) => isMe(requestedReviewer) || isMe(assignee))
   const { viewerLatestReview: review } = node
   return {
     ...readPull(node, problem),
@@ -225,7 +228,7 @@ function readRequest(node, kind, login, problem) {
     author: node.author?.login ?? 'ghost',
     body: node.body ?? '',
     kind,
-    ask: { id: event?.id ?? `${kind} ${node.url}`, at: Date.parse(event?.createdAt ?? node.createdAt), by: event?.actor?.login ?? node.author?.login ?? 'ghost', isOwn: isMe(event?.actor) },
+    ask: { id, ids: [...new Set([id, ...mine.map((item) => item.id)])], at: Date.parse(event?.createdAt ?? node.createdAt), by: event?.actor?.login ?? node.author?.login ?? 'ghost', isOwn: isMe(event?.actor) },
     isReviewed: Boolean(review) && review.state !== 'PENDING' && review.commit?.oid === node.headRefOid
   }
 }

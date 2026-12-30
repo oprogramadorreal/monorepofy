@@ -1,7 +1,7 @@
 // What the panel knows, how it keeps up with the worker, and what its buttons ask for. What it looks like is in
 // panel.tsx and repositories.tsx.
 import { atom, on, plugin, read, set, update, type PanelContext } from 'orca'
-import type { Agent, Branch, Card, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Wish, Workspace } from './protocol'
+import type { Agent, Branch, Card, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Wish, Workspace } from './protocol'
 
 /** Undefined until the first look. */
 export const workspace = atom<Workspace | null | undefined>(undefined)
@@ -293,21 +293,23 @@ export function chooseAgent(agent: string) {
 /** Null is as always. */
 export const chooseEffort = (id: string | null) => update(reviewer, (now) => ({ ...now, effort: read(efforts)?.efforts.find((item) => item.id === id) ?? null }))
 
+/** What the review of a change is about. The last one of a change is always in it: there's nothing to choose. */
+export const isIn = ({ pulls }: Request, { key, isReadable }: Waiting) => isReadable && (pulls.length === 1 || !read(leftOut).includes(key))
 export const leaveOut = (key: string, isOut: boolean) => update(leftOut, (now) => (isOut ? [...now, key] : now.filter((other) => other !== key)))
 
 /** Has an agent review what's chosen of a change: the one that the button names, also when the default is another one by now. */
-export async function startReview({ id, pulls }: Request) {
+export async function startReview(request: Request) {
+  const { id, pulls, place } = request
   const agent = chosenAgent()?.id
-  if (!agent) return
+  if (!agent || !place) return
   const effort = read(reviewer).effort?.id ?? null
-  const out = read(leftOut)
-  const keys = pulls.filter(({ key, isReadable }) => isReadable && !out.includes(key)).map(({ key }) => key)
+  const keys = pulls.filter((pull) => isIn(request, pull)).map(({ key }) => key)
   const say = (more: Partial<Request['review']>) => update(reviews, (now) => now && { ...now, changes: now.changes.map((item) => (item.id === id ? { ...item, review: { ...item.review, ...more } } : item)) })
   const before = read(reviews)?.changes.find((item) => item.id === id)?.review.state ?? 'none'
   // Nobody can press it again while this is going on.
   say({ state: 'starting', doing: 'Getting the newest commits', problem: '' })
   try {
-    set(reviews, await plugin.request('startReview', { ...here(), id, keys, agent, effort }, { timeoutMs: 60_000 }))
+    set(reviews, await plugin.request('startReview', { ...here(), keys, place: place.id, agent, effort }, { timeoutMs: 60_000 }))
   } catch (error) {
     say({ state: before, problem: message(error) })
   }

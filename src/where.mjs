@@ -1,5 +1,6 @@
 // Finds the workspace in Orca that has the repositories of a pull request. Somebody can be anywhere when they hear about
 // one, and an agent has to start where it can read all of the change.
+import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isRepository, lookAt } from './git.mjs'
@@ -19,8 +20,8 @@ const isOriginal = (folder) => lstat(join(folder, '.git')).then((found) => found
  * @param {{ path: string, name: string }[]} workspaces The ones on this computer.
  * @param {{ path: string } | null} front
  * @param {object[]} projects See `projectsInOrca`.
- * @returns {Promise<{ folder: string, name: string, isHere: boolean, repos: Map<string, { name: string, folder: string, gitFolder: string, remote: string }> }[]>}
- *   `repos` is by the name on GitHub, in small letters.
+ * @returns {Promise<{ id: string, folder: string, name: string, isHere: boolean, repos: Map<string, { name: string, folder: string, gitFolder: string, remote: string }> }[]>}
+ *   `repos` is by the name on GitHub, in small letters. The `id` says nothing about the path, so a panel can have it.
  */
 export async function placesIn(workspaces, front, projects) {
   const isProject = (path) => projects.some(({ folder }) => isSame(folder, path))
@@ -32,7 +33,7 @@ export async function placesIn(workspaces, front, projects) {
       const { repos } = await projectAt(path, projects)
       // A workspace that is one repository isn't a project with repositories in it.
       const all = repos.length ? repos.map((repo) => ({ name: repo.name, folder: repo.checkout ?? repo.folder })) : [{ name, folder: path }]
-      return { folder: path, name, isHere: path === front?.path, repos: await onGitHub(all) }
+      return { id: createHash('sha256').update(path).digest('hex').slice(0, 16), folder: path, name, isHere: path === front?.path, repos: await onGitHub(all) }
     } catch {
       // Somebody deleted the folder.
       return null
