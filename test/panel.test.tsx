@@ -100,10 +100,21 @@ test('opens the review at the start, or at one file', async () => {
   await press('Committed')
   const list = { label: 'Committed in api' }
   await panel.selectItem(list, 'src/a.ts')
-  // A folder only opens and closes.
+  assert.equal(panel.valueOf(list), '', 'Orca only says something about a press on what is not selected yet, and somebody can want the same file again')
+  // Pressing a folder opens or closes it.
+  const openIn = () => panel.find(list)?.props.expanded
+  assert.deepEqual(openIn(), ['src/'])
   await panel.selectItem(list, 'src/')
+  assert.deepEqual(openIn(), [])
+  await panel.activateItem(list, 'src/')
+  assert.deepEqual(openIn(), [], 'a double click has done that already')
+  await panel.selectItem(list, 'src/')
+  assert.deepEqual(openIn(), ['src/'])
   const parts = ['api\nstores\ntask:1', 'web\nstores\ntask:1']
   assert.deepEqual(asked('openReview'), [{ workspaceId: here.id, id: 'one', parts, view: 'all' }, { workspaceId: here.id, id: 'one', parts, view: 'committed', part: parts[0], path: 'src/a.ts' }])
+  // Enter
+  await panel.activateItem(list, 'src/a.ts')
+  assert.equal(asked('openReview').length, 3)
   await press('Committed')
   assert.equal(panel.find({ type: 'Tree' }), null)
   isClean()

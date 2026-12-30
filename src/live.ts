@@ -201,9 +201,19 @@ async function attempt(work: () => Promise<unknown>) {
   }
 }
 
+/** What the review is about to open with. */
+let opening = ''
+
 /** Opens the review in one of its ways to look at a change, from the start or at one file. */
-export const review = ({ id, parts }: Detail, view: Way, at: { part?: string; path?: string } = {}) =>
-  attempt(() => plugin.request('openReview', { ...here(), id, parts: parts.map((part) => part.id), view, ...at }))
+export async function review({ id, parts }: Detail, view: Way, at: { part?: string; path?: string } = {}) {
+  const wanted = { ...here(), id, parts: parts.map((part) => part.id), view, ...at }
+  const what = JSON.stringify(wanted)
+  // A double click asks for the same file up to three times.
+  if (what === opening) return
+  opening = what
+  await attempt(() => plugin.request('openReview', wanted))
+  if (what === opening) opening = ''
+}
 
 export const goTo = (root: string) => attempt(() => plugin.request('openWorkspace', { root }))
 /** The one of a change, or of one repository in it. */

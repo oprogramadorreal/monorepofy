@@ -171,6 +171,9 @@ function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<
   const isOpen = known[key] ?? isLoose
   const fold = (what: string, isNow: boolean) => update(folds, (now) => ({ ...now, [what]: isNow }))
   const items = treeOf(files)
+  const isFolder = (item: { key: string }) => item.key.endsWith('/')
+  const isUnfolded = (folder: string) => known[`${key}\n${folder}`] ?? true
+  const show = (path: string) => void review(change, way, { part: part.id, path })
   const title = isLoose ? 'Not committed' : 'Committed'
   return (
     <Stack gap="xs">
@@ -185,10 +188,15 @@ function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<
             label={`${title} in ${part.repo}`}
             items={items}
             // With its own record, Orca would close a folder that somebody adds later.
-            expanded={items.map((item) => item.key).filter((folder) => known[`${key}\n${folder}`] ?? true)}
+            expanded={items.filter(isFolder).map((item) => item.key).filter(isUnfolded)}
             onToggle={(item) => fold(`${key}\n${item.key}`, item.expanded)}
             maxHeight={items.length + files.length > MOST_ROWS ? 'md' : 'none'}
-            onSelect={(item) => void (item.key.endsWith('/') ? null : review(change, way, { part: part.id, path: item.key }))}
+            // Orca doesn't say anything about a press on what's selected already. But somebody can want the same file again,
+            // after they went on in the review or closed it.
+            selected=""
+            onSelect={(item) => (isFolder(item) ? fold(`${key}\n${item.key}`, !isUnfolded(item.key)) : show(item.key))}
+            // Enter. It also comes after a double click, and that has opened or closed a folder already.
+            onAction={(item) => (isFolder(item) ? undefined : show(item.key))}
           />
           {more > 0 && <Text size="xs" muted>And {plural(more, 'more file')} in the review.</Text>}
         </Box>

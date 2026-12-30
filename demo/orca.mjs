@@ -219,6 +219,8 @@ test('the panel shows it, and opens the review', async (t) => {
 
 test('a file that is committed and changed again has two lists to press it in, each with its own lines', async (t) => {
   const [api, file] = [join(task, 'api'), 'src/again.js']
+  const restore = () => git(api, 'checkout', '-q', '--', file)
+  t.after(restore)
   write(api, file, 'export const route = 1\nexport const isNew = true\n')
   await sees("Commit what's left in api and web")
   const [local, committed] = ['Not committed in api', 'Committed in api']
@@ -238,11 +240,21 @@ test('a file that is committed and changed again has two lists to press it in, e
   await added('Not committed', ['export const isNew = true'])
   shot('local-changes.png', '--window')
   shot('change.png', '--panel', 'changes', '--width', '400')
-  await pressFile(committed, 'again.js')
-  await added('Committed', ['export const route = 1'])
-  // The first one is still selected there, and pressing it once more has to show it again.
+  // Somebody can want the same file again.
+  await press('Review all changes')
+  await added('All work', ['export const route = 1', 'export const isNew = true'])
   await pressFile(local, 'again.js')
   await added('Not committed', ['export const isNew = true'])
+  await pressFile(committed, 'again.js')
+  await added('Committed', ['export const route = 1'])
+  await pressFile(local, 'again.js')
+  await added('Not committed', ['export const isNew = true'])
+  // Pressing a folder closes it, and opens it again.
+  const shows = (isThere) => window.waitFor((label, wanted) => [...document.querySelector(`[aria-label="${label}"]`).querySelectorAll('*')].some((item) => !item.children.length && item.textContent.trim() === 'again.js') === wanted, local, isThere)
+  await pressFile(local, 'src')
+  await shows(false)
+  await pressFile(local, 'src')
+  await shows(true)
   // While somebody looks, an agent goes on in a new folder. That's open too.
   write(api, 'later/something.js', 'export const later = 1\n')
   await sees('something.js')
@@ -252,7 +264,7 @@ test('a file that is committed and changed again has two lists to press it in, e
   await press('Review all changes')
   await added('All work', ['export const route = 1', 'export const isNew = true'])
   assert.deepEqual(review.errors, [])
-  git(api, 'checkout', '-q', '--', file)
+  restore()
   await sees("1 file isn't in a commit yet.")
 })
 
