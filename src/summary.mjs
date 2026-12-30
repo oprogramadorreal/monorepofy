@@ -6,16 +6,16 @@ import { Problem } from './problem.mjs'
 import { plural } from './view.mjs'
 
 /** Windows takes about 32,000 characters to start a program, with everything around this. It's enough for some 200 repositories. */
-const LONGEST_PROMPT = 30_000
+export const LONGEST_PROMPT = 30_000
 
 /** Somebody else can have chosen these names. In quotes, it's clear where an odd one starts and ends. */
-const named = (text) => (/^[\p{L}\p{N}_@.+#/-]+$/u.test(text) ? text : JSON.stringify(text))
+export const named = (text) => (/^[\p{L}\p{N}_@.+#/-]+$/u.test(text) ? text : JSON.stringify(text))
 
 /** Forward slashes work everywhere. Outside of Windows, a backslash is a part of a name like any other. */
 const withSlashes = (path) => path.split(sep).join('/')
 
 /** Agents start in the folder of the workspace. They can be in WSL, where a whole path would be another one. */
-function placeOf({ repo, folder }, here) {
+export function placeOf({ repo, folder }, here) {
   if (!isInside(folder, here)) return `${named(repo)}, in ${named(withSlashes(folder))}`
   const way = withSlashes(relative(here, folder))
   return way === repo ? named(repo) : `${named(repo)}, in ${way ? named(way) : 'this folder itself'}`

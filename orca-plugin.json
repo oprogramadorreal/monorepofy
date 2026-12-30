@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "monorepofy",
   "name": "Monorepofy",
-  "version": "0.4.0",
-  "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands. Pull all repositories, or take them back to their main branch, with one button.",
+  "version": "0.5.0",
+  "description": "Work across several Git repositories as if they were one. See what your agents changed in every repository, how it fits together and where each pull request stands. Pull all repositories, or take them back to their main branch, with one button. Hear when somebody asks for your review, and have your own agent review all of a change.",
   "author": { "name": "oprogramadorreal", "url": "https://github.com/oprogramadorreal" },
   "repository": "https://github.com/oprogramadorreal/monorepofy",
   "license": "MIT",
@@ -28,7 +28,8 @@
   "contributes": {
     "panels": [{ "id": "changes", "title": "Monorepofy", "icon": { "path": "M2 4h7l5.17 5.17M2 12h11M2 20h7l5.17-5.17M21 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z" }, "entry": "src/panel.tsx", "ui": "components" }],
     "customEditors": [{ "id": "review", "title": "Review", "extensions": [".monorepofy"], "entry": "src/review/index.html", "frame": "isolated" }],
-    "commands": [{ "id": "open", "title": "Open Monorepofy", "when": "workspace" }],
+    "commands": [{ "id": "open", "title": "Open Monorepofy", "when": "workspace" }, { "id": "reviews", "title": "Show what waits for my review" }],
+    "statusBarItems": [{ "id": "reviews", "icon": "bell", "tooltip": "What waits for your review", "command": "reviews" }],
     "keybindings": [{ "command": "open", "key": "Mod+Alt+K", "when": "workspace" }],
     "events": [{ "on": "workspace.changed" }],
     "mcpServers": [
@@ -39,5 +40,5 @@
       }
     ]
   },
-  "capabilities": [{ "kind": "workspace:read" }, { "kind": "workspace:write" }]
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "workspace:write" }, { "kind": "notifications:show" }]
 }

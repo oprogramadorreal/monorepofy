@@ -13,19 +13,22 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 
 | To change | Edit |
 | --- | --- |
-| What the panel looks like | [src/panel.tsx](src/panel.tsx), and [src/repositories.tsx](src/repositories.tsx) for its second tab |
+| What the panel looks like | [src/panel.tsx](src/panel.tsx), [src/repositories.tsx](src/repositories.tsx) for its second tab, and [src/reviews.tsx](src/reviews.tsx) for its third |
 | What the panel, the review and the agents' tools say about the work | [src/view.mjs](src/view.mjs) |
 | What counts as one change, and what's in the way of a merge | [src/changes.mjs](src/changes.mjs) |
 | What the second tab says about each repository | [src/rows.mjs](src/rows.mjs) |
 | What its buttons do, and when they leave a repository alone | [src/actions.mjs](src/actions.mjs) and [src/standing.mjs](src/standing.mjs) |
 | What an agent is asked to say about a pull | [src/summary.mjs](src/summary.mjs) |
+| What waits for somebody's review, what's one change there, and what the panel and the notification say about it | [src/requests.mjs](src/requests.mjs) |
+| What an agent is asked to do in a review | [src/reviewing.mjs](src/reviewing.mjs) |
 | The review tab | [src/review](src/review) for the page, and [src/review.mjs](src/review.mjs) for what's in it |
 | What agents are told, and their tools | [src/server.mjs](src/server.mjs), and [src/report.mjs](src/report.mjs) for the answers |
 
 A few rules hold it together:
 
-- **Only look, until a person presses a button.** Fetching, pulling and going to another branch are in [src/actions.mjs](src/actions.mjs), and nothing else in here changes a repository. Agents have no tool for it. Commits, pushes and pull requests are Orca's job and the agents', and nothing in here changes GitHub.
+- **Only look, until a person presses a button.** Fetching, pulling, going to another branch and getting the commits of a pull request are in [src/actions.mjs](src/actions.mjs), and nothing else in here changes a repository. Agents have no tool for it. Commits, pushes and pull requests are Orca's job and the agents', and nothing in here changes GitHub.
 - **Only start an agent when a person asks for one.** It costs them money, and it sends their code to the company behind it. So the button says what it does, and nobody else decides which agent that is.
+- **Only interrupt somebody when it's for them.** One change is one notification, however many pull requests it has, and nobody hears about the same request twice.
 - **Never lose anything.** No merges, rebases, stashes or force, and nothing gets deleted, whatever somebody's Git settings say. When there's a doubt, a repository stays as it is, and the panel says why.
 - **Never sound more certain than you are.** A guess says that it is one. When GitHub doesn't answer, the panel says that too, and nothing looks ready to merge.
 - **Treat what's in a repository as somebody else's.** File names, titles and branches can say anything, so they only ever travel as values and show up as text.
@@ -42,7 +45,7 @@ The first runs all the tests. They use a stand-in for Orca, temporary Git reposi
 
 To see the review tab with made-up work in it, run `node demo/serve.mjs` and open the address that it prints.
 
-Some things only show in Orca itself, like task folders, and what's left of one after Orca deletes it. This tries them in the newest Orca, on GitHub's computers, and takes pictures. It also tries the plugin together with the newest Adversarial Collab. Do it before a release:
+Some things only show in Orca itself, like task folders, what's left of one after Orca deletes it, and what somebody hears about a review while the panel is closed. This tries them in the newest Orca, on GitHub's computers, and takes pictures. It also tries the plugin together with the newest Adversarial Collab. Do it before a release:
 
 ```
 gh workflow run orca.yml
@@ -56,7 +59,7 @@ node demo/together.mjs ../adversarial-collab
 
 ## Draw the pictures again
 
-The README and **Settings → Plugins** show the same pictures. The panel in them is really Orca's, with four of the states from [src/panel.check.ts](src/panel.check.ts). The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
+The README has all of the pictures, and **Settings → Plugins** as many as it can show. The panel in them is really Orca's, with six of the states from [src/panel.check.ts](src/panel.check.ts). The review shows the demo, and the cover is [demo/cover.html](demo/cover.html). When something looks different, let one of GitHub's computers draw all of them again:
 
 ```
 gh workflow run pictures.yml
@@ -84,8 +87,8 @@ An update that needs new access has to be approved again by everyone who uses th
 
 | File | What it does |
 | --- | --- |
-| `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the agents' server and the access it needs |
-| `src/panel.tsx`, `src/repositories.tsx`, `src/pieces.tsx` | What the panel draws: its first tab, its second one, and what both have |
+| `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the number in the status bar, the agents' server and the access it needs |
+| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, and what they have in common |
 | `src/live.ts`, `src/worker.mjs` | What the panel knows and asks for, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `src/review/`, `src/review.mjs` | The page in the review tab, and what it shows. `src/tab.mjs` writes the file behind the tab |
@@ -95,7 +98,9 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/repository.mjs`, `src/work.mjs` | The branches and checkouts of one repository, and what each one adds |
 | `src/changes.mjs`, `src/view.mjs` | Puts the work of all repositories together into changes, and says it in words |
 | `src/standing.mjs`, `src/rows.mjs` | Where each repository stands and whether it can move, and that in words |
-| `src/actions.mjs` | Fetches, pulls and goes to other branches. Nothing else changes a repository |
+| `src/actions.mjs` | Fetches, pulls, goes to other branches and gets the commits of pull requests. Nothing else changes a repository |
+| `src/inbox.mjs`, `src/requests.mjs` | Asks GitHub again and again what waits for the person's review and says what's new once, and puts that together into changes and words |
+| `src/where.mjs`, `src/reviewing.mjs` | Finds the workspace where an agent can read all of such a change, and what the agent is asked there |
 | `src/summary.mjs` | What an agent is asked after a pull, with the exact commits that came in |
 | `src/git.mjs`, `src/github.mjs`, `src/orca.mjs` | Every call to Git, to GitHub's command line and to Orca's. If an update of one of them breaks something, look here first |
 | `src/lfs.mjs`, `src/disk.mjs` | Large files that Git keeps somewhere else, and reading files without following links out of a repository |
@@ -104,4 +109,4 @@ An update that needs new access has to be approved again by everyone who uses th
 | `src/descriptions.mjs`, `src/related.mjs` | What agents say about their changes, and the text that links their pull requests |
 | `src/viewed.mjs`, `src/home.mjs` | Which files somebody has read, and the `~/.monorepofy` folder |
 | `src/watch.mjs` | Notices changes on Windows and macOS. On Linux the panel looks again every few seconds |
-| `demo/` | A made-up shop for the tests and the pictures, and what talks to a browser, to Orca, to the agents' server and to Adversarial Collab |
+| `demo/` | A made-up shop for the tests and the pictures, what talks to a browser, to Orca, to the agents' server and to Adversarial Collab, and stand-ins for GitHub and for agents |

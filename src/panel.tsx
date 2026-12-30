@@ -1,13 +1,15 @@
 // The panel in Orca's right sidebar. The first tab has every change in progress, and then one of them with all its
-// repositories, in the words of view.mjs. The second one is in repositories.tsx. Orca draws all of it with its own controls.
+// repositories, in the words of view.mjs. The others are in repositories.tsx and reviews.tsx. Orca draws all of it with its
+// own controls.
 import {
   Badge, Box, Button, Callout, Collapsible, EmptyState, Heading, Link, List, ListItem, read, Row, Separator, set,
   Skeleton, Stack, Tab, Tabs, Text, Tree, update, type TreeItem
 } from 'orca'
-import { goTo, open, openSourceControl, problem, refresh, review, show, tab, unfolded, view, workspace } from './live'
+import { goTo, open, openSourceControl, problem, refresh, review, reviews, show, tab, unfolded, view, workspace } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
-import type { Card, Detail, File, Part, Size, View } from './protocol'
+import type { Card, Detail, File, Part, Size, View, Workspace } from './protocol'
 import { Repositories } from './repositories'
+import { Reviews } from './reviews'
 
 export { setup } from './live'
 
@@ -252,6 +254,14 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
 
 // ---- The panel -----------------------------------------------------------------------------------
 
+/** Why there's nothing to say about this workspace, or null when there is. */
+function whyNothing(where: Workspace | null, found: View | null) {
+  if (where === null) return { title: 'No workspace open', description: 'Open a folder that holds several Git repositories.' }
+  if (!where.isOnThisComputer || !found) return { title: 'Only for this computer', description: "This workspace is on another computer, and the panel can't read its files." }
+  if (found.project.repos < 2) return { title: 'Only one repository here', description: "This panel is for projects with several. Open the folder that holds them, or add them in Orca's project settings." }
+  return null
+}
+
 function Screen() {
   const where = read(workspace)
   const found = read(view)
@@ -266,15 +276,15 @@ function Screen() {
     )
   }
   if (where === undefined) return <Skeleton lines={6} label="Looking at every repository" />
-  if (where === null) return <EmptyState icon="layers" title="No workspace open" description="Open a folder that holds several Git repositories." />
-  if (!where.isOnThisComputer || !found) return <EmptyState icon="layers" title="Only for this computer" description="This workspace is on another computer, and the panel can't read its files." />
-  if (found.project.repos < 2) {
-    return <EmptyState icon="layers" title="Only one repository here" description="This panel is for projects with several. Open the folder that holds them, or add them in Orca's project settings." />
-  }
+  const why = whyNothing(where, found)
+  const nothing = why && <EmptyState icon="layers" title={why.title} description={why.description} />
+  const count = read(reviews)?.count ?? 0
+  // What waits for somebody is the same in every workspace.
   return (
     <Tabs label="Monorepofy" value={read(tab)} onChange={(value) => set(tab, value)}>
-      <Tab value="changes" label="Changes">{found.detail && read(open) ? <OneChange found={found} change={found.detail} /> : <Overview found={found} />}</Tab>
-      <Tab value="repositories" label="Repositories"><Repositories found={found} /></Tab>
+      <Tab value="changes" label="Changes">{nothing || !found ? nothing : found.detail && read(open) ? <OneChange found={found} change={found.detail} /> : <Overview found={found} />}</Tab>
+      <Tab value="repositories" label="Repositories">{nothing || !found ? nothing : <Repositories found={found} />}</Tab>
+      <Tab value="reviews" label={count ? `Reviews (${count})` : 'Reviews'}><Reviews /></Tab>
     </Tabs>
   )
 }

@@ -20,7 +20,7 @@ jobs:
             file: orca-ide_*_amd64.deb
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -58,9 +58,23 @@ jobs:
           echo "ORCA_CLI_COMMAND=$cli" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      # Its window stays hidden, but it listens to whoever knows the port.
+      # The plugin chooses how hard an agent thinks, and only the real one knows how hard it can. It's never signed in.
+      - name: Install Codex
+        run: |
+          npm install --global --silent @openai/codex
+          echo "NODE=$(node -p process.execPath)" >> "$GITHUB_ENV"
+          echo "CODEX=$(npm root --global)/@openai/codex/bin/codex.js" >> "$GITHUB_ENV"
+      # Its window stays hidden, but it listens to whoever knows the port. Node takes the place of GitHub's command line, see
+      # demo/git-hub.cjs. That's fine here, because nobody uses this computer after that.
       - name: Start it
         run: |
+          gh=$(command -v gh)
+          case "$RUNNER_OS" in
+            Windows) cp -f "$NODE" "${gh%.exe}.exe" ;;
+            macOS) cp -f "$NODE" "$gh" ;;
+            Linux) sudo cp -f "$NODE" "$gh" ;;
+          esac
+          test "$(gh --version)" = "$(node --version)"
           git config --global user.name Ana
           git config --global user.email ana@example.com
           "$ORCA" --remote-debugging-port="$ORCA_PORT" > "$RUNNER_TEMP/orca.log" 2>&1 &
@@ -76,7 +90,7 @@ jobs:
           git clone --quiet --depth 1 https://github.com/oprogramadorreal/adversarial-collab "$RUNNER_TEMP/adversarial-collab"
           node demo/together.mjs "$RUNNER_TEMP/adversarial-collab"
       # The pictures aren't in this repository, because Orca starts the plugin again whenever a file changes here.
-      - run: PICTURES="$RUNNER_TEMP/pictures" node --test demo/orca.mjs
+      - run: PICTURES="$RUNNER_TEMP/pictures" node --test --test-force-exit demo/orca.mjs
       - if: failure()
         run: tail -50 "$RUNNER_TEMP/orca.log"
       - if: always()

@@ -4,7 +4,7 @@
 
 A plugin for [Orca](https://orca.dev) that makes several Git repositories feel like one.
 
-One change often needs more than one repository. Monorepofy shows it as the one change that it is: what your agents did in each repository, what's still missing, and which pull request to merge first. And it pulls all of your repositories, or takes them back to their main branch, with one button.
+One change often needs more than one repository. Monorepofy shows it as the one change that it is: what your agents did in each repository, what's still missing, and which pull request to merge first. It pulls all of your repositories, or takes them back to their main branch, with one button. And when a colleague asks for your review, it tells you, and one press has your own agent review the whole change.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/panel-dark.png">
@@ -22,7 +22,7 @@ One change often needs more than one repository. Monorepofy shows it as the one 
 
 3. Look at what the plugin can access, then press **Enable plugin**.
 
-You need Orca 1.4.316 or newer, Git, and [Node.js](https://nodejs.org) 22 or newer. To see pull requests from GitHub, also the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
+You need Orca 1.4.316 or newer, Git, and [Node.js](https://nodejs.org) 22 or newer. To see pull requests from GitHub and what waits for your review, also the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
 
 ## Use
 
@@ -54,6 +54,24 @@ The **Repositories** tab of the panel shows which branch each repository is on, 
 
 When something is in the way, a repository stays as it is, and the panel says why. That's so for files that aren't committed, for commits on both sides, and while an agent is at work in it. It also never replaces a file that Git ignores.
 
+### Reviews
+
+A change in four repositories is four pull requests, and somebody has to review all of them. The **Reviews** tab shows what waits for you, and it's the same in every workspace.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/reviews-dark.png">
+  <img src="images/reviews-light.png" alt="The Reviews tab. On the left, a change that waits for a review, with its three pull requests in merge order and the button Review with Claude. On the right, the same change after a review, with what changed since then and the button Review again with Claude.">
+</picture>
+
+1. **Whoever wants your review asks for it on GitHub**, as always: they add you as a reviewer of each pull request, or tell their agents to do that. You don't need a message about it.
+2. **Orca tells you**, once for each change, also while the panel is closed. The number in the status bar says how many wait. Press it to see them.
+3. **Press Review with Claude**, or with another agent. It gets the newest commits and opens the agent in a new tab, in the project that has these repositories. The agent reads all pull requests of the change together, also how they fit together, and tells you what it found.
+4. **Tell the agent what to post.** It writes nothing on GitHub before that.
+
+Press **Change** to choose the agent and how much effort it puts in. It stays like that for the next time. You can also leave out pull requests that you don't want in a review.
+
+Pull requests are one change when their author linked them, which agents with Monorepofy do. Otherwise it goes by the author and the name of the branch, and says that this is a guess. Pull requests that are only assigned to you are here too, until you reviewed their newest commit. When a whole team is asked, they're in the list, but Orca doesn't tell you about them.
+
 ### What your agents get
 
 There's nothing to set up. Agents that you start in Orca can look at the work in all repositories, and they describe their own: what the change is for, what each repository adds, and what has to be merged first. If one forgets, ask it to describe its change for Monorepofy.
@@ -66,12 +84,13 @@ They can also link the pull requests of a change to each other. In a public pull
 
 ## Good to know
 
-- **It only looks, until you press a button.** Fetching, pulling and going to another branch are all that it can change. It never merges, rebases, stashes, forces or deletes anything, and your agents can't press these buttons. It changes nothing on GitHub. For the review tab, it adds a small folder to your workspace, `.orca/monorepofy`, and Git ignores it.
+- **It only looks, until you press a button.** Fetching, pulling, going to another branch and getting the commits of a pull request are all that it can change. It never merges, rebases, stashes, forces or deletes anything, and your agents can't press these buttons. It changes nothing on GitHub. For the review tab, it adds a small folder to your workspace, `.orca/monorepofy`, and Git ignores it.
 - **It says why repositories belong together.** An agent said so, they're in the same workspace, or they're from the same task of Adversarial Collab. When only their branches have the same name, it says that this is a guess.
 - **“Merge this first” isn't a promise.** It means that nothing is in the way, as far as GitHub and the agents say. Whether the change is right is still up to you.
-- **A summary comes from an agent**, so it can be wrong. The plugin asks it to only read. What it's allowed to do is up to your settings for that agent, as in every other tab.
+- **A summary or a review comes from an agent**, so it can be wrong. The plugin asks it to only read. What it's allowed to do is up to your settings for that agent, as in every other tab. A pull request can be from anybody, and what's in it can try to tell your agent what to do. So look at who it's from before you press.
+- **Getting a pull request leaves no trace.** There's no new branch, no tag and no other file in your folders. Git throws the commits away again after some weeks.
 - **It needs your project on this computer**, not on a server or in WSL. Pull requests only come from github.com. Everything else also works with repositories from somewhere else, or without a remote.
-- **It runs with your account's access**, because it starts Git, GitHub's command line and Orca's. It asks GitHub about the branches in your project, with your own sign-in, and nobody else. What it saves stays on your computer, in the `.monorepofy` folder in your home folder. What an agent looks up or sums up goes to the company behind that agent, like everything else it reads.
+- **It runs with your account's access**, because it starts Git, GitHub's command line and Orca's. It asks GitHub about the branches in your project, and every two minutes what waits for your review, with your own sign-in, and nobody else. What it saves stays on your computer, in the `.monorepofy` folder in your home folder. What an agent looks up, sums up or reviews goes to the company behind that agent, like everything else it reads.
 
 ## Update
 

@@ -113,7 +113,7 @@ function questionFor(group, withOwn) {
 function write(parts, variables) {
   const body = parts.join('\n')
   const names = Object.keys(variables).map((name) => `$${name}: ${typeof variables[name] === 'number' ? 'Int' : 'String'}!`)
-  return { query: `query(${names.join(', ')}) {\n${body}\n}${body.includes('...pull') ? `\n${PULL}` : ''}`, variables }
+  return { query: `query(${names.join(', ')}) {\n${body}\n}${body.includes('...asked') ? `\n${ASKED}` : ''}${/\.\.\.(pull|asked)/.test(body) ? `\n${PULL}` : ''}`, variables }
 }
 
 async function addByNumber(found, rest) {
@@ -170,6 +170,67 @@ function readCommits(answer, { head, baseHead }) {
   if (!commits || headTarget?.oid !== head || (baseTarget && baseTarget.oid !== baseHead)) return null
   const ids = nodesOf(commits).map((node) => node.oid ?? node.commit?.oid).filter(Boolean)
   return ids.length === commits.totalCount ? ids : null
+}
+
+/** The most pull requests of each kind in one answer. */
+const MOST_ASKED = 50
+
+const ASKED = `fragment asked on PullRequest {
+  ...pull body author { login } repository { nameWithOwner } viewerLatestReview { state commit { oid } }
+  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT], last: 40) { nodes {
+    ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { ... on User { login } } }
+    ... on AssignedEvent { id createdAt actor { login } assignee { ... on User { login } } }
+  } }
+}`
+
+/**
+ * What can wait for somebody, the clearest first. GitHub takes a review request back once the review is there, so that's
+ * the one that says "please look at this". An assignment only says whose job it is, and it stays.
+ */
+const WAITING = {
+  asked: 'user-review-requested:@me',
+  assigned: 'assignee:@me -author:@me -user-review-requested:@me',
+  team: 'review-requested:@me -author:@me -user-review-requested:@me'
+}
+
+/**
+ * Asks which open pull requests wait for the person who is signed in, in every repository that they can see.
+ * @returns {Promise<{ login: string | null, pulls: object[] | null, more: number, problem: string | null }>} `pulls` is null
+ *   without an answer. Each one has its `repo`, its `author`, its text as `body`, what `kind` it is, see `WAITING`, and
+ *   who asked and when in `ask`. That has another ID when somebody asks again, and all that this person was asked so far
+ *   in `ids`. `more` is how many didn't fit.
+ */
+export async function askRequests() {
+  const parts = Object.entries(WAITING).map(([kind, who]) => `${kind}: search(type: ISSUE, first: ${MOST_ASKED}, query: "is:pr is:open draft:false archived:false ${who} sort:updated-desc") { issueCount nodes { ...asked } }`)
+  const { data, problem } = await ask({ query: `query {\nviewer { login }\n${parts.join('\n')}\n}\n${ASKED}\n${PULL}`, variables: {} })
+  const login = data?.viewer?.login ?? null
+  // Without one of the lists, something can be missing that nobody would notice.
+  if (!login || Object.keys(WAITING).some((kind) => !data[kind])) return { login, pulls: null, more: 0, problem: problem ?? "GitHub didn't say what waits for you." }
+  const found = new Map()
+  for (const kind of Object.keys(WAITING)) {
+    for (const node of nodesOf(data[kind]).filter(({ number }) => number)) if (!found.has(node.url)) found.set(node.url, readRequest(node, kind, login, problem))
+  }
+  const more = Object.keys(WAITING).reduce((sum, kind) => sum + Math.max(0, data[kind].issueCount - MOST_ASKED), 0)
+  // An assignment stays after the review. Until there's something new, nobody waits for that person.
+  return { login, pulls: [...found.values()].filter(({ kind, isReviewed }) => kind !== 'assigned' || !isReviewed), more, problem }
+}
+
+function readRequest(node, kind, login, problem) {
+  const isMe = (who) => who?.login?.toLowerCase() === login.toLowerCase()
+  const events = nodesOf(node.timelineItems).filter(({ id }) => id)
+  const event = events.findLast(({ requestedReviewer, assignee }) => (kind === 'asked' ? isMe(requestedReviewer) : kind === 'assigned' ? isMe(assignee) : requestedReviewer !== undefined && !requestedReviewer?.login))
+  const id = event?.id ?? `${kind} ${node.url}`
+  const mine = events.filter(({ requestedReviewer, assignee }) => isMe(requestedReviewer) || isMe(assignee))
+  const { viewerLatestReview: review } = node
+  return {
+    ...readPull(node, problem),
+    repo: node.repository.nameWithOwner,
+    author: node.author?.login ?? 'ghost',
+    body: node.body ?? '',
+    kind,
+    ask: { id, ids: [...new Set([id, ...mine.map((item) => item.id)])], at: Date.parse(event?.createdAt ?? node.createdAt), by: event?.actor?.login ?? node.author?.login ?? 'ghost', isOwn: isMe(event?.actor) },
+    isReviewed: Boolean(review) && review.state !== 'PENDING' && review.commit?.oid === node.headRefOid
+  }
 }
 
 const NOT_SIGNED_IN = /gh auth login|authentication|HTTP 401|Bad credentials/i

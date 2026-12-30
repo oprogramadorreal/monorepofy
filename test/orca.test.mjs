@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { openAgent, projectsInOrca } from '../src/orca.mjs'
+import { agentsInOrca, effortsOf, openAgent, projectsInOrca } from '../src/orca.mjs'
 import { newFolder, read, write } from './helpers.mjs'
 
 /**
@@ -77,7 +77,7 @@ const open = () => openAgent({ folder: shop, prompt })
 
 test("opens the person's default agent in the workspace, and shows it", async () => {
   const asked = fakeOrca({ installed: { agents: [agent('claude'), agent('codex', { default: true })] }, launch: [opened('journaled')] })
-  assert.deepEqual(await open(), { isAsked: true })
+  assert.deepEqual(await open(), { isAsked: true, name: 'Codex' })
   assert.deepEqual(asked('installed'), [[`--worktree=path:${shop}`, '--json']])
   // It's a chat or a terminal, as the person likes it, so nothing in here says which.
   assert.deepEqual(asked('launch'), [['--agent=codex', `--worktree=path:${shop}`, `--prompt=${prompt}`, '--focus', '--json']])
@@ -99,7 +99,7 @@ test('never opens a second agent when only the answer about the first one got lo
   const installed = { agents: [agent('claude', { default: true })] }
   const lost = refused({ code: 'agent_session_operation_unknown', message: 'Orca could not confirm it.', data: { operationId: 'op-1' } })
   const asked = fakeOrca({ installed, launch: [lost, opened('journaled')] })
-  assert.deepEqual(await open(), { isAsked: true })
+  assert.deepEqual(await open(), { isAsked: true, name: 'Claude' })
   assert.deepEqual(asked('launch').map((args) => args.filter((arg) => arg.startsWith('--retry'))), [[], ['--retry-launch=op-1']])
   for (const launch of [[lost, lost], []]) {
     fakeOrca({ installed, launch })
@@ -111,8 +111,45 @@ test('says when the agent has nothing to do yet, or why there is none', async ()
   const installed = { agents: [agent('claude', { default: true })] }
   for (const outcome of ['not-delivered', 'unconfirmed']) {
     fakeOrca({ installed, launch: [opened(outcome)] })
-    assert.deepEqual(await open(), { isAsked: false })
+    assert.deepEqual(await open(), { isAsked: false, name: 'Claude' })
   }
   fakeOrca({ installed, launch: [refused({ code: 'agent_unconfigured', message: 'Agent claude is not installed on this host.' })] })
   await assert.rejects(open, /^Problem: Orca couldn't open Claude: Agent claude is not installed on this host\.$/)
+})
+
+const model = (id, more = {}) => ({ id, label: id.toUpperCase(), isDefault: false, efforts: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }], ...more })
+const models = (...all) => [{ agent: 'codex', models: all }]
+
+test('opens the agent that somebody chose, with the effort that they chose, on its own model', async () => {
+  const says = { installed: { agents: [agent('claude', { default: true }), agent('codex')] }, models: models(model('a'), model('b', { isDefault: true })), launch: [opened('journaled')] }
+  const asked = fakeOrca(says)
+  assert.deepEqual(await openAgent({ folder: shop, prompt, agent: 'codex', effort: 'high' }), { isAsked: true, name: 'Codex' })
+  assert.deepEqual(asked('launch'), [['--agent=codex', `--worktree=path:${shop}`, '--model=b', '--effort=high', `--prompt=${prompt}`, '--focus', '--json']])
+  const usual = fakeOrca(says)
+  await openAgent({ folder: shop, prompt, agent: 'codex' })
+  assert.deepEqual([usual('models'), usual('launch')[0].some((arg) => /model|effort/.test(arg))], [[], false])
+})
+
+test('never swaps an agent or an effort for another one', async () => {
+  const start = (says, more) => {
+    const asked = fakeOrca({ installed: { agents: [agent('claude', { default: true }), agent('codex')] }, launch: [opened('journaled')], ...says })
+    return { asked, opening: openAgent({ folder: shop, prompt, agent: 'codex', effort: 'high', ...more }) }
+  }
+  for (const [says, more, words] of [
+    [{}, { agent: 'gemini' }, /can't find the agent that you chose anymore/],
+    [{ models: models(model('b', { isDefault: true, efforts: [] })) }, {}, /B doesn't have the effort “high”/],
+    [{ models: models(model('a')) }, {}, /doesn't say which model Codex is set to/],
+    [{}, {}, /doesn't say which model Codex is set to/]
+  ]) {
+    const { asked, opening } = start(says, more)
+    await assert.rejects(opening, words)
+    assert.deepEqual(asked('launch'), [])
+  }
+})
+
+test('knows the agents here, and how hard each can think', async () => {
+  fakeOrca({ installed: { agents: [agent('claude', { default: true }), agent('codex')] }, models: models(model('b', { isDefault: true })) })
+  assert.deepEqual(await agentsInOrca(), [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }])
+  assert.deepEqual(await effortsOf('codex'), { model: { id: 'b', name: 'B' }, efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] })
+  assert.deepEqual(await effortsOf('claude'), { model: null, efforts: [] })
 })

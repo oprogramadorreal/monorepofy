@@ -148,12 +148,59 @@ export type View = {
   at: number
 }
 
+/** An agent on this computer, and the one that somebody chose for reviews. Null means as always. */
+export type Agent = { id: string; name: string; isDefault: boolean }
+export type Named = { id: string; name: string }
+/** How hard an agent can think, with the model that it's set to. */
+export type Efforts = { model: Named | null; efforts: Named[] }
+
+/** A pull request that waits for the person's review. */
+export type Waiting = {
+  key: string
+  repo: string
+  number: number
+  url: string
+  title: string
+  step: number | null
+  size: string
+  /** Whether an agent here can read it. */
+  isReadable: boolean
+  notes: Note[]
+}
+/** The pull requests that belong to one change, and what became of the last review that somebody started here. */
+export type Request = {
+  id: string
+  title: string
+  who: string
+  at: number
+  reason: string
+  also: string
+  /** Where an agent starts. Null when Orca has none of these repositories. */
+  place: { id: string; name: string; isHere: boolean } | null
+  pulls: Waiting[]
+  /** `doing` is what takes a while when one starts. */
+  review: { state: 'none' | 'starting' | 'open'; doing: string; agent: string; at: number | null; news: string; problem: string }
+}
+export type Reviews = {
+  /** Who is signed in on GitHub. */
+  login: string | null
+  at: number | null
+  problem: string | null
+  /** Without that, nobody knows whether something waits. */
+  isKnown: boolean
+  /** How many changes wait for this person, and not for a whole team. */
+  count: number
+  /** How many pull requests didn't fit in the answer. */
+  more: number
+  changes: Request[]
+}
+
 export type Workspace = { id: string; name: string; isOnThisComputer: boolean }
 
 declare module 'orca' {
   interface PluginRequests {
     /** Without an ID, it's the workspace in front. `open` is the change that the panel shows all of. */
-    look: { input: { workspaceId?: string; open?: { id: string; parts: string[] }; isRefresh?: boolean }; output: { workspace: Workspace | null; view: View | null; job: Job | null; againInMs: number } }
+    look: { input: { workspaceId?: string; open?: { id: string; parts: string[] }; isRefresh?: boolean }; output: { workspace: Workspace | null; view: View | null; job: Job | null; againInMs: number; reviews: Reviews; isForReviews: boolean } }
     /** Shows a change in a tab, from the start or at one of its repositories or files. */
     openReview: { input: { workspaceId?: string; id: string; parts: string[]; part?: string; path?: string }; output: null }
     openWorkspace: { input: { root: string }; output: null }
@@ -166,6 +213,13 @@ declare module 'orca' {
     forget: { input: { workspaceId: string }; output: null }
     /** Opens the default agent in a tab, to sum up what a pull brought. `at` says which one. */
     summarize: { input: { workspaceId: string; at: number }; output: Job }
+    agents: { input: null; output: Agent[] }
+    efforts: { input: { agent: string }; output: Efforts }
+    /**
+     * Has an agent review these pull requests of a change, in the place that the card names. `shown` is everything that the card
+     * had, also what somebody left out. Without an effort, it thinks as hard as always.
+     */
+    startReview: { input: { workspaceId?: string; keys: string[]; shown: string[]; place: string; agent: string; effort: string | null }; output: Reviews }
     branches: { input: { workspaceId: string; repo: string }; output: { branches: Branch[]; more: number } }
   }
   interface PluginPanelEvents {

@@ -1,5 +1,6 @@
 // Everything that changes a repository is in this file. It gets what's new from a remote, moves a branch forward to
-// that, or goes to another branch, and only when a person presses a button in the panel. Agents have no tool for it.
+// that, goes to another branch, or gets the commits of a pull request for a review. All of it only happens when a person
+// presses a button in the panel. Agents have no tool for it.
 //
 // Nothing in here merges, rebases, stashes, resets, forces, pushes or deletes. When there's a doubt, a repository stays
 // as it is, and the answer says why.
@@ -80,6 +81,12 @@ async function settingsIn(folder) {
   return (wanted) => all.filter(([name]) => name === wanted).map(([, value]) => value)
 }
 
+function howToFetch(folder, settings) {
+  // Without somebody to answer, a question about a key would wait forever.
+  const hasOwnSsh = process.env.GIT_SSH || process.env.GIT_SSH_COMMAND || settings('core.sshcommand').length > 0
+  return { cwd: folder, canStop: true, settings: { 'maintenance.auto': 'false', 'gc.auto': '0' }, more: hasOwnSsh ? {} : { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' } }
+}
+
 /**
  * Gets what's new on a remote, and deletes nothing: not what's gone there, and no tags. That's also when the person's
  * settings say something else, because they aren't there to see it.
@@ -89,13 +96,11 @@ async function settingsIn(folder) {
 async function fetchFrom(folder, remote, settings, branch) {
   const specs = settings(`remote.${remote}.fetch`)
   if (remote.startsWith('-') || !specs.some(isSafe)) return say('stays', `Git has no safe place for what's on ${remote}. See remote.${remote}.fetch in its settings.`)
-  // Without somebody to answer, a question about a key would wait forever.
-  const hasOwnSsh = process.env.GIT_SSH || process.env.GIT_SSH_COMMAND || settings('core.sshcommand').length > 0
   const args = [
     'fetch', '-q', '--no-prune', '--no-prune-tags', '--no-recurse-submodules', '--refmap=', '--end-of-options', remote,
     ...specs.filter((spec) => isSafe(spec) || isLess(spec)), ...(branch ? [`+refs/heads/${branch}:refs/remotes/${remote}/${branch}`] : [])
   ]
-  const how = { cwd: folder, canStop: true, settings: { 'maintenance.auto': 'false', 'gc.auto': '0' }, more: hasOwnSsh ? {} : { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' } }
+  const how = howToFetch(folder, settings)
   for (let tries = 1; ; tries++) {
     const answer = await act(args, how)
     if (!answer.error) return null
@@ -117,6 +122,35 @@ export async function fetchOne({ folder, remote, remotes, follows, isUnreadable 
   }
   return say('done', '')
 }
+
+/**
+ * Gets the commits of a pull request, so that an agent can read them. It leaves no trace that anybody would see: no
+ * branch, no tag, nothing about the remote, and no file. After some weeks, Git throws them away again.
+ * @param {{ folder: string, gitFolder: string, remote: string }} at The repository that the pull request is in, and which
+ *   of its remotes that is.
+ * @param {{ number: number, head: string, into: string, baseHead: string }} pull Which commits it's about.
+ * @returns {Promise<Result & { start?: string }>} When it's `done`, the pull request is everything after the commit `start`.
+ */
+export const bringPull = ({ folder, gitFolder, remote }, { number, head, into, baseHead }) => inTurn(() => inLine(gitFolder, async () => {
+  const hasBoth = async () => {
+    const { stdout } = await run('git', ['cat-file', '--batch-check=%(objecttype)'], { cwd: folder, input: `${head}\n${baseHead}\n` })
+    return stdout.trim().split('\n').every((type) => type === 'commit')
+  }
+  if (!(await hasBoth())) {
+    const how = howToFetch(folder, await settingsIn(folder))
+    const args = ['fetch', '-q', '--no-tags', '--no-prune', '--no-prune-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=', '--end-of-options', remote, `refs/pull/${number}/head`, `refs/heads/${into}`]
+    for (let tries = 1; ; tries++) {
+      const answer = await act(args, how)
+      if (!answer.error) break
+      if (tries < MOST_TRIES && /\.lock': File exists/.test(answer.stderr)) await soon(tries)
+      else return say('failed', whyNot(answer, { remote }))
+    }
+    if (!(await hasBoth())) return say('failed', 'Somebody pushed to it at the same moment. Try again.')
+  }
+  const { stdout } = await run('git', ['merge-base', baseHead, head], { cwd: folder })
+  const start = stdout.trim()
+  return start ? { ...say('done', ''), start } : say('failed', `Git can't tell what's new in it, because not all of its history is here. Run git fetch --unshallow in it once.`)
+}))
 
 // ---- Moving it ---------------------------------------------------------------------------------
 

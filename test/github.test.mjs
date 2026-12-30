@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { askCommits, askPulls, gitHubRepo, hostInSsh, learnHosts } from '../src/github.mjs'
+import { askCommits, askPulls, askRequests, gitHubRepo, hostInSsh, learnHosts } from '../src/github.mjs'
 import { fakeGitHub } from './helpers.mjs'
 
 test('finds the repository in every kind of address', () => {
@@ -166,4 +166,43 @@ test('says in plain words why there is no answer', async () => {
   assert.match(await problem('error connecting to api.github.com'), /Couldn't reach GitHub. error connecting/)
   process.env.GH_PATH = 'gh-that-is-not-there'
   assert.match((await askPulls([{ slug: 'example/api', branches: [] }])).problem, /isn't installed/)
+})
+
+const event = (id, who, more = {}) => ({ id, createdAt: '2026-01-05T00:00:00Z', actor: { login: 'ana' }, ...who, ...more })
+const waiting = (number, more = {}) => ({
+  ...PULL, number, url: `https://github.com/example/api/pull/${number}`, viewerDidAuthor: false, body: 'Text', author: { login: 'ana' }, repository: { nameWithOwner: 'example/api' }, viewerLatestReview: null, timelineItems: { nodes: [] }, ...more
+})
+const lists = ({ asked = [], assigned = [], team = [], count }) => ({ data: { viewer: { login: 'Marta' }, ...Object.fromEntries(Object.entries({ asked, assigned, team }).map(([kind, nodes]) => [kind, { issueCount: count ?? nodes.length, nodes }])) } })
+
+test('knows what waits for the person, who asked for it, and when', async () => {
+  const events = [event('first', { requestedReviewer: { login: 'marta' } }), event('for-ben', { requestedReviewer: { login: 'ben' } }), event('again', { requestedReviewer: { login: 'marta' } }, { actor: { login: 'carl' }, createdAt: '2026-01-06T00:00:00Z' })]
+  const asked = await fakeGitHub(lists({ asked: [waiting(7, { timelineItems: { nodes: events } })], team: [waiting(8, { author: null, timelineItems: { nodes: [event('team', { requestedReviewer: null })] } })] }))
+  const { login, pulls, more, problem } = await askRequests()
+  assert.deepEqual([login, more, problem], ['Marta', 0, null])
+  assert.deepEqual(pulls.map(({ repo, number, kind, author, ask }) => [repo, number, kind, author, ask]), [
+    ['example/api', 7, 'asked', 'ana', { id: 'again', ids: ['again', 'first'], at: Date.parse('2026-01-06T00:00:00Z'), by: 'carl', isOwn: false }],
+    ['example/api', 8, 'team', 'ghost', { id: 'team', ids: ['team'], at: Date.parse('2026-01-05T00:00:00Z'), by: 'ana', isOwn: false }]
+  ])
+  const [{ query, args }] = asked()
+  assert.match(query, /is:open draft:false archived:false user-review-requested:@me[^]*assignee:@me -author:@me[^]*fragment asked[^]*fragment pull/)
+  assert.ok(args.includes('github.com'))
+})
+
+test('an assignment waits until there is a review of what is in it now', async () => {
+  const mine = (oid, state = 'COMMENTED') => ({ viewerLatestReview: { state, commit: { oid } } })
+  await fakeGitHub(lists({ asked: [waiting(1, mine('h1'))], assigned: [waiting(1), waiting(2), waiting(3, mine('h1')), waiting(4, mine('older')), waiting(5, mine('h1', 'PENDING'))] }))
+  assert.deepEqual((await askRequests()).pulls.map(({ number, kind }) => `${number} ${kind}`), ['1 asked', '2 assigned', '4 assigned', '5 assigned'])
+})
+
+test('no answer is never the same as nothing', async () => {
+  for (const [says, problem] of [['gh auth login', /isn't signed in/], [{ data: { viewer: { login: 'marta' }, asked: null, assigned: { nodes: [] }, team: { nodes: [] } }, errors: [{ type: 'X', message: 'Too much' }] }, /Too much/]]) {
+    await fakeGitHub(says)
+    const answer = await askRequests()
+    assert.equal(answer.pulls, null)
+    assert.match(answer.problem, problem)
+  }
+  // Something is there that this account isn't allowed to see.
+  await fakeGitHub({ ...lists({ asked: [null, {}, waiting(7)], count: 60 }), errors: [{ type: 'FORBIDDEN', message: 'Sign in to example first' }] })
+  const { pulls, more, problem } = await askRequests()
+  assert.deepEqual([pulls.length, more, /Sign in to example/.test(problem)], [1, 30, true])
 })

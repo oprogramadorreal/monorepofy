@@ -1,7 +1,7 @@
 // What the panel knows, how it keeps up with the worker, and what its buttons ask for. What it looks like is in
 // panel.tsx and repositories.tsx.
-import { atom, on, plugin, read, set, type PanelContext } from 'orca'
-import type { Branch, Card, Detail, Job, Question, View, Wish, Workspace } from './protocol'
+import { atom, on, plugin, read, set, update, type PanelContext } from 'orca'
+import type { Agent, Branch, Card, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Wish, Workspace } from './protocol'
 
 /** Undefined until the first look. */
 export const workspace = atom<Workspace | null | undefined>(undefined)
@@ -18,6 +18,17 @@ export const search = atom('')
 /** What somebody started in this workspace, and what the worker wants to know before that. */
 export const job = atom<Job | null>(null)
 export const question = atom<Question | null>(null)
+/** What waits for the person's review, wherever they are. */
+export const reviews = atom<Reviews | null>(null)
+/** The pull requests that somebody left out of a review. */
+export const leftOut = atom<string[]>([])
+/** Who reviews, and how hard it thinks. Null is the default agent, and as always. It stays for the next time. */
+export const reviewer = atom<{ agent: string | null; effort: Named | null }>('reviewer', { agent: null, effort: null }, { persist: 'plugin' })
+export const agents = atom<Agent[] | null>(null)
+/** What that agent can do, once somebody wants to choose. */
+export const efforts = atom<(Efforts & { agent: string }) | null>(null)
+export const isChoosing = atom(false)
+export const agentProblem = atom('')
 export const problem = atom('')
 export const isRefreshing = atom(false)
 /** Somebody pressed a button that changes something, and there's no answer yet. */
@@ -34,6 +45,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** The workspace in front. Orca doesn't tell a panel the ID of a plain folder, because there's a path in it. */
 let front: string | undefined
+/** Nothing is in front. Then only what's the same everywhere is worth showing. */
+let isNowhere = false
 /** How often somebody went to another workspace. */
 let moves = 0
 let looking: Promise<void> | undefined
@@ -62,19 +75,24 @@ async function lookUntilDone() {
     try {
       // Orca refuses a request with something undefined in it. Without an ID, the worker finds it itself.
       const seen = await plugin.request('look', { ...(front && { workspaceId: front }), ...(wanted && { open: wanted }), ...(isRefresh && { isRefresh }) }, { timeoutMs: 110_000 })
+      if (seen.isForReviews) set(tab, 'reviews')
       if (asked !== subject()) {
         lookAgain = true
         continue
       }
       againInMs = seen.againInMs
-      set(workspace, seen.workspace)
-      set(view, seen.view)
-      set(job, seen.job)
+      const nothing = isNowhere && { workspace: null, view: null, job: null }
+      const { workspace: where, view: found, job: now } = { ...seen, ...nothing }
+      set(workspace, where)
+      set(view, found)
+      set(job, now)
+      set(reviews, seen.reviews)
+      if (seen.reviews.changes.some(({ place }) => place) && !read(agents)) void lookAtAgents()
       set(isElsewhere, false)
       set(problem, '')
-      const detail = seen.view?.detail
+      const detail = found?.detail
       // It's gone, or it has another name now.
-      if (wanted && seen.view && !detail) set(open, null)
+      if (wanted && found && !detail) set(open, null)
       else if (detail && (detail.id !== wanted?.id || detail.parts.length !== wanted.parts.length)) set(open, { id: detail.id, parts: detail.parts.map(({ id }) => id) })
       void lookAtBranches()
     } catch (error) {
@@ -107,6 +125,7 @@ export function setup({ subscriptions, visible }: PanelContext) {
     // Also comes once right away, and whenever a tab opens or closes.
     on('workspace.changed', ({ context }) => {
       front = context?.workspaceId
+      isNowhere = !context
       const here = JSON.stringify([front, context?.displayName, context?.branch])
       // Without an ID, another folder can look just the same. But two folders never have a terminal in common.
       const before = terminals
@@ -127,7 +146,7 @@ export function setup({ subscriptions, visible }: PanelContext) {
           set(view, null)
         }
       }
-      if (context) void look()
+      void look()
     }),
     plugin.on('changed', () => isVisible() && void look()),
     plugin.on('progress', ({ workspaceId, job: now }) => {
@@ -230,6 +249,69 @@ export async function summarize() {
     say(await plugin.request('summarize', { workspaceId: where.id, at: now.at }, { timeoutMs: 110_000 }))
   } catch (error) {
     say({ ...now, summary: { ...now.summary, problem: message(error) } })
+  }
+}
+
+// ---- Reviews -------------------------------------------------------------------------------------
+
+/** The agent that reviews: the chosen one, or the default. Null when there's none, and then somebody has to choose. */
+export function chosenAgent() {
+  const { agent } = read(reviewer)
+  return read(agents)?.find(({ id, isDefault }) => (agent ? id === agent : isDefault)) ?? null
+}
+
+async function lookAtAgents() {
+  try {
+    set(agents, await plugin.request('agents', null, { timeoutMs: 60_000 }))
+    set(agentProblem, '')
+  } catch (error) {
+    set(agentProblem, message(error))
+  }
+}
+
+async function lookAtEfforts() {
+  const agent = chosenAgent()?.id
+  if (!agent || read(efforts)?.agent === agent) return
+  set(efforts, null)
+  const found = await plugin.request('efforts', { agent }, { timeoutMs: 110_000 }).catch((): Efforts => ({ model: null, efforts: [] }))
+  if (chosenAgent()?.id === agent) set(efforts, { agent, ...found })
+}
+
+export function choose(isOpen: boolean) {
+  set(isChoosing, isOpen)
+  if (!isOpen) return
+  // Somebody can have installed another one, or set it to another model.
+  set(efforts, null)
+  void lookAtAgents().then(lookAtEfforts)
+}
+
+export function chooseAgent(agent: string) {
+  // The next one can have other levels.
+  set(reviewer, { agent, effort: null })
+  void lookAtEfforts()
+}
+/** Null is as always. */
+export const chooseEffort = (id: string | null) => update(reviewer, (now) => ({ ...now, effort: read(efforts)?.efforts.find((item) => item.id === id) ?? null }))
+
+/** What the review of a change is about. The last one of a change is always in it: there's nothing to choose. */
+export const isIn = ({ pulls }: Request, { key, isReadable }: Waiting) => isReadable && (pulls.length === 1 || !read(leftOut).includes(key))
+export const leaveOut = (key: string, isOut: boolean) => update(leftOut, (now) => (isOut ? [...now, key] : now.filter((other) => other !== key)))
+
+/** Has an agent review what's chosen of a change: the one that the button names, also when the default is another one by now. */
+export async function startReview(request: Request) {
+  const { id, pulls, place } = request
+  const agent = chosenAgent()?.id
+  if (!agent || !place) return
+  const effort = read(reviewer).effort?.id ?? null
+  const keys = pulls.filter((pull) => isIn(request, pull)).map(({ key }) => key)
+  const say = (more: Partial<Request['review']>) => update(reviews, (now) => now && { ...now, changes: now.changes.map((item) => (item.id === id ? { ...item, review: { ...item.review, ...more } } : item)) })
+  const before = read(reviews)?.changes.find((item) => item.id === id)?.review.state ?? 'none'
+  // Nobody can press it again while this is going on.
+  say({ state: 'starting', doing: 'Getting the newest commits', problem: '' })
+  try {
+    set(reviews, await plugin.request('startReview', { ...here(), keys, shown: pulls.map(({ key }) => key), place: place.id, agent, effort }, { timeoutMs: 60_000 }))
+  } catch (error) {
+    say({ state: before, problem: message(error) })
   }
 }
 
