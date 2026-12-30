@@ -8,9 +8,14 @@ import { createInterface } from 'node:readline'
 const [file, title, real, ...given] = process.argv.slice(2)
 if (real && ['app-server', '--version', '--help', 'login', 'features'].some((word) => given.includes(word))) {
   // Before Orca opens Codex, it asks which models there are and how hard they can think. Only the real one knows. It says that
-  // without a sign-in too, but then Orca doesn't take it. So this one says that there is one.
-  const codex = spawn(process.execPath, [real, ...given], { stdio: ['pipe', 'inherit', 'inherit'] })
-  codex.on('exit', (code) => process.exit(code ?? 1))
+  // without a sign-in too, but then Orca doesn't take it. So this one says that there is one. Everything that the real one says
+  // goes through here: when both of them write to Orca themselves, a long answer gets lost on macOS.
+  const codex = spawn(process.execPath, [real, ...given], { stdio: ['pipe', 'pipe', 'inherit'] })
+  codex.stdout.on('data', (said) => process.stdout.write(said))
+  codex.on('close', (code) => {
+    process.exitCode = code ?? 1
+    process.stdin.destroy()
+  })
   codex.stdin.on('error', () => {})
   createInterface({ input: process.stdin }).on('line', (line) => {
     const { id, method } = JSON.parse(line)
