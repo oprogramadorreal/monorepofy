@@ -67,7 +67,7 @@ gh workflow run pictures.yml
 gh run download --name pictures --dir images
 ```
 
-Look at them before you commit them: now and then, Orca draws its own window instead of the panel. That's also why nobody should do this on their own computer. The names of their projects would be in the picture.
+Look at them before you commit them: now and then, Orca draws its own window instead of the panel, and the script only sees that at the edge of a picture. That's also why nobody should do this on their own computer. The names of their projects would be in the picture.
 
 The sign in Orca's sidebar is the `path` of the panel in [orca-plugin.json](orca-plugin.json). If you change it, change [images/sign.svg](images/sign.svg) too, which the README shows.
 
