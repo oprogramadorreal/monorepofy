@@ -602,7 +602,7 @@ test('when a group can be anything, it asks, and remembers the answer', async ()
   await sees('Pull all 3')
   // It's as easy to take back, and to say again.
   await press('Show separately')
-  await sees('You chose to see web without api and docs.')
+  await sees('You chose to keep web, api and docs separate.')
   shot('group-separate.png', '--panel', 'changes', '--width', '400')
   await press('Show them together')
   await sees('Pull all 3')

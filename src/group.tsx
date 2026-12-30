@@ -38,7 +38,7 @@ export function AlsoInGroup({ group }: { group: Group }) {
 function Other({ group: { isTogether, mine, names } }: { group: Group }) {
   const others = names.filter((name) => name !== mine)
   return isTogether ? (
-    <Button size="xs" variant="outline" tooltip="Each one without the others again, here and for agents that start from now on." disabled={isOff()} onPress={() => sayTogether(false)}>Show separately</Button>
+    <Button size="xs" variant="outline" tooltip="Not as one project anymore, here and for agents that start from now on." disabled={isOff()} onPress={() => sayTogether(false)}>Show separately</Button>
   ) : (
     <Button size="xs" variant="outline" tooltip={`Together with ${others.join(', ')}, here and for your agents.`} disabled={isOff()} onPress={() => sayTogether(true)}>Show with its group</Button>
   )

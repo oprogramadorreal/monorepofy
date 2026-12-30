@@ -121,11 +121,37 @@ test('the old name of a file is staged as soon as the new one is', async () => {
   })
   assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted']], ['Partly staged', ['changed.js added']]] })
   assert.deepEqual(added(await patch('loose', 'api', 'partly', 'changed.js')), ['quite', 'another', 'text'])
-  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'changed.js', { half: 'staged' })), [], 'only its name')
+  // The old name is a file of its own here, so all of this one is new. It isn't empty.
+  const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', 'changed.js', { half })))
+  assert.deepEqual([staged.status, added(staged)], ['added', APP.trim().split('\n')])
+  assert.deepEqual([unstaged.status, added(unstaged)], ['changed', ['quite', 'another', 'text']])
   // Somebody makes another one with the old name. Only that isn't staged.
   write(api, 'app.js', `${APP}eleven\n`)
   await session.look()
   assert.deepEqual(listOf(await outlineOf(session.found.changes[0], { view: 'loose', session })), { view: 'loose', api: [['Partly staged', ['app.js changed', 'changed.js added']]] })
+})
+
+test('two files that are staged apart stay two, also when one gets the text of the other', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'rm', '-q', 'app.js')
+    write(api, 'other.js', 'quite\nanother\ntext\n')
+    git(api, 'add', 'other.js')
+    write(api, 'other.js', APP)
+  })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted']], ['Partly staged', ['other.js added']]] })
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'other.js', { half: 'staged' })), ['quite', 'another', 'text'])
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'other.js', { half: 'unstaged' })), APP.trim().split('\n'))
+})
+
+test('a new name that is staged stays one, whatever comes after it', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'mv', 'app.js', 'login.js')
+    write(api, 'login.js', APP.replace('one', 'later'))
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(loose.parts[0].groups.map(({ id, files }) => [id, files.map(({ from, path, status }) => [from, path, status])]), [['partly', [['app.js', 'login.js', 'renamed']]]])
+  const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', 'login.js', { half })))
+  assert.deepEqual([staged.status, added(staged), unstaged.status, added(unstaged)], ['renamed', [], 'changed', ['later']])
 })
 
 test('who read all of the work did not read a commit that somebody took back since', async () => {

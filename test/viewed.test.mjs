@@ -100,6 +100,25 @@ test('taking it back for a pull request with the same is for both halves too', a
   assert.deepEqual([stateOf(work, all, 'pull'), stateOf(work, all), stateOf(work, committed, 'committed'), stateOf(work, loose, 'loose')], ['new', 'new', 'new', 'new'])
 })
 
+test('what somebody read before a commit still counts after the next edit', async () => {
+  const [committed, loose, all] = [['a', 'b'], ['b', 'c'], ['a', 'c']].map(([before, after]) => ({ path: 'app.js', before, after }))
+  // While nothing is committed, all of the work and what isn't committed are the same. So it doesn't matter where they read it.
+  for (const way of ['loose', 'all', 'pull']) {
+    const work = { ...part, branch: `before ${way}` }
+    await setViewed(work, [committed], true, way)
+    assert.deepEqual([stateOf(work, committed, 'committed'), stateOf(work, all) === 'viewed'], ['viewed', false])
+    await setViewed(work, [loose], true, 'loose')
+    assert.deepEqual([stateOf(work, committed, 'committed'), stateOf(work, loose, 'loose'), stateOf(work, all)], ['viewed', 'viewed', 'viewed'])
+    // Once more, and all of it gets committed.
+    const [later, now] = [{ ...loose, before: 'c', after: 'd' }, { ...all, after: 'd' }]
+    assert.equal(stateOf(work, all, 'committed'), 'viewed')
+    await setViewed(work, [later], true, 'loose')
+    assert.deepEqual([stateOf(work, all, 'committed'), stateOf(work, now), stateOf(work, now, 'committed')], ['viewed', 'viewed', 'viewed'])
+    await setViewed(work, [now], false)
+    assert.deepEqual([stateOf(work, now), stateOf(work, later, 'loose')], ['new', 'new'])
+  }
+})
+
 test('all of the work also says that a file changed again when somebody read it before a commit', async () => {
   const work = { ...part, branch: 'again' }
   await setViewed(work, [file('b')], true, 'loose')

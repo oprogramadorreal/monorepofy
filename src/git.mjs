@@ -757,13 +757,15 @@ export const sinceLastCommit = async (look) => (await workOn(look, { base: look.
 
 async function withLoose(look, from, inCommits, loose) {
   const [isNew, isConflict] = ['isNew', 'isConflict'].map((kind) => new Set(loose.filter((file) => file[kind]).map(({ path }) => path)))
-  // One with conflicts stays a file of its own next to the others that aren't committed, whatever else has its text.
-  const isApart = isConflict.size > 0 && from === look.head
-  let onDisk = await filesBetween(look, { from, to: null }, { withRenames: !isApart })
-  // Git also says that a file was renamed when it's still there, but not in the index anymore.
-  if (onDisk?.some((file) => isNew.has(file.from) || isConflict.has(file.from))) onDisk = await filesBetween(look, { from, to: null }, { withRenames: false })
-  if (!onDisk) return null
   const byName = new Map(loose.map((file) => [file.path, file]))
+  // Next to the last commit, a new name only counts when `git status` has it too. Otherwise two files that are staged apart
+  // could become one here. And one with conflicts stays a file of its own, whatever else has its text.
+  const isAlone = from === look.head
+  const isWrong = ({ path, from: old }) => old && (isNew.has(old) || isConflict.has(old) || (isAlone && old !== byName.get(path)?.from))
+  let onDisk = await filesBetween(look, { from, to: null }, { withRenames: !(isAlone && isConflict.size) })
+  // Git also says that a file was renamed when it's still there, but not in the index anymore.
+  if (onDisk?.some(isWrong)) onDisk = await filesBetween(look, { from, to: null }, { withRenames: false })
+  if (!onDisk) return null
   const names = new Set(loose.flatMap(namesOf))
   // Everything that has to do with a loose file, also by a name that it had before. All the rest is as it's
   // committed, even when Git says something else because somebody saved it again.
@@ -800,16 +802,16 @@ const knownFile = (path) => ({ ...newFile(path), status: 'M', isUntracked: false
 
 /**
  * What isn't committed: what's ready for the next commit, what isn't, and what has conflicts. The same
- * file can be in the first two, with different changes.
+ * file can be in the first two, with different changes. Without renames, the old name is a file of its own.
  */
-export async function looseFiles(look) {
+export async function looseFiles(look, { withRenames = true } = {}) {
   const { folder, head, files } = look
   const from = head ?? (await emptyTree(folder))
   const some = (kind, range, how) => (files.some((file) => file[kind]) ? filesBetween(look, range, how) : [])
   const [staged, unstaged, all] = await Promise.all([
-    some('isStaged', { from, to: 'index' }),
+    some('isStaged', { from, to: 'index' }, { withRenames }),
     // One with conflicts stays a file of its own, whatever else has the same text. See `addGone`.
-    some('isUnstaged', { from: 'index', to: null }, { withRenames: !files.some(({ isConflict }) => isConflict) }),
+    some('isUnstaged', { from: 'index', to: null }, { withRenames: withRenames && !files.some(({ isConflict }) => isConflict) }),
     some('isConflict', { from, to: null }, { withRenames: false })
   ])
   if (!staged || !unstaged || !all || isMoved(look)) return null

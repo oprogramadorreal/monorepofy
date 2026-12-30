@@ -147,7 +147,38 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
     // The list in the panel has all of its edits, so that's what pressing it there shows.
     await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
     await has(['// Not ready.'])
+    await page.waitFor(() => !document.querySelector('.viewed-box :disabled'))
     assert.deepEqual(await viewedBox(), [false, false])
+    // Nobody has read what isn't there yet, however fast they press the key.
+    await press('Staged')
+    await has(['// Ready.'])
+    await page.run(() => {
+      const { request } = orca.plugin
+      window.asked = []
+      orca.plugin.request = async (name, input) => {
+        window.asked.push(name)
+        if (name === 'review.patch') await new Promise((resolve) => (window.letGo = resolve))
+        return request(name, input)
+      }
+      window.asBefore = () => {
+        orca.plugin.request = request
+        window.letGo()
+      }
+    })
+    for (let i = 0; i < 3; i++) await page.press('v')
+    assert.deepEqual([await textsOf('.file .switch [aria-pressed=true]'), await viewedBox()], [['All edits'], [true, false]])
+    assert.deepEqual(await page.run(() => window.asked.filter((name) => name === 'review.mark')), [])
+    await page.run(() => window.asBefore())
+    await has(['// Not ready.'])
+    await page.press('v')
+    const isViewed = (isIt) => page.waitFor((wanted) => [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts')).querySelector('.viewed-box input').checked === wanted, isIt)
+    await isViewed(true)
+    // That went on to the next file. Pressing this one opens it again, and then the key takes it back.
+    await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
+    await has(['// Not ready.'])
+    await page.waitFor(() => document.querySelector('[aria-current=true]').textContent.includes('stock.ts'))
+    await page.press('v')
+    await isViewed(false)
     await press('Not staged')
     await has(['// Ready.', '// Not ready.'])
     // Somebody stages the rest, so there's nothing left to choose.

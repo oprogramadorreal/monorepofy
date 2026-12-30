@@ -233,6 +233,8 @@ const NOTES = {
   link: "There's a link on the way to this file, so what's behind it isn't shown here.",
   large: 'This file is too large to show here.'
 }
+/** With one of these, there are no lines to ask for. */
+const NOT_LOADED = ['binary', 'large', 'link']
 const STATUS = { new: 'new', added: 'new', deleted: 'deleted', renamed: 'renamed', copied: 'copied', type: 'changed its kind' }
 
 /** What there is to see of a file that's partly staged. */
@@ -254,7 +256,9 @@ class FileView {
     /** What to show of a file that's partly staged: 'staged', 'unstaged', or everything. */
     this.half = ''
     this.patch = null
+    /** What the patch is about: how the file was then, and which half of it. */
     this.loadedMark = null
+    this.loadedHalf = ''
   }
 
   update(file, part) {
@@ -288,15 +292,26 @@ class FileView {
           Object.entries(HALVES).map(([half, words]) => el('button', { type: 'button', data: { 'aria-pressed': half === this.half }, on: { click: () => this.setHalf(half) } }, words))) : '',
         this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
         this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
-        // Who only looks at one half hasn't read the file.
         el('label', { className: 'viewed-box', title: this.half ? 'This is for all edits of the file, so go back to those first.' : 'Viewed. It comes back when the file changes again.' },
-          el('input', { type: 'checkbox', disabled: Boolean(this.half), checked: !this.half && seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
+          el('input', { type: 'checkbox', disabled: !this.canView(), checked: !this.half && seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
   }
 
-  canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.file.status)
+  /** Who only looks at one half hasn't read the file, and neither has anybody while its lines are still on their way. */
+  canView() {
+    if (this.half) return false
+    if (!this.isOpen) return true
+    return this.patch ? !this.loadedHalf && this.loadedMark === this.file.mark : NOT_LOADED.includes(this.file.note)
+  }
+
+  /** What Git says about the lines that are there: a new file can have been staged before, and only changed since then. */
+  statusNow = () => this.patch?.status ?? this.file.status
+
+  canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.statusNow())
 
   toggle(isNow = !this.isOpen) {
     this.isOpen = isNow
+    // One that's closed stands for all of it.
+    if (!isNow && this.half) Object.assign(this, { half: '', patch: null, isLoading: null })
     this.drawHead()
     if (!isNow) this.body.replaceChildren()
     else if (this.patch) this.draw()
@@ -307,7 +322,7 @@ class FileView {
   wait() {
     if (!this.isOpen) return this.body.replaceChildren()
     const { note, added, removed } = this.file
-    if (['binary', 'large', 'link'].includes(note)) return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
+    if (NOT_LOADED.includes(note)) return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
     const lines = Math.min(40, added + removed + 6)
     this.body.replaceChildren(el('div', { className: 'is-waiting' }, el('p', { className: 'file-note' }, 'Loading…')))
     this.body.style.minHeight = `${lines * 20}px`
@@ -325,6 +340,7 @@ class FileView {
       // It changed again meanwhile, or somebody wants to see more or less of it, and another answer is on its way.
       if (this.isLoading !== wanted) return
       this.loadedMark = mark
+      this.loadedHalf = half
       this.patch = { ...answer, ...readPatch(answer.text), isBinary: answer.isBinary || readPatch(answer.text).isBinary }
       if (this.isOpen) this.draw()
       this.drawHead()
@@ -340,7 +356,7 @@ class FileView {
   draw() {
     const { hunks, notes, isBinary, isTooLarge, isLinked, isMissing } = this.patch
     const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [!this.half && NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
-    const words = note || (hunks.length ? '' : this.file.status === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
+    const words = note || (hunks.length ? '' : this.statusNow() === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
     this.body.style.minHeight = ''
     this.body.replaceChildren(...[words && el('p', { className: 'file-note' }, words), hunks.length && drawDiff(hunks, languageOf(this.file.path))].filter(Boolean))
   }
@@ -561,6 +577,7 @@ function press(event) {
     v: () => {
       if (!current) return
       if (current.half) return current.setHalf('')
+      if (!current.canView()) return
       const isViewed = current.file.seen !== 'viewed'
       void current.setViewed(isViewed)
       if (isViewed) choose([...list.slice(index + 1), ...list.slice(0, index)].find(({ file }) => file.seen !== 'viewed'))

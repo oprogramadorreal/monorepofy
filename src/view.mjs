@@ -606,7 +606,7 @@ export function groupView({ id, mark, names, mine, folder, isTogether, said, str
     : "They don't have a folder of their own, so nobody can tell."
   const why = {
     together: "They're in one group in Orca's sidebar, and you said that they belong together.",
-    apart: `You chose to see ${mine} without ${listed(others)}. They're in the same group in Orca's sidebar.`
+    apart: `You chose to keep ${listed([mine, ...others])} separate. They're in the same group in Orca's sidebar.`
   }[said] ?? (isTogether ? `They're in one group in Orca's sidebar, and have the folder ${home} for themselves.` : `They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. ${doubt}`)
   return { id, mark, mine, names, isTogether, isAsked: !isTogether && said === null, why }
 }

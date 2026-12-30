@@ -64,10 +64,12 @@ function byFolder({ path: a }, { path: b }) {
   return folderA === folderB ? (a < b ? -1 : 1) : folderA < folderB ? -1 : 1
 }
 
+const statusOf = ({ isUntracked, status }) => (isUntracked ? 'new' : { A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type' }[status] ?? 'changed')
+
 const outlineFile = (part, file, seen, view) => ({
   path: file.path,
   from: file.from,
-  status: file.isUntracked ? 'new' : { A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type' }[file.status] ?? 'changed',
+  status: statusOf(file),
   added: file.added,
   removed: file.removed,
   // The page asks for a patch again when this isn't the same anymore.
@@ -112,11 +114,11 @@ async function groupsOf(part, view, session) {
 
 /**
  * Adds how much of a file is ready for the next commit, as `git status` says it. With another name, it can have two lines
- * about that. And when its new name is staged, the line about that is the only one that says that the old one is gone.
+ * about that. And the line about a new name is the only one that says that the old one is gone.
  */
 function withStage({ files }) {
   const byName = new Map(files.map((file) => [file.path, file]))
-  const byOldName = new Map(files.filter(({ from, state }) => from && state.startsWith('R')).map((file) => [file.from, { ...file, isUnstaged: false }]))
+  const byOldName = new Map(files.filter(({ from, state }) => from && state.includes('R')).map((file) => [file.from, { ...file, isStaged: file.state[0] === 'R', isUnstaged: file.state[1] === 'R' }]))
   return (file) => {
     const lines = [...namesOf(file).map((name) => byName.get(name)), byOldName.get(file.path)].filter(Boolean)
     const staged = lines.find(({ isStaged }) => isStaged)
@@ -132,11 +134,15 @@ function withStage({ files }) {
  */
 async function halfOf(part, file, { half, isWhole }, session) {
   const look = session.lookAt(part.folder)
-  const found = look && (await looseFiles(look))
+  // When the page has the old name as a file of its own, it isn't part of this one.
+  const found = look && (await looseFiles(look, { withRenames: Boolean(file.from) }))
   const files = (half === 'staged' ? found?.staged : found?.unstaged) ?? []
   const names = new Set(namesOf(file))
   const its = files.find(({ path }) => path === file.path) ?? files.find((item) => namesOf(item).some((name) => names.has(name)))
-  return its ? patchOf(part, half === 'staged' ? { from: part.head ?? (await emptyTree(part.folder)), to: 'index' } : { from: 'index', to: null }, its, linesAround(isWhole)) : { text: '', isMissing: true }
+  if (!its) return { text: '', isMissing: true }
+  const range = half === 'staged' ? { from: part.head ?? (await emptyTree(part.folder)), to: 'index' } : { from: 'index', to: null }
+  // A file can be new when all of it counts, and only changed since it was staged.
+  return { ...(await patchOf(part, range, its, linesAround(isWhole))), status: statusOf(its) }
 }
 
 /**
