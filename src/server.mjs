@@ -102,7 +102,7 @@ async function placeAt(folder, session, patienceMs) {
   // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
   const around = repositoryAround(folder)
   const inGroup = around && (await projectOf(around))
-  if (inGroup?.isGroup) session.opened = around
+  if (inGroup?.isGroup) Object.assign(session, { opened: around, group: inGroup.id })
   else if (around && !(await reposIn(folder)).length) return null
   const { here, repos, isGroup, group, folder: home } = inGroup?.isGroup ? inGroup : await projectOf(folder)
   const mine = repos.filter(({ checkout }) => checkout)
@@ -158,7 +158,7 @@ function howToInGroup({ repos, group: { mine, home, folder } }) {
 
 When a task needs changes in more than one repository:
 1. Before you edit, create a branch in each repository that you change, with the same name in all of them. When this one is already on a branch for the task, that's the name. Only work on the main branch when the person wants that.
-   Somebody else can be at work in the folder of another repository. So look at it first, with git status. When it has files that aren't committed, or is on a branch that isn't its main one, leave it as it is, and make a worktree for your branch next to it.
+   When another repository is already on that branch, that's where this work goes on. Otherwise somebody else can be at work in its folder, so look at it first, with git status. When it has files that aren't committed, or is on a branch that isn't its main one, leave it as it is, and make a worktree for your branch next to it.
 ${REST}
 
 When you aren't allowed to read or write in the folder of another repository, ask the person for that. Don't look for a way around it.`
@@ -210,7 +210,7 @@ const TOOLS = [
     async run(said, session, { by, chat, remember }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), task: task && `task:${task.id}`, place: task && project.here, by, chat, checkouts: checkoutsIn(session) })
+      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), group: project.isGroup ? project.repos : null, task: task && `task:${task.id}`, place: task && project.here, by, chat, checkouts: checkoutsIn(session) })
       remember(id)
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
@@ -237,7 +237,7 @@ async function lookAgain(session, { withGitHub = true } = {}) {
   session.touchAll()
   // Somebody can have changed a group since the agent started.
   const { project } = await session.look({ isSure: true })
-  if (!project.repos.length) throw new Problem("This repository doesn't belong to a project with several repositories anymore, so there's nothing to say about the others. The person can change that in Orca's Monorepofy panel.")
+  if (session.group && project.id !== session.group) throw new Problem("This repository isn't in the same project anymore as when you started, so nothing here is about it. The person can change that in Orca's sidebar or in the Monorepofy panel. An agent that starts now knows how it is.")
   if (withGitHub) await session.askGitHub({ isUrgent: true })
   return session.found
 }

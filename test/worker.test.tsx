@@ -428,6 +428,17 @@ test('what somebody starts in one workspace of a group is what all of them show'
   await worker.request('summarize', { workspaceId: 'identity:1', at: job!.at })
   assert.equal(asked[0].folder, other)
   assert.match(asked[0].prompt, /^- api, in [^\n]+\/api"?: 1 commit on main/m)
+  // The review of a change with several of them is in the workspace that's open.
+  for (const path of [mine, other]) git(path, 'switch', '-qc', 'stores')
+  commit(mine, { 'stores.js': 'x\n' }, 'Stores')
+  write(other, 'stores.js', 'y\n')
+  const [change] = (await seenFrom('identity:1')).view!.changes
+  await worker.request('openReview', { workspaceId: 'identity:1', id: change.id, parts: [] })
+  assert.deepEqual([change.repos, worker.host.callsOf('editor.open').at(-1)], [['api', 'web'], { workspaceId: 'identity:1', path: '.orca/monorepofy/Review.monorepofy' }])
+  const { text } = { text: read(other, '.orca/monorepofy/Review.monorepofy') }
+  assert.deepEqual((await worker.request('review.load', { text, view: 'all' }) as any).parts.map((part: any) => [part.repo, part.groups[0].files.map(({ path }: any) => path)]), [['api', ['stores.js']], ['web', ['stores.js']]])
+  remove(`${other}/stores.js`)
+  for (const path of [mine, other]) git(path, 'switch', '-q', 'main')
   await worker.request('forget', { workspaceId: 'identity:1' })
   assert.equal((await seenFrom('identity:0')).job, null)
 
@@ -482,6 +493,27 @@ test('a button does nothing in a repository that is not in the group anymore', a
   answer = null
   await assert.rejects(worker.request('act', await wish('pull')), /Orca doesn't say right now which repositories are in this group/)
   assert.equal(git(other, 'rev-parse', 'HEAD'), before)
+})
+
+test('no agent sums up what came into a repository that is not in the group anymore', async () => {
+  const { folder, web } = newShared()
+  const [api, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  const docs = newRepo(`${folder}/docs`)
+  let answer = orcaGroup([api, other], { id: 'summed' })
+  const asked: Asked[] = []
+  await open([api, docs], { projects: () => answer, openAgent: async (about) => (asked.push(about), { isAsked: true, name: 'Claude' }) })
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  const { at, summary } = await ended()
+  assert.equal(summary?.state, 'none')
+  answer = orcaGroup([api, docs], { id: 'summed', others: [other] })
+  await worker.request('group', { workspaceId, id: 'group:summed', mark: (await worker.request('look', { isRefresh: true })).view!.group!.mark, isTogether: true })
+  // The one that's new in the group doesn't get it either.
+  for (const id of ['identity:0', 'identity:1']) {
+    await assert.rejects(worker.request('summarize', { workspaceId: id, at }), /Nobody knows this pull anymore/)
+    assert.equal((await worker.request('look', { workspaceId: id })).job?.summary ?? null, null)
+  }
+  assert.deepEqual(asked, [])
 })
 
 test('a button is only about the repository that the panel showed, also when another one has its name now', async () => {

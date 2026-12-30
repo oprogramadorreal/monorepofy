@@ -4,7 +4,7 @@ import { realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { groupWork, repoOf } from './changes.mjs'
 import { changedSince, filesFromBefore, isRunning, reposOf, runsWhere, spansOf, withoutFolder } from './collab.mjs'
-import { allDescriptions, isFor } from './descriptions.mjs'
+import { aboutThese, allDescriptions, isFor } from './descriptions.mjs'
 import { identityOf, isMoved } from './disk.mjs'
 import { hasCommits, isRepository, sinceLastCommit } from './git.mjs'
 import { askCommits, askPulls, gitHubRepo, learnHosts } from './github.mjs'
@@ -142,7 +142,8 @@ export class Session {
       ...unreadable
     ].map(({ folder, place }) => [keyOf(folder), { repo, folder, place }])))
     const described = Map.groupBy(allDescriptions(), isFor(project.folder, project.id, this.otherProjects()))
-    this.descriptions = described.get(true) ?? []
+    const ofThis = described.get(true) ?? []
+    this.descriptions = project.isGroup ? aboutThese(project.repos, ofThis) : ofThis
     // One runs in a folder of this project, or in a smaller one, and everything that it's about is this project's. Once a
     // task folder is gone, only what an agent described in there still says whose it was.
     const ours = new Set(this.places(this.isOurs).map(keyOf))

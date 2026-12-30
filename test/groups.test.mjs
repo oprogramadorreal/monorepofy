@@ -78,6 +78,8 @@ test('one change in a group is on the same branch in every repository, wherever 
   const [api, web] = ['api', 'web'].map((name) => newWorktree(join(folder, name), 'login'))
   git(join(folder, 'docs'), 'switch', '-qc', 'login')
   assert.deepEqual(checkoutsOf(await projectAt(api, known)), { api, docs: join(folder, 'docs'), lib: join(folder, 'lib'), web })
+  // Everybody has the same words for the same folder, so what's about one can be found from the others.
+  assert.deepEqual(checkoutsOf(await projectAt(web, known)), { api, docs: join(folder, 'docs'), lib: join(folder, 'lib'), web })
   // From a branch where everybody is, it's where Orca has them.
   assert.deepEqual(checkoutsOf(await projectAt(join(folder, 'api'), known)), Object.fromEntries(['api', 'docs', 'lib', 'web'].map((name) => [name, join(folder, name)])))
   // Another project can have one on a branch with the same name. That's its own work.
@@ -207,6 +209,44 @@ test("a group never goes on with what somebody said about the folder that it's i
   assert.deepEqual(allDescriptions().filter(({ project }) => project === folder).map(({ title, projectId }) => [title, projectId]).sort(), [['About the folder', null], ['About the group', 'group:later']])
 })
 
+test('nothing that somebody said about a repository is about another one with its name', async () => {
+  const folder = manyRepos('api', 'web')
+  const other = join(newFolder(), 'web')
+  newRepo(other)
+  for (const repo of [...at(folder, 'api', 'web'), other]) git(repo, 'switch', '-qc', 'login')
+  const talk = (web) => startServer(join(folder, 'api'), {}, { projects: async () => orcaGroup([join(folder, 'api'), web], { id: 'swapped' }) })
+  await sayAbout('group:swapped', true)
+  await talk(join(folder, 'web')).call('describe_change', { title: 'About the first one', repositories: [{ name: 'web', what: 'x' }] })
+  await talk(join(folder, 'web')).call('describe_change', { title: 'About both', repositories: [{ name: 'api', what: 'y' }] })
+  const second = talk(other)
+  assert.doesNotMatch(await second.call('changes'), /About the first one/)
+  await second.call('describe_change', { title: 'About the second one', repositories: [{ name: 'web', what: 'z' }] })
+  const said = allDescriptions().filter(({ projectId }) => projectId === 'group:swapped').map(({ title, repositories }) => [title, repositories.map(({ name, what }) => [name, what])]).sort()
+  assert.deepEqual(said, [['About both', [['api', 'y']]], ['About the first one', [['web', 'x']]], ['About the second one', [['web', 'z']]]])
+})
+
+test('an agent never goes on in another project than the one where it started', async () => {
+  const folder = manyRepos('api', 'docs', 'web')
+  let known = orcaGroup(at(folder, 'api', 'web'), { id: 'before' })
+  const { call } = startServer(join(folder, 'api'), {}, { projects: async () => known })
+  assert.match(await call('changes'), /web/)
+  known = [orcaProject(folder, { members: at(folder, 'api', 'docs') })]
+  // It asks Orca again once a minute, and right away when there's a group.
+  assert.match((await call('changes')).error, /isn't in the same project anymore as when you started/)
+  assert.match((await call('describe_change', { title: 'x', repositories: [{ name: 'api', what: 'x' }] })).error, /isn't in the same project anymore/)
+})
+
+test('a repository of a group that is inside of another one has a workspace of its own', async () => {
+  const folder = manyRepos('api')
+  const vendor = join(folder, 'api', 'vendor')
+  newRepo(vendor)
+  git(vendor, 'switch', '-qc', 'login')
+  commit(vendor, { 'a.js': 'x\n' }, 'Work')
+  const found = await openSession(join(folder, 'api'), {}, { projects: async () => orcaGroup([join(folder, 'api'), vendor], { id: 'inside' }) }).look()
+  const { changes: [change], detail } = viewOf(found, { open: { id: viewOf(found).changes[0].id } })
+  assert.deepEqual([change.isHere, detail.parts.map(({ root }) => root)], [false, [vendor]])
+})
+
 test('nothing happens in a repository that somebody took out of the group', async () => {
   const folder = manyRepos('api', 'docs', 'web')
   let known = orcaGroup(at(folder, 'api', 'docs', 'web'), { id: 'smaller' })
@@ -236,6 +276,11 @@ test('says before a switch that an agent in another repository can be at work th
   assert.deepEqual([one.confirm, one.ask.sure], ['Switch anyway', ['agent']])
   assert.equal(questionFor({ action: 'switch', isOne: true, sure: ['agent'] }, items, how), null)
   assert.equal(questionFor({ action: 'pull' }, items, how), null)
+  // When something comes in, it can also have read these files. Only somebody who pulls a single one knows which one that is.
+  const behind = [{ repo: 'web', to: null, standing: { ...standing, remote: 'origin', remotes: ['origin'], follows: { remote: 'origin', name: 'login' }, isIts: true, ahead: 0, behind: 1 } }]
+  const pull = questionFor({ action: 'pull' }, behind, how)
+  assert.deepEqual([pull.title, pull.confirm, pull.ask.sure], ['An agent is at work in api', 'Pull anyway', ['agent']])
+  assert.deepEqual([questionFor(pull.ask, behind, how), questionFor({ action: 'pull', isOne: true }, behind, how), questionFor({ action: 'pull' }, behind, { ...how, nearby: [] })], [null, null, null])
   // Saying yes to the plan is no answer to something that wasn't in it.
   const quiet = questionFor({ action: 'switch' }, items, { ...how, nearby: [] })
   assert.deepEqual([quiet.text, quiet.ask.sure], ['', ['plan']])
@@ -287,6 +332,7 @@ test('an agent in one repository of a group knows the others, and describes the 
   const [{ result: { instructions } }, { result: { tools } }] = await Promise.all([send('initialize', {}), send('tools/list')])
   assert.equal(tools.length, 3)
   assert.ok(instructions.startsWith(`This repository, api, is one of 4 Git repositories that belong together. The others are docs, lib, web (in ${web}). They're in ${folder}, each in the folder with its name, unless`), instructions)
+  assert.match(instructions, /When another repository is already on that branch, that's where this work goes on\./)
   const said = await call('changes')
   assert.match(said, /^# shop\n4 repositories\. Each one has a folder of its own, and you're in api\.\n/)
   assert.ok(said.includes(`web, on login, in ${web}: `) && !said.includes(`on login, in ${api}`), said)
@@ -316,7 +362,7 @@ test('an agent in one repository of a group knows the others, and describes the 
   const seenFrom = async (place, projects) => (await openSession(place, {}, { projects: async () => projects }).look()).changes.map(({ title }) => title)
   assert.ok((await seenFrom(join(folder, 'docs'), known)).includes('Sign in'))
   await sayAbout('group:shop', false)
-  assert.match((await call('changes')).error, /doesn't belong to a project with several repositories anymore/)
+  assert.match((await call('changes')).error, /isn't in the same project anymore as when you started/)
   assert.deepEqual((await startServer(api, {}, { projects: async () => known }).send('tools/list')).result.tools, [])
   await sayAbout('group:shop', true)
 })

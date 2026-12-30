@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { after } from 'node:test'
 import { identityOf } from '../src/disk.mjs'
 import { lookAt, workOn } from '../src/git.mjs'
@@ -156,7 +156,7 @@ export function orcaProject(folder, { members = readdirSync(folder).map((name) =
  * The same when each of these is a project of its own there, and all of them are in one group. `others` are projects that
  * aren't in it.
  */
-export const orcaGroup = (folders, { id = 'shop', others = [] } = {}) => groupsIn([...folders, ...others].map((folder) => ({ name: basename(folder), folder, group: folders.includes(folder) ? id : null, isGit: true })), home)
+export const orcaGroup = (folders, { id = 'shop', others = [] } = {}) => groupsIn([...folders, ...others].map((folder) => ({ name: basename(folder), folder: resolve(folder), group: folders.includes(folder) ? id : null, isGit: true })), home)
 
 /** What Orca does for a new workspace in one of them: a worktree of only that one, in a folder far away. */
 export function newWorktree(repo, branch) {

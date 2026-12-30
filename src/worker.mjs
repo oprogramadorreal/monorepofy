@@ -184,7 +184,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     // GitHub takes a second or two. What's here is worth seeing before that.
     void askGitHub(session, isRefresh)
     const names = namesOf(all)
-    return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front) }
+    return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front, session) }
   }
 
   function remember({ id }, { project }) {
@@ -238,15 +238,19 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   // ---- Fetching, pulling and other branches ----------------------------------------------------
 
+  /** Whether everything that a pull brought is still in the group. An agent has nothing to look for in a repository that isn't. */
+  const isAllIn = (session, { results }) => broughtBy(results).every(({ folder }) => typeof session.repoAt(folder) === 'string')
+
   /**
    * What became of the last thing that somebody started in a workspace, as long as that's worth knowing. A workspace can
    * get another folder, and then it isn't about what's in there now. While it's going on, somebody has to be able to stop it.
    */
-  function jobIn({ id, path }) {
+  function jobIn({ id, path }, session = null) {
     const job = jobs.get(jobKeyOf(id))
     // In a group, somebody can see it from another repository than the one where it started.
     if (!job || (!job.isRunning && isMoved({ folder: groups.has(id) ? job.folder : path, identity: job.identity }))) return null
     const shown = jobView(job)
+    if (session && groups.has(id) && !isAllIn(session, job)) shown.summary = null
     return !job.isRunning && !shown.summary && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
 
@@ -319,8 +323,11 @@ export const workerWith = (cli, others = {}) => (orca) => {
   /** An agent reads everything that this pull brought. The commits are from the pull itself, so what happened since then doesn't matter. */
   orca.panels.handle('summarize', async ({ workspaceId, at }) => {
     const { front } = await localWorkspace(workspaceId)
+    // Somebody can have changed the group since the pull.
+    const now = groups.has(front.id) ? await lookFrom(front.path, { isSure: true }) : null
+    if (now) remember(front, now.found)
     const job = jobs.get(jobKeyOf(front.id))
-    if (job?.at !== at || !jobIn(front)?.summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, the workspace has another folder now, or Orca started the plugin again.")
+    if (job?.at !== at || !jobIn(front, now?.session)?.summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, the workspace has another folder now, or Orca started the plugin again.")
     // Somebody can press twice.
     if (job.summary?.state === 'opening') return jobView(job)
     const before = job.summary ?? NO_SUMMARY

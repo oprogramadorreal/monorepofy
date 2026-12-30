@@ -143,12 +143,19 @@ export function branchRows(branches, { branch, folder, home }, workspaces, origi
 const AT_WORK = 'An agent is at work here'
 
 /**
+ * Whether an agent in another repository of a group matters too, because it can be at work on these from there. Somebody who
+ * pulls only one knows which one that is.
+ */
+const asksNearby = ({ action, isOne }) => action === 'switch' || !isOne
+
+/**
  * What an agent that's at work has against it, right before it happens. Null when nobody minds, or when somebody said
  * yes to that. See `questionFor` for what's before that.
  * @param {'in' | 'around' | null} where Whether the agent is in this folder, or in one around it.
+ * @param {string[]} [nearby] The repositories of a group where one is at work.
  */
 export function objectionTo({ action, isOne = false, sure = [] }, where, nearby = []) {
-  if (!where && action === 'switch' && nearby.length && !sure.includes('agent')) return `An agent started to work in ${listed(nearby)} in the meantime, and it can be at work on this one too. Look at it, and press once more.`
+  if (!where && asksNearby({ action, isOne }) && nearby.length && !sure.includes('agent')) return `An agent started to work in ${listed(nearby)} in the meantime, and it can be at work on this one too. Look at it, and press once more.`
   const isNever = action === 'switch' && (where === 'in' || !isOne)
   if (!where || (sure.includes('agent') && !isNever)) return null
   return `An agent started to work here in the meantime. ${isNever ? "Wait until it's done." : 'Look at it, and press once more.'}`
@@ -167,9 +174,11 @@ const ask = (tone, title, text, more = {}) => ({ tone, title, text, moves: [], s
 export function questionFor({ action, isOne = false, sure = [] }, items, { isTask, agentsAt, nearby = [] }) {
   const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, folder: standing.folder, mark: standing.mark, ...(to && { to }), ...(remote !== undefined && { remote }) })) })
   if (action === 'pull') {
-    const hasAgent = items.some(({ standing }) => canPull(standing).state === 'ready' && agentsAt(standing.folder))
-    if (!hasAgent || sure.includes('agent')) return null
-    return ask('warning', AT_WORK, 'Pulling can change files that it has read already.', { confirm: 'Pull anyway', ask: again(['agent']) })
+    const ready = items.filter(({ standing }) => canPull(standing).state === 'ready')
+    const isHere = ready.some(({ standing }) => agentsAt(standing.folder))
+    const isNear = ready.length > 0 && nearby.length > 0 && asksNearby({ action, isOne })
+    if (!(isHere || isNear) || sure.includes('agent')) return null
+    return ask('warning', isHere ? AT_WORK : `An agent is at work in ${listed(nearby)}`, 'Pulling can change files that it has read already.', { confirm: 'Pull anyway', ask: again(['agent']) })
   }
   if (action !== 'switch') return null
   // Somebody can have said yes before there was an agent.

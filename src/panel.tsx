@@ -285,7 +285,7 @@ function Screen() {
   }
   if (where === undefined) return <Skeleton lines={6} label="Looking at every repository" />
   const why = whyNothing(where, found)
-  const nothing = found?.group && !found.group.isTogether && !found.project.repos ? <Apart group={found.group} /> : why && <EmptyState icon="layers" title={why.title} description={why.description} />
+  const nothing = found?.group && !found.group.isTogether && !found.project.repos ? <Stack gap="md"><Problems found={found} /><Apart group={found.group} /></Stack> : why && <EmptyState icon="layers" title={why.title} description={why.description} />
   const count = read(reviews)?.count ?? 0
   // What waits for somebody is the same in every workspace.
   return (

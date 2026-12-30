@@ -397,8 +397,13 @@ test('asks once whether a group belongs together, and somebody can change their 
   const world: World = { view: { project: { name: 'api', repos: 0, isTask: false, isMultiRepo: false }, changes: [], quiet: [], group: { ...group, isTogether: false, isAsked: true, why: 'Nobody can tell.' } } }
   await open(world)
   assert.ok(sees('Do these belong together?') && sees('Nobody can tell.') && sees('docs'))
+  // There's nothing else in the panel that could say why it didn't work.
+  world.refuse = "Orca doesn't say right now."
   await press('Show them together')
-  assert.deepEqual(asked('group'), [{ workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true }])
+  assert.ok(sees("Orca doesn't say right now.") && sees('Do these belong together?'))
+  world.refuse = undefined
+  await press('Show them together')
+  assert.deepEqual(asked('group').at(-1), { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true })
   world.view = { group, repositories: { ...all(inGroup), ownBranch: 'stores' } }
   await panel.post('changed', null)
   assert.ok(!sees('Do these belong together?') && sees('Change one'))
