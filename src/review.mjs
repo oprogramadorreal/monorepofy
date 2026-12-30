@@ -12,11 +12,12 @@ const MOST_FILES = 3000
 const MOST_COMMITS = 30
 
 /** The ways to look at a change, and when each one says something that the first one doesn't. */
+const isLoose = ({ uncommitted }) => uncommitted > 0
 const VIEWS = {
   all: ['All work', () => true],
-  committed: ['Committed', (part) => part.commits.length && part.uncommitted],
-  loose: ['Not committed', (part) => part.uncommitted],
-  pull: ['On GitHub', ({ pull, head, uncommitted }) => pull && (pull.head !== head || uncommitted)]
+  committed: ['Committed', (parts) => parts.some(({ commits }) => commits.length) && parts.some(isLoose)],
+  loose: ['Not committed', (parts) => parts.some(isLoose)],
+  pull: ['On GitHub', (parts) => parts.some((part) => part.pull && (part.pull.head !== part.head || isLoose(part)))]
 }
 
 /** The files that nobody reads line by line. The page keeps them closed. */
@@ -24,11 +25,10 @@ const UNREAD = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-l
 
 /**
  * @param {object} change
- * @param {{ view: string, session: object, names?: Map<string, string>, seen?: (part: object, file: object) => string }} context
+ * @param {{ view: string, session: object, names?: Map<string, string>, seen?: (part: object, file: object, way?: string) => string }} context
  */
 export async function outlineOf(change, { view, session, names, seen = () => 'new' }) {
-  const isThere = (id) => change.parts.some((part) => VIEWS[id][1](part))
-  const views = Object.keys(VIEWS).filter((id) => id === 'all' || isThere(id))
+  const views = Object.keys(VIEWS).filter((id) => VIEWS[id][1](change.parts))
   // It was there a moment ago, until somebody committed the rest.
   const shown = views.includes(view) ? view : 'all'
   let room = MOST_FILES
@@ -37,9 +37,8 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
     const { groups, problem } = await groupsOf(part, shown, session)
     const isLess = shown !== 'all' && !groups.length && !problem
     if (isLess) continue
-    const { files: _, moreFiles: __, ...about } = partView(part, change, { names, seen })
     parts.push({
-      ...about,
+      ...partView(part, change, { names, seen }),
       name: nameOf(part),
       source: part.source,
       into: part.into,
@@ -52,7 +51,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
       groups: groups.map(({ id, title, files }) => {
         const fits = [...files].sort(byFolder).slice(0, room)
         room -= fits.length
-        return { id, title, moreFiles: files.length - fits.length, files: fits.map((file) => outlineFile(part, file, seen)) }
+        return { id, title, moreFiles: files.length - fits.length, files: fits.map((file) => outlineFile(part, file, seen, shown)) }
       })
     })
   }
@@ -65,7 +64,7 @@ function byFolder({ path: a }, { path: b }) {
   return folderA === folderB ? (a < b ? -1 : 1) : folderA < folderB ? -1 : 1
 }
 
-const outlineFile = (part, file, seen) => ({
+const outlineFile = (part, file, seen, view) => ({
   path: file.path,
   from: file.from,
   status: file.isUntracked ? 'new' : { A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type' }[file.status] ?? 'changed',
@@ -73,8 +72,10 @@ const outlineFile = (part, file, seen) => ({
   removed: file.removed,
   // The page asks for a patch again when this isn't the same anymore.
   mark: contentOf(file),
-  seen: seen(part, file),
+  seen: seen(part, file, view),
   isLoose: Boolean(file.isLoose),
+  // What's staged of a file that's only partly that. It can become more while the file stays the same.
+  staged: file.staged ?? '',
   isFolded: UNREAD.test(file.path),
   note: file.isLinked ? 'link' : file.isConflict ? 'conflict' : file.isUndone ? 'undone' : file.isBinary ? 'binary' : file.isLarge ? 'large' : ''
 })
@@ -93,16 +94,12 @@ async function groupsOf(part, view, session) {
     groups.push(group('committed', '', range, await filesBetween(part, range)))
   } else if (view === 'loose' && part.uncommitted) {
     const look = session.lookAt(folder)
-    const found = look && (await looseFiles(look))
-    if (!found) return { groups, problem: `Git can't compare the files in ${part.repo}.` }
-    const from = head ?? (await emptyTree(folder))
-    // Other files can be loose in the same folder, from before the task.
-    const names = new Set(part.files.filter(({ isLoose }) => isLoose).flatMap(namesOf))
-    const isIts = (file) => namesOf(file).some((name) => names.has(name))
-    const [conflicts, staged, unstaged] = [found.conflicts, found.staged, found.unstaged].map((files) => files.filter(isIts))
-    if (conflicts.length) groups.push(group('conflicts', 'With conflicts', { from, to: null }, conflicts))
-    if (staged.length) groups.push(group('staged', 'Staged', { from, to: 'index' }, staged))
-    if (unstaged.length) groups.push(group('unstaged', groups.length ? 'Not staged' : '', { from: 'index', to: null }, unstaged))
+    if (!look || !part.loose) return { groups, problem: `Git can't compare the files in ${part.repo}.` }
+    // Each file is there once, with everything since the last commit. The panel has the same ones.
+    const range = { from: head ?? (await emptyTree(folder)), to: null }
+    const kinds = Map.groupBy(part.loose.map(withStage(look)), ({ stage }) => stage)
+    const titles = { conflicts: 'With conflicts', staged: 'Staged', partly: 'Partly staged', unstaged: kinds.size > 1 ? 'Not staged' : '' }
+    for (const [id, title] of Object.entries(titles)) if (kinds.has(id)) groups.push(group(id, title, range, kinds.get(id)))
   } else if (view === 'pull' && pull) {
     const look = session.lookAt(folder)
     const start = look && pull.isHere && (await startOfPull(look, pull.head, pull))
@@ -111,6 +108,31 @@ async function groupsOf(part, view, session) {
     groups.push(group('pull', '', range, await filesBetween(part, range)))
   }
   return groups.includes(null) ? { groups: groups.filter(Boolean), problem: `Git can't compare the files in ${part.repo}.` } : { groups }
+}
+
+/** Adds how much of a file is ready for the next commit, as `git status` says it. With another name, it can have two lines about that. */
+function withStage({ files }) {
+  const byName = new Map(files.map((file) => [file.path, file]))
+  return (file) => {
+    const lines = namesOf(file).map((name) => byName.get(name)).filter(Boolean)
+    const staged = lines.find(({ isStaged }) => isStaged)
+    if (lines.some(({ isConflict }) => isConflict)) return { ...file, stage: 'conflicts' }
+    if (!staged) return { ...file, stage: 'unstaged' }
+    return lines.some(({ isUnstaged, isNew }) => isUnstaged || isNew) ? { ...file, stage: 'partly', staged: staged.index.id } : { ...file, stage: 'staged' }
+  }
+}
+
+/**
+ * One half of a file that's partly staged: what's ready for the next commit, or what somebody did after that. The two
+ * together can look like nothing, when the second one takes back the first.
+ */
+async function halfOf(part, file, { half, isWhole }, session) {
+  const look = session.lookAt(part.folder)
+  const found = look && (await looseFiles(look))
+  const files = (half === 'staged' ? found?.staged : found?.unstaged) ?? []
+  const names = new Set(namesOf(file))
+  const its = files.find(({ path }) => path === file.path) ?? files.find((item) => namesOf(item).some((name) => names.has(name)))
+  return its ? patchOf(part, half === 'staged' ? { from: part.head ?? (await emptyTree(part.folder)), to: 'index' } : { from: 'index', to: null }, its, linesAround(isWhole)) : { text: '', isMissing: true }
 }
 
 /**
@@ -126,11 +148,15 @@ export async function findFile(change, { view, part: id, source, group: groupId,
   return { part, group, file }
 }
 
-/** What changed in one file of the page. */
+/** What changed in one file of the page. With `half`, only what's staged of it, or only what isn't, see `halfOf`. */
 export async function patchFor(change, asked, session) {
   const { part, group: { range }, file } = await findFile(change, asked, session)
   // Git takes along what isn't committed. Since the last look, it can have become part of something else.
   if (file.isLoose && (await isSwitched(part.folder, part.branch))) return { text: '', isMissing: true }
+  if (file.stage === 'partly' && ['staged', 'unstaged'].includes(asked.half)) return halfOf(part, file, asked, session)
   // When only a commit changes it, what else is on the disk isn't part of the work.
-  return patchOf(part, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, asked.isWhole ? 1_000_000 : 3)
+  return patchOf(part, range.to === null && !file.isLoose ? { ...range, to: part.head } : range, file, linesAround(asked.isWhole))
 }
+
+/** How many lines to show around each change. */
+const linesAround = (isWhole) => (isWhole ? 1_000_000 : 3)

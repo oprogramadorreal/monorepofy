@@ -2,7 +2,7 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -80,6 +80,15 @@ const pressTab = (name) => window.waitFor((wanted) => {
   found?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
   return found?.getAttribute('aria-selected') === 'true'
 }, name)
+/** Presses a file in one of the lists of a change. */
+const pressFile = (list, name) => window.waitFor((label, wanted) => {
+  const tree = [...document.querySelectorAll('[aria-label]')].find((item) => item.getAttribute('aria-label') === label)
+  const found = [...(tree?.querySelectorAll('*') ?? [])].find((item) => !item.children.length && item.textContent.trim() === wanted)
+  found?.click()
+  return Boolean(found)
+}, list, name).catch(async () => {
+  throw new Error(`Nobody can press ${name} in "${list}":\n${await window.run(() => document.querySelector('[role="tree"]')?.outerHTML ?? document.body.innerText)}`)
+})
 /** The terminals in a workspace. */
 const terminalsIn = (folder) => orca('terminal', 'list', '--worktree', `path:${folder}`).terminals.map(({ handle }) => handle)
 const standIn = join(plugin, 'demo/stand-in.mjs')
@@ -206,6 +215,45 @@ test('the panel shows it, and opens the review', async (t) => {
   await sees('1 of 3 viewed')
   shot('window.png', '--window')
   assert.deepEqual(review.errors, [])
+})
+
+test('a file that is committed and changed again has two lists to press it in, each with its own lines', async (t) => {
+  const [api, file] = [join(task, 'api'), 'src/again.js']
+  write(api, file, 'export const route = 1\nexport const isNew = true\n')
+  await sees("Commit what's left in api and web")
+  const [local, committed] = ['Not committed in api', 'Committed in api']
+  // The list of what's committed is closed at first. The one of shared comes before it.
+  await window.waitFor(() => {
+    const [, second] = [...document.querySelectorAll('button')].filter(({ textContent }) => textContent.trim() === 'Committed')
+    second?.click()
+    return Boolean(second)
+  })
+  const review = await connectTo(ORCA_PORT, ({ url }) => url.includes('/src/review/'))
+  t.after(() => review.close())
+  const added = (way, lines) => review.waitFor((wanted, words) => {
+    const part = [...document.querySelectorAll('.repo')].find((item) => item.querySelector('h2').textContent === 'api')
+    return document.querySelector('#views [aria-pressed=true]')?.textContent === wanted && JSON.stringify([...(part?.querySelectorAll('.code.added') ?? [])].map(({ textContent }) => textContent)) === JSON.stringify(words)
+  }, way, lines)
+  await pressFile(local, 'again.js')
+  await added('Not committed', ['export const isNew = true'])
+  shot('local-changes.png', '--window')
+  shot('change.png', '--panel', 'changes', '--width', '400')
+  await pressFile(committed, 'again.js')
+  await added('Committed', ['export const route = 1'])
+  // The first one is still selected there, and pressing it once more has to show it again.
+  await pressFile(local, 'again.js')
+  await added('Not committed', ['export const isNew = true'])
+  // While somebody looks, an agent goes on in a new folder. That's open too.
+  write(api, 'later/something.js', 'export const later = 1\n')
+  await sees('something.js')
+  rmSync(join(api, 'later'), { recursive: true })
+  await press('Only uncommitted (2)')
+  await added('Not committed', ['export const isNew = true'])
+  await press('Review all changes')
+  await added('All work', ['export const route = 1', 'export const isNew = true'])
+  assert.deepEqual(review.errors, [])
+  git(api, 'checkout', '-q', '--', file)
+  await sees("1 file isn't in a commit yet.")
 })
 
 test('it has an icon of its own in the sidebar, and its pictures in the settings', async () => {
@@ -534,10 +582,16 @@ test('when a group can be anything, it asks, and remembers the answer', async ()
   orca('repo', 'add', '--path', notes)
   request('look', { isRefresh: true })
   await sees('Do these belong together?')
-  await sees('Keep them apart')
+  await sees('Keep them separate')
   shot('group-question.png', '--panel', 'changes', '--width', '400')
   await press('Show them together')
   await lookFrom('web')
   await pressTab('Repositories')
+  await sees('Pull all 3')
+  // It's as easy to take back, and to say again.
+  await press('Show separately')
+  await sees('You chose to see web on its own.')
+  shot('group-separate.png', '--panel', 'changes', '--width', '400')
+  await press('Show them together')
   await sees('Pull all 3')
 })

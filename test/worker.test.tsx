@@ -69,6 +69,31 @@ test('opens a review of a change, and shows, marks and opens its files', async (
   assert.deepEqual(worker.refusals, [])
 })
 
+test('a file that somebody committed and changed again shows only the new lines where they are not committed', async () => {
+  const { folder, root } = newWork()
+  write(`${root}/api`, 'login.js', 'x\nagain\n')
+  await open([root, folder])
+  const look = async () => (await worker.request('look', { open: { id: card.id, parts: [] } })).view!.detail!
+  const [card] = (await worker.request('look', {})).view!.changes
+  const { uncommitted, parts: [api, web] } = await look()
+  const names = ({ files }: { files: { path: string; added: number }[] }) => files.map(({ path, added }) => `${path} +${added}`)
+  assert.deepEqual([uncommitted, names(api.loose), names(api.committed), names(web.loose), names(web.committed)], [2, ['login.js +1'], ['login.js +1'], ['form.js +1'], []])
+  assert.ok(!api.notes.some(({ text }) => /not committed/.test(text)), 'the list says it already')
+
+  await worker.request('openReview', { id: card.id, parts: [], view: 'loose', part: api.id, path: 'login.js' })
+  const text = read(root, 'api/.orca/monorepofy/Review.monorepofy')
+  assert.equal(JSON.parse(text).view, 'loose')
+  const patchIn = async (view: string, group: string) => ((await worker.request('review.patch', { text, view, part: api.id, group, path: 'login.js', isWhole: false })) as { text: string }).text.split('\n').filter((line) => /^[+-][^+-]/.test(line))
+  assert.deepEqual([await patchIn('loose', 'unstaged'), await patchIn('committed', 'committed'), await patchIn('all', 'all')], [['+again'], ['+x'], ['+x', '+again']])
+  // Whoever read only the new lines still has the commit in front of them.
+  await worker.request('review.mark', { text, view: 'loose', part: api.id, group: 'unstaged', path: 'login.js', isViewed: true })
+  const seen = async () => (({ loose, committed, size }) => [loose.files[0].seen, committed.files[0].seen, size.viewed])((await look()).parts[0])
+  assert.deepEqual(await seen(), ['viewed', 'new', 0])
+  await worker.request('review.mark', { text, view: 'committed', part: api.id, group: 'committed', path: 'login.js', isViewed: true })
+  assert.deepEqual(await seen(), ['viewed', 'viewed', 1])
+  assert.deepEqual(worker.refusals, [])
+})
+
 test('writes nothing when the workspace leads somewhere else than when somebody saw it', async () => {
   const [folder, theirs] = [manyRepos('api', 'web'), newRepo(`${newFolder()}/api`)]
   const api = orcaProject(folder).members[0].folder

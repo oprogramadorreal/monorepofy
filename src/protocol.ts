@@ -11,7 +11,12 @@ export type Note = { tone: Tone; text: string }
 /** `viewed` is how many files somebody has looked at, and `changedAgain` how many of those changed since. */
 export type Size = { files: number; added: number; removed: number; viewed: number; changedAgain: number }
 export type Pull = { number: number; url: string; title: string; label: string; tone: Tone }
-export type File = { path: string; status: string; added: number; removed: number; seen: 'new' | 'viewed' | 'changed'; isLoose: boolean }
+/** Its status is the letter that Git has for it, or undone when it's back to how it was and only the next commit would still change it. */
+export type File = { path: string; status: string; added: number; removed: number; seen: 'new' | 'viewed' | 'changed' }
+/** Some files of a repository. `more` is how many don't fit in the list, and a problem is why nobody knows them. */
+export type Files = { size: Size; files: File[]; more: number; problem: string }
+/** The ways to look at a change in the review: everything, or only what's committed, what isn't, or what's on GitHub. */
+export type Way = 'all' | 'committed' | 'loose' | 'pull'
 
 /** One change, in a few lines. */
 export type Card = {
@@ -25,6 +30,8 @@ export type Card = {
   way: string
   hasOrder: boolean
   size: Size
+  /** How many files aren't in a commit yet. */
+  uncommitted: number
   pulls: { all: number; merged: number }
   next: Next
   approval: Line | null
@@ -51,8 +58,9 @@ export type Part = {
   commits: number
   pull: Pull | null
   notes: Note[]
-  files: File[]
-  moreFiles: number
+  /** What isn't committed, against the last commit, and what is. A file that somebody committed and changed again is in both. */
+  loose: Files
+  committed: Files
 }
 
 export type Detail = Card & { why: string; reason: string; untouched: string[]; parts: Part[] }
@@ -221,8 +229,8 @@ declare module 'orca' {
   interface PluginRequests {
     /** Without an ID, it's the workspace in front. `open` is the change that the panel shows all of. */
     look: { input: { workspaceId?: string; open?: { id: string; parts: string[] }; isRefresh?: boolean }; output: { workspace: Workspace | null; view: View | null; job: Job | null; againInMs: number; reviews: Reviews; isForReviews: boolean } }
-    /** Shows a change in a tab, from the start or at one of its repositories or files. */
-    openReview: { input: { workspaceId?: string; id: string; parts: string[]; part?: string; path?: string }; output: null }
+    /** Shows a change in a tab, from the start or at one of its repositories or files. `view` is the way to look at it. */
+    openReview: { input: { workspaceId?: string; id: string; parts: string[]; view?: Way; part?: string; path?: string }; output: null }
     openWorkspace: { input: { root: string }; output: null }
     openSourceControl: { input: { workspaceId?: string; root?: string }; output: null }
     /** Fetches, pulls, or goes to another branch. The ID is the one of the workspace that the panel shows. */

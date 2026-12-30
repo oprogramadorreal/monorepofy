@@ -381,8 +381,8 @@ export function pullView(pull) {
   return { number: pull.number, url: pull.url, title: pull.title, label, tone: isHalfway(pull) ? 'neutral' : tone }
 }
 
-/** What to know about one repository, the most urgent first. */
-export function notesOf(part, parts) {
+/** What to know about one repository, the most urgent first. With `isListed`, the files that aren't committed are right below. */
+export function notesOf(part, parts, { isListed = false } = {}) {
   const { pull, busy, github } = part
   const notes = []
   const add = (tone, text) => notes.push({ tone, text })
@@ -393,7 +393,7 @@ export function notesOf(part, parts) {
   if (busy) add('warning', `In the middle of a ${busy}`)
   const waiting = [...waitsFor(part, parts), ...part.before]
   if (part.isMerged && waiting.length) add('warning', `Merged before ${placed(waiting)}`)
-  if (part.uncommitted) add('warning', `${plural(part.uncommitted, 'file')} not committed`)
+  if (part.uncommitted && !isListed) add('warning', `${plural(part.uncommitted, 'file')} not committed`)
   if (part.fromBefore.length) add('neutral', `${plural(part.fromBefore.length, 'file')} from before the task left out`)
   if (pull) {
     // Without its commits, this is all that anybody can say about them here.
@@ -463,14 +463,27 @@ export function whereOf({ place, isAway, isAside, isLost, isOver, task }, names 
 }
 
 /** How much one repository or a whole change has. `seen` says which files somebody has already looked at. */
-export function sizeOf(parts, seen = () => 'new') {
-  const files = parts.flatMap((part) => part.files.map((file) => seen(part, file)))
+export const sizeOf = (parts, seen = () => 'new') => totalOf(parts.flatMap(({ files }) => files), parts.flatMap((part) => part.files.map((file) => seen(part, file))))
+const totalOf = (files, states) => ({
+  files: files.length,
+  added: sum(files, ({ added }) => added),
+  removed: sum(files, ({ removed }) => removed),
+  viewed: states.filter((state) => state === 'viewed').length,
+  changedAgain: states.filter((state) => state === 'changed').length
+})
+
+/** How many files of a repository aren't committed, as its list has them. */
+const looseIn = ({ loose, uncommitted }) => loose?.length ?? uncommitted
+
+/** One half of what a repository adds: what's committed, or what isn't. The same file can be in both, with other lines. */
+function halfOf(part, way, seen = () => 'new') {
+  const files = part[way === 'loose' ? 'loose' : 'inCommits']
+  const states = (files ?? []).map((file) => seen(part, file, way))
   return {
-    files: files.length,
-    added: sum(parts, ({ files: all }) => sum(all, ({ added }) => added)),
-    removed: sum(parts, ({ files: all }) => sum(all, ({ removed }) => removed)),
-    viewed: files.filter((state) => state === 'viewed').length,
-    changedAgain: files.filter((state) => state === 'changed').length
+    size: totalOf(files ?? [], states),
+    files: (files ?? []).slice(0, LONGEST_LIST).map(({ path, status, added, removed, isUndone }, index) => ({ path, status: isUndone ? 'undone' : status, added, removed, seen: states[index] })),
+    more: Math.max(0, (files ?? []).length - LONGEST_LIST),
+    problem: files ? '' : `Git can't compare ${plural(part.uncommitted, 'file')} with the last commit.`
   }
 }
 
@@ -490,11 +503,8 @@ export function partView(part, change, { seen, names, project = null, withFiles 
     size: sizeOf([part], seen),
     commits: commitsIn(part),
     pull: part.pull && pullView(part.pull),
-    notes: notesOf(part, change.parts),
-    ...(withFiles && {
-      files: part.files.slice(0, LONGEST_LIST).map((file) => ({ path: file.path, status: file.status, added: file.added, removed: file.removed, seen: seen?.(part, file) ?? 'new', isLoose: Boolean(file.isLoose) })),
-      moreFiles: Math.max(0, part.files.length - LONGEST_LIST)
-    })
+    notes: notesOf(part, change.parts, { isListed: withFiles }),
+    ...(withFiles && { loose: halfOf(part, 'loose', seen), committed: halfOf(part, 'committed', seen) })
   }
 }
 
@@ -519,6 +529,7 @@ export function cardOf(change, { names, seen, now, project = null } = {}) {
     way: wayOf(change),
     hasOrder: change.hasOrder,
     size: sizeOf(parts, seen),
+    uncommitted: sum(parts, looseIn),
     pulls: { all: pullsIn(parts).length, merged: pullsIn(parts).filter(({ isMerged }) => isMerged).length },
     next: nextIn(nextOf(change, now), place, project),
     approval: approvalOf(change, now),
@@ -595,7 +606,7 @@ export function groupView({ id, mark, names, mine, folder, isTogether, said, str
     : "They don't have a folder of their own, so nobody can tell."
   const why = {
     together: "They're in one group in Orca's sidebar, and you said that they belong together.",
-    apart: `You said that ${mine} has nothing to do with ${listed(others)}, although they're in one group in Orca's sidebar.`
+    apart: `You chose to see ${mine} on its own. ${listed(others)} ${are(others)} in the same group in Orca's sidebar.`
   }[said] ?? (isTogether ? `They're in one group in Orca's sidebar, and have the folder ${home} for themselves.` : `They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. ${doubt}`)
   return { id, mark, mine, names, isTogether, isAsked: !isTogether && said === null, why }
 }
@@ -616,7 +627,7 @@ export function findChange({ changes, notOnABranch, project }, { id, parts = [] 
 /** How much isn't on a branch of its own in one repository, and where it is. */
 export function looseText(part, names = new Map()) {
   const where = part.branch ? `on ${part.branch}` : 'without a branch'
-  const what = [part.uncommitted && plural(part.uncommitted, 'file'), part.commits.length && plural(commitsIn(part), 'commit')].filter(Boolean)
+  const what = [part.uncommitted && `${plural(part.uncommitted, 'file')} not committed`, part.commits.length && plural(commitsIn(part), 'commit')].filter(Boolean)
   const { root, name, elsewhere } = part.place ?? {}
   const place = elsewhere ?? (root ? (names.get(root) ?? name) : null)
   return `${what.join(' and ')} ${where}${place ? `, in ${place}` : ''}${part.isFromBefore ? ', from before the task' : ''}`

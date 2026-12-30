@@ -209,9 +209,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
     return null
   })
 
-  orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
+  orca.panels.handle('openReview', async ({ workspaceId, id, parts, view, part, path }) => {
     const { front } = await localWorkspace(workspaceId)
-    const file = await writeTab(await seenFrom(front.path), { id, parts, part, path })
+    const file = await writeTab(await seenFrom(front.path), { id, parts, view, part, path })
     await orca.host.call('editor.open', { workspaceId: front.id, path: wayTo(file, front.path) })
     return null
   })
@@ -508,7 +508,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const { change, session } = await changeOf(text)
     const { part, file } = await findFile(change, asked, session)
     if (isViewed && mark !== undefined && mark !== contentOf(file)) throw new Problem('This file changed since you looked at it.')
-    await setViewed(part, [file], isViewed)
+    await setViewed(part, [file], isViewed, asked.view)
     tellEverybody()
     return null
   })

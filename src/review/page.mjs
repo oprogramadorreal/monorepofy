@@ -32,6 +32,14 @@ function ago(at) {
 let text = ''
 let outline = null
 let view = 'all'
+/** How somebody wants to look at it who pressed something in the panel. After that, it's up to whoever is on the page. */
+function viewIn(words) {
+  try {
+    return JSON.parse(words).view ?? view
+  } catch {
+    return view
+  }
+}
 /** The last press in the panel that this page has followed. */
 let followed = 0
 const files = new Map()
@@ -227,6 +235,9 @@ const NOTES = {
 }
 const STATUS = { new: 'new', added: 'new', deleted: 'deleted', renamed: 'renamed', copied: 'copied', type: 'changed its kind' }
 
+/** What there is to see of a file that's partly staged. */
+const HALVES = { '': 'All edits', staged: 'Staged', unstaged: 'Not staged' }
+
 /** With more lines than this, the rest waits for a press. */
 const MOST_LINES = 1500
 
@@ -240,12 +251,15 @@ class FileView {
     this.element.view = this
     this.isOpen = null
     this.isWhole = false
+    /** What to show of a file that's partly staged: 'staged', 'unstaged', or everything. */
+    this.half = ''
     this.patch = null
     this.loadedMark = null
   }
 
   update(file, part) {
-    const isNew = this.file?.mark !== file.mark
+    if (!file.staged) this.half = ''
+    const isNew = this.file?.mark !== file.mark || this.file.staged !== file.staged
     this.file = file
     this.isOnDisk = part.isOnDisk && file.status !== 'deleted' && view !== 'pull'
     // Something that somebody has already seen starts closed, and so does what nobody reads.
@@ -270,6 +284,8 @@ class FileView {
       seen === 'changed' ? el('span', { className: 'tag accent' }, 'changed since you viewed it') : '',
       el('span', {}, added ? el('ins', {}, `+${number(added)}`) : '', added && removed ? ' ' : '', removed ? el('del', {}, `−${number(removed)}`) : ''),
       el('span', { className: 'actions' },
+        this.isOpen && this.file.staged ? el('span', { className: 'switch', role: 'group', ariaLabel: `What to show of ${path}` },
+          Object.entries(HALVES).map(([half, words]) => el('button', { type: 'button', data: { 'aria-pressed': half === this.half }, on: { click: () => this.setHalf(half) } }, words))) : '',
         this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
         this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
         el('label', { className: 'viewed-box', title: 'Viewed. It comes back when the file changes again.' },
@@ -298,13 +314,13 @@ class FileView {
   }
 
   async load() {
-    const { file: { mark, path }, isWhole } = this
+    const { file: { mark, path, staged }, isWhole, half } = this
     seenSoon.unobserve(this.element)
-    const wanted = mark + isWhole
+    const wanted = [mark, staged, isWhole, half].join(' ')
     if (this.isLoading === wanted) return
     this.isLoading = wanted
     try {
-      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole }))
+      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole, half }))
       // It changed again meanwhile, or somebody wants to see more or less of it, and another answer is on its way.
       if (this.isLoading !== wanted) return
       this.loadedMark = mark
@@ -322,7 +338,7 @@ class FileView {
 
   draw() {
     const { hunks, notes, isBinary, isTooLarge, isLinked, isMissing } = this.patch
-    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
+    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [!this.half && NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
     const words = note || (hunks.length ? '' : this.file.status === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
     this.body.style.minHeight = ''
     this.body.replaceChildren(...[words && el('p', { className: 'file-note' }, words), hunks.length && drawDiff(hunks, languageOf(this.file.path))].filter(Boolean))
@@ -330,6 +346,12 @@ class FileView {
 
   setWhole(isNow) {
     this.isWhole = isNow
+    void this.load()
+  }
+
+  setHalf(half) {
+    this.half = half
+    this.drawHead()
     void this.load()
   }
 
@@ -557,6 +579,9 @@ if (isNarrow()) showFiles(false)
 
 orca.plugin.on('changed', () => text && void load())
 orca.document.onDidChange(({ content }) => {
+  const wanted = content.text === text ? view : viewIn(content.text)
+  if (wanted !== view) find('content').scrollTop = 0
+  view = wanted
   text = content.text
   void load()
 })

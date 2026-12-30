@@ -666,7 +666,7 @@ const describePiece = ({ repo, look, branch: { name, head }, place, slug, isChec
   isMixed: false,
   uncommitted: isCheckedOut ? look.files.length : 0,
   conflicts: isCheckedOut ? look.files.filter(({ isConflict }) => isConflict).length : 0,
-  /** The files that were there before a task, by its ID. And everything that isn't committed, against the last commit. */
+  /** The files that were there before a task, by its ID. And everything that isn't committed, against the last commit: null when Git can't say. */
   earlier: {},
   sinceHead: null,
   // Until GitHub answers, nobody knows whether there's a pull request.

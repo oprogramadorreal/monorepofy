@@ -269,8 +269,8 @@ export class Session {
       if (piece.uncommitted) {
         const look = this.lookAt(piece.folder)
         piece.earlier = await filesFromBefore(runs, look)
-        // A commit of the branch can have changed the same files.
-        if (piece.commits.length && Object.values(piece.earlier).some(({ length }) => length)) piece.sinceHead = await sinceLastCommit(look)
+        // A commit of the branch can have changed the same files. Without one, Git doesn't hear this question twice.
+        piece.sinceHead = await sinceLastCommit(look)
       }
       if (piece.slug) piece.github = this.answerAbout(piece, slugsOf(seen[index]), wanted)
       if (piece.pull && isOpen(piece.pull)) piece.alsoIn = this.alsoIn(piece, now)

@@ -42,7 +42,7 @@ test("a task only shows its own project, and nothing else from where its reposit
     return { said: report(found), asked: asked.sort(), isTask: found.changes.map(({ isHere }) => isHere) }
   }
   const { said, asked, isTask } = await lookWith([shop])
-  assert.match(said, /^# shop\n4 repositories\..*\n\n## In this workspace\n### login\n[^]*login\.js[^]*## Not on a branch yet\n- api: 1 file on main: notes\.txt/)
+  assert.match(said, /^# shop\n4 repositories\..*\n\n## In this workspace\n### login\n[^]*login\.js[^]*## Not on a branch yet\n- api: 1 file not committed on main: notes\.txt/)
   assert.doesNotMatch(said, /private/i)
   assert.deepEqual([asked, isTask], [['example/api', 'example/lib', 'example/tools', 'example/web'], [true]])
   // Orca didn't answer.

@@ -368,7 +368,7 @@ test('the list starts with what is here, and says which repositories nobody touc
   const view = viewOf(found)
   assert.deepEqual(view.changes.map(({ title, isHere }) => [title, isHere]), [['login', true], ['other', false]])
   assert.deepEqual(view.finished.map(({ repos }) => repos), [['api']])
-  assert.deepEqual(view.loose.map(({ repo, text }) => [repo, text]), [['docs', '2 files on main']])
+  assert.deepEqual(view.loose.map(({ repo, text }) => [repo, text]), [['docs', '2 files not committed on main']])
   assert.deepEqual(view.quiet, ['shared'])
 })
 

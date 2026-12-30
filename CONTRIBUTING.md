@@ -89,7 +89,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | File | What it does |
 | --- | --- |
 | `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the number in the status bar, the agents' server and the access it needs |
-| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/group.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, why a group belongs together, and what the tabs have in common |
+| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/group.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, what they say about a group, and what the tabs have in common |
 | `src/live.ts`, `src/worker.mjs` | What the panel knows and asks for, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `src/review/`, `src/review.mjs` | The page in the review tab, and what it shows. `src/tab.mjs` writes the file behind the tab |

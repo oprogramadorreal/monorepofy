@@ -1,19 +1,21 @@
 // Run with `orca plugin test .`: these need the panel runtime that Orca ships.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panelModule from '../src/panel'
-import type { Branch, Card, Detail, Group, Job, Part, Question, Repo, View } from '../src/protocol'
+import type { Branch, Card, Detail, File, Files, Group, Job, Part, Question, Repo, View } from '../src/protocol'
 
 const here = { id: 'identity:shop', name: 'shop', isOnThisComputer: true }
 const elsewhere = { id: 'identity:other', name: 'other', isOnThisComputer: true }
 const size = { files: 2, added: 5, removed: 1, viewed: 0, changedAgain: 0 }
 
 const card = (id: string, more: Partial<Card> = {}): Card => ({
-  id, title: `Change ${id}`, branch: 'stores', authors: ['Claude'], repos: ['api', 'web'], way: 'api → web', hasOrder: true, size, pulls: { all: 0, merged: 0 },
+  id, title: `Change ${id}`, branch: 'stores', authors: ['Claude'], repos: ['api', 'web'], way: 'api → web', hasOrder: true, size, uncommitted: 0, pulls: { all: 0, merged: 0 },
   next: { tone: 'warning', title: "Commit what's left in web", text: "1 file isn't in a commit yet.", inSourceControl: true, places: [], links: [] }, approval: null, place: { root: '/tasks/stores', name: 'stores' }, elsewhere: null, isHere: true, isFinished: false, changedAt: 1, ...more
 })
+const file = (path: string, added: number, removed: number, more: Partial<File> = {}): File => ({ path, status: 'M', added, removed, seen: 'new', ...more })
+const files = (...some: File[]): Files => ({ size: { ...size, files: some.length }, files: some, more: 0, problem: '' })
 const part = (repo: string, more: Partial<Part> = {}): Part => ({
   id: `${repo}\nstores\ntask:1`, repo, about: null, step: 1, purpose: `What ${repo} adds`, branch: 'stores', where: '', root: null, size, commits: 1, pull: null, notes: [{ tone: 'warning', text: `Something about ${repo}` }],
-  files: [{ path: 'src/a.ts', status: 'A', added: 4, removed: 0, seen: 'new', isLoose: false }, { path: 'README.md', status: 'M', added: 1, removed: 1, seen: 'viewed', isLoose: true }], moreFiles: 0, ...more
+  loose: files(), committed: files(file('src/a.ts', 4, 0, { status: 'A' }), file('README.md', 1, 1, { seen: 'viewed' })), ...more
 })
 const detail = (id: string, more: Partial<Detail> = {}): Detail => ({ ...card(id), why: 'Because people say store.', reason: 'Claude described them as one change.', untouched: ['docs'], parts: [part('api'), part('web', { step: 2 })], ...more })
 const repo = (name: string, more: Partial<Repo> = {}): Repo => ({ repo: name, branch: 'main', commit: null, mark: `mark-${name}`, folder: `/code/${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: 1, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more })
@@ -94,15 +96,60 @@ test('opens the review at the start, or at one file', async () => {
   await open({ details: { one: detail('one') } })
   await press('Change one')
   await press('Review all changes')
-  assert.equal(panel.find({ type: 'Tree' }), null, 'files only show when somebody wants to see them')
-  const [api] = panel.findAll({ type: 'Collapsible' })
-  await panel.toggle(api)
-  const files = { label: 'Files in api' }
-  await panel.selectItem(files, 'src/a.ts')
+  assert.ok(!panel.find({ type: 'Tree' }) && !sees('Not committed') && !sees(/^Only uncommitted/), 'what is committed only shows when somebody wants to see it')
+  await press('Committed')
+  const list = { label: 'Committed in api' }
+  await panel.selectItem(list, 'src/a.ts')
   // A folder only opens and closes.
-  await panel.selectItem(files, 'src/')
+  await panel.selectItem(list, 'src/')
   const parts = ['api\nstores\ntask:1', 'web\nstores\ntask:1']
-  assert.deepEqual(asked('openReview'), [{ workspaceId: here.id, id: 'one', parts }, { workspaceId: here.id, id: 'one', parts, part: parts[0], path: 'src/a.ts' }])
+  assert.deepEqual(asked('openReview'), [{ workspaceId: here.id, id: 'one', parts, view: 'all' }, { workspaceId: here.id, id: 'one', parts, view: 'committed', part: parts[0], path: 'src/a.ts' }])
+  await press('Committed')
+  assert.equal(panel.find({ type: 'Tree' }), null)
+  isClean()
+})
+
+test('tells what is not committed apart from what is, also in the same file', async () => {
+  const [api, web] = [part('api', { loose: files(file('src/a.ts', 2, 1)) }), part('web', { committed: files(), loose: files(file('b.ts', 9, 0)) })]
+  await open({ view: { changes: [card('one', { uncommitted: 2 })] }, details: { one: detail('one', { uncommitted: 2, parts: [api, web] }) } })
+  assert.ok(sees('2 not committed'), 'before somebody opens it')
+  await press('Change one')
+  assert.deepEqual(panel.findAll({ type: 'Tree' }).map(({ label }) => label), ['Not committed in api', 'Not committed in web'], 'these are open already')
+  await press('Committed')
+  await panel.selectItem({ label: 'Not committed in api' }, 'src/a.ts')
+  await panel.selectItem({ label: 'Committed in api' }, 'src/a.ts')
+  await press('Only uncommitted (2)')
+  assert.deepEqual(asked('openReview').map(({ view: way, part: id, path }) => [way, id, path]), [['loose', api.id, 'src/a.ts'], ['committed', api.id, 'src/a.ts'], ['loose', undefined, undefined]])
+  // Whoever closes one of them doesn't want it back when an agent writes the next file.
+  await press('Not committed')
+  await panel.post('changed', null)
+  assert.deepEqual(panel.findAll({ type: 'Tree' }).map(({ label }) => label), ['Committed in api', 'Not committed in web'])
+  isClean()
+})
+
+test('a folder that turns up while somebody looks is open, and one that they closed stays closed', async () => {
+  const withFiles = (...some: File[]) => ({ one: detail('one', { uncommitted: some.length, parts: [part('api', { loose: files(...some) })] }) })
+  const world: World = { details: withFiles(file('src/a.ts', 1, 0), file('lib/b.ts', 1, 0)) }
+  await open(world)
+  await press('Change one')
+  const list = { label: 'Not committed in api' }
+  // What the panel says is open. The stand-in for Orca only listens to that once.
+  const isOpen = () => panel.find(list)!.props.expanded
+  assert.deepEqual(isOpen(), ['src/', 'lib/'])
+  await panel.collapse(list, 'lib/')
+  world.details = withFiles(file('src/a.ts', 1, 0), file('lib/b.ts', 1, 0), file('test/c.ts', 1, 0))
+  await panel.post('changed', null)
+  assert.deepEqual(isOpen(), ['src/', 'test/'])
+  await panel.expand(list, 'lib/')
+  assert.deepEqual(isOpen(), ['src/', 'lib/', 'test/'])
+  isClean()
+})
+
+test('never calls something a local change that Git could not compare', async () => {
+  const problem = "Git can't compare 1 file with the last commit."
+  await open({ details: { one: detail('one', { uncommitted: 1, parts: [part('api', { loose: { ...files(), problem } })] }) } })
+  await press('Change one')
+  assert.ok(sees(problem) && !sees('Not committed') && sees('Committed'))
   isClean()
 })
 
@@ -407,10 +454,16 @@ test('asks once whether a group belongs together, and somebody can change their 
   world.view = { group, repositories: { ...all(inGroup), ownBranch: 'stores' } }
   await panel.post('changed', null)
   assert.ok(!sees('Do these belong together?') && sees('Change one'))
+  // Taking it back is one press, and at the top of both tabs.
+  assert.ok(panel.find({ role: 'button', text: 'Show separately' }))
   await goToRepositories()
-  await panel.toggle({ label: 'Why these belong together' })
-  await press('Keep them apart')
+  await press('Show separately')
   assert.deepEqual(asked('group').at(-1), { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: false })
+  world.view = { project: { name: 'api', repos: 0, isTask: false, isMultiRepo: false }, changes: [], quiet: [], group: { ...group, isTogether: false, isAsked: false, why: 'You chose to see api on its own.' } }
+  await panel.post('changed', null)
+  assert.ok(sees('You chose to see api on its own.') && !sees('Keep them separate'))
+  await press('Show them together')
+  assert.deepEqual(asked('group').at(-1), { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true })
   isClean()
 })
 
@@ -420,7 +473,11 @@ test('a repository with others inside of it still says that it is in a group', a
   await goToRepositories()
   assert.ok(sees('Pull all') && !sees('Pull all 3'))
   await panel.toggle({ label: 'Also in a group with docs, web' })
+  assert.ok(sees('Nobody can tell.'))
+  const answer = { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true }
   await press('Show them together')
-  assert.deepEqual(asked('group'), [{ workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true }])
+  // The same is at the top of both tabs, where the way back is too.
+  await press('Show with its group')
+  assert.deepEqual(asked('group'), [answer, answer])
   isClean()
 })
