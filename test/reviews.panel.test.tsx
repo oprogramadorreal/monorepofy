@@ -7,7 +7,7 @@ const here = { id: 'identity:shop', name: 'shop', isOnThisComputer: true }
 const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Order again', step: null, size: '2 files, +5 −1', isReadable: true, notes: [], ...more })
 const none = { state: 'none' as const, doing: '', agent: '', at: null, news: '', problem: '' }
 const request = (more: Partial<Request> = {}): Request => ({
-  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, way: 'api → web', reason: 'ana linked these as one change.', also: '', place: { id: 'here', name: 'shop', isHere: true }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
+  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, reason: 'ana linked these as one change.', also: '', place: { id: 'here', name: 'shop', isHere: true }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
 })
 const reviewsOf = (changes: Request[], more: Partial<Reviews> = {}): Reviews => ({ login: 'marta', at: 1, problem: null, isKnown: true, count: changes.length, more: 0, changes, ...more })
 const [claude, codex] = [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }]

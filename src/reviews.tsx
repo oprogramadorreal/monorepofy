@@ -80,8 +80,7 @@ function PullRequest({ pull, request }: { pull: Waiting; request: Request }) {
         <Link href={pull.url}>{`#${pull.number}`}</Link>
       </Row>
       {pull.title !== title && <Text size="xs">{pull.title}</Text>}
-      <Text size="xs" muted>{pull.size}</Text>
-      <Notes notes={pull.notes} />
+      <Notes notes={[{ tone: 'neutral', text: pull.size }, ...pull.notes]} />
     </Stack>
   )
 }
@@ -104,7 +103,7 @@ function Start({ request }: { request: Request }) {
 }
 
 function Change({ request }: { request: Request }) {
-  const { title, who, at, way, reason, also, place, pulls, review } = request
+  const { title, who, at, reason, also, place, pulls, review } = request
   return (
     <Box border radius="md" padding="sm" gap="sm">
       <Stack gap="xs">
@@ -113,7 +112,6 @@ function Change({ request }: { request: Request }) {
           <Text size="xs" muted>{who}</Text>
           <Ago at={at} />
         </Row>
-        {way && <Text size="xs" muted>{way}</Text>}
       </Stack>
       <Stack gap="sm">
         {pulls.map((pull) => <PullRequest key={pull.key} pull={pull} request={request} />)}

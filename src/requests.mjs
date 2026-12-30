@@ -127,7 +127,6 @@ export function requestView(change, { place, started, going }) {
     title,
     who: WHO[kind](change),
     at,
-    way: pulls.length > 1 ? wayOf(change) : '',
     reason: WHY[how](change),
     also: others.length ? `Also part of it, but not waiting for you: ${listed(others, 6)}.` : '',
     place: place && { id: place.id, name: place.name, isHere: place.isHere },

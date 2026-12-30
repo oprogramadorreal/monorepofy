@@ -173,7 +173,6 @@ export type Request = {
   title: string
   who: string
   at: number
-  way: string
   reason: string
   also: string
   /** Where an agent starts. Null when Orca has none of these repositories. */

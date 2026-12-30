@@ -397,7 +397,7 @@ test('somebody hears once that a change waits for them, while the panel is close
   await press('1 to review')
   await sees('Waiting for your review')
   await sees('Pick up an order in a store')
-  await sees('api → web')
+  await sees('2. web')
   shot('reviews.png', '--panel', 'changes', '--width', '400')
 })
 
