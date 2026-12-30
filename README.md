@@ -65,7 +65,7 @@ Some people add every repository to Orca on its own, and put the ones that belon
 
 - **You always see which ones belong together.** The panel says which repository you're in, and the **Repositories** tab lists all of them, yours first. The buttons say how many they're for, like **Pull all 7**. To pull only one, press it in the list.
 - **When it isn't sure, it asks you once.** It knows that a group is one project when its repositories have a folder for themselves. When other projects are in that folder too, the group can be anything, so the panel asks whether they belong together. Until you say yes, everything stays as it was. If you say no, it doesn't ask again.
-- **You can always change that.** Open **Why these belong together** at the end of the **Repositories** tab and press **Keep them apart**. To add a repository or take one out, move it in Orca's sidebar.
+- **You can always change that.** Open **Why these belong together** at the end of the **Repositories** tab and press **Keep them apart**. To add a repository or take one out, move it in Orca's sidebar. A group inside of another one counts on its own.
 - **The same branch name makes one change.** When a change needs a second repository, make a workspace with the same name there. You can go from each part of a change to its workspace.
 
 An agent starts in one repository and knows where the others are. Whether it can also write there is up to your settings for that agent, so it can ask you first.

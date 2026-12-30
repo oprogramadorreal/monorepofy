@@ -97,7 +97,8 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
  * any of this. A single repository can be in a group with others, and only Orca knows that.
  */
 async function placeAt(folder, session, patienceMs) {
-  const projectOf = async (opened) => (await Promise.race([session.projectOf(opened).catch(() => null), sleep(patienceMs, null, { ref: false })])) ?? (await projectAt(opened))
+  const isLate = sleep(patienceMs, null, { ref: false })
+  const projectOf = async (opened) => (await Promise.race([session.projectOf(opened).catch(() => null), isLate])) ?? (await projectAt(opened))
   // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
   const around = repositoryAround(folder)
   const inGroup = around && (await projectOf(around))
