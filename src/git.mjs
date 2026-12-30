@@ -817,7 +817,9 @@ export async function looseFiles(look, { withRenames = true } = {}) {
   if (!staged || !unstaged || !all || isMoved(look)) return null
   const pathsOf = (kind) => files.filter((file) => file[kind]).map(({ path }) => path)
   const withConflicts = new Set(pathsOf('isConflict'))
-  const isUnstaged = new Set(pathsOf('isUnstaged'))
+  // Only the line about a new name says that the old one is gone from the disk.
+  const oldNames = files.filter(({ from, state }) => from && state[1] === 'R').map(({ from: old }) => old)
+  const isUnstaged = new Set([...pathsOf('isUnstaged'), ...oldNames])
   // Against the index, Git compares these with both sides at once, and nobody can read that.
   const conflicts = [...withConflicts].map((path) => ({ ...(all.find((file) => file.path === path) ?? knownFile(path)), isConflict: true }))
   const changed = unstaged.filter((file) => !withConflicts.has(file.path) && namesOf(file).some((name) => isUnstaged.has(name)))

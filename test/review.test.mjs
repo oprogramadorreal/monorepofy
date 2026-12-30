@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { outlineOf, patchFor } from '../src/review.mjs'
@@ -152,6 +152,25 @@ test('a new name that is staged stays one, whatever comes after it', async () =>
   assert.deepEqual(loose.parts[0].groups.map(({ id, files }) => [id, files.map(({ from, path, status }) => [from, path, status])]), [['partly', [['app.js', 'login.js', 'renamed']]]])
   const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', 'login.js', { half })))
   assert.deepEqual([staged.status, added(staged), unstaged.status, added(unstaged)], ['renamed', [], 'changed', ['later']])
+})
+
+test('a staged file that gets another name on the disk is still there to compare', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    write(api, 'app.js', 'quite\nanother\ntext\n')
+    write(api, 'new.js', 'something\nthat is new\n')
+    git(api, 'add', '-A')
+    for (const [from, to] of [['app.js', 'moved.js'], ['new.js', 'newer.js']]) {
+      renameSync(join(api, from), join(api, to))
+      git(api, 'add', '-N', to)
+    }
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(listOf(loose), { view: 'loose', api: [['Partly staged', ['app.js deleted', 'new.js changed']], ['Not staged', ['moved.js added', 'newer.js added']]] })
+  const removed = ({ text }) => text.split('\n').filter((line) => /^-(?!--)/.test(line)).map((line) => line.slice(1))
+  for (const [path, lines] of [['app.js', ['quite', 'another', 'text']], ['new.js', ['something', 'that is new']]]) {
+    const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', path, { half })))
+    assert.deepEqual([added(staged), unstaged.status, added(unstaged), removed(unstaged)], [lines, 'deleted', [], lines])
+  }
 })
 
 test('who read all of the work did not read a commit that somebody took back since', async () => {

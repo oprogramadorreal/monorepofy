@@ -235,7 +235,10 @@ test('a file that is committed and changed again has two lists to press it in, e
   const added = (way, lines) => review.waitFor((wanted, words) => {
     const part = [...document.querySelectorAll('.repo')].find((item) => item.querySelector('h2').textContent === 'api')
     return document.querySelector('#views [aria-pressed=true]')?.textContent === wanted && JSON.stringify([...(part?.querySelectorAll('.code.added') ?? [])].map(({ textContent }) => textContent)) === JSON.stringify(words)
-  }, way, lines)
+  }, way, lines).catch(async () => {
+    const [page, panel] = await Promise.all([review, window].map((where) => where.run(() => document.body.innerText)))
+    throw new Error(`The review never had ${JSON.stringify(lines)} in "${way}", only this:\n${page}\n\nAnd in the window:\n${panel}`)
+  })
   await pressFile(local, 'again.js')
   await added('Not committed', ['export const isNew = true'])
   shot('local-changes.png', '--window')
