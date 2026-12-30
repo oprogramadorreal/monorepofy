@@ -363,7 +363,9 @@ const isAllEarlier = (piece, run) => !piece.commits.length && piece.uncommitted 
 /** A piece of work without the files that were there before the task. They're somebody else's. */
 function ownWork(piece, run) {
   const earlier = earlierIn(piece, run)
-  if (!earlier.length) return { ...piece, fromBefore: [] }
+  /** What isn't committed, against the last commit. The rest of `files` starts where the branch does. Null when Git can't say. */
+  const loose = piece.uncommitted ? piece.sinceHead : []
+  if (!earlier.length) return { ...piece, loose, fromBefore: [] }
   const names = new Set(earlier.flatMap(namesOf))
   const isTheirs = (file) => file.isLoose && namesOf(file).some((name) => names.has(name))
   const kept = piece.files.filter((file) => !isTheirs(file))
@@ -373,6 +375,7 @@ function ownWork(piece, run) {
   return {
     ...piece,
     files,
+    loose: loose && loose.filter((file) => !isTheirs(file)),
     fromBefore: (piece.sinceHead ?? piece.files).filter(isTheirs),
     uncommitted: piece.uncommitted - earlier.length,
     conflicts: piece.conflicts - earlier.filter(({ isConflict }) => isConflict).length,
@@ -381,7 +384,7 @@ function ownWork(piece, run) {
 }
 
 /** And those files, which are still as loose as they were. */
-const earlierWork = (part) => ({ ...separate(part, 'files from before'), how: null, task: null, pull: null, base: part.head, commits: [], otherCommits: [], inCommits: [], files: part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
+const earlierWork = (part) => ({ ...separate(part, 'files from before'), how: null, task: null, pull: null, base: part.head, commits: [], otherCommits: [], inCommits: [], files: part.fromBefore, loose: part.sinceHead && part.fromBefore, uncommitted: part.fromBefore.length, fromBefore: [], isFromBefore: true, isEmpty: false })
 
 /** What the lead of a running task described since that started, the last one first. */
 function saidBy(run, groups) {

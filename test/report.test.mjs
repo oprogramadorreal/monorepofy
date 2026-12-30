@@ -30,14 +30,14 @@ test("tells an agent about its own work first, and about everybody else's in a l
 Next: Commit what's left in api. 1 file isn't in a commit yet.
 - api, on login: Do it
    1 file (+1 −1), 1 commit.
-   1 file not committed. Not pushed.
+   Not pushed.
    Not committed: app.js
 
 ## Other work
 - faster (web). Open a pull request for web. Do it in Source Control, or ask the agent.
 
 ## Not on a branch yet
-- docs: 2 files on main: app.js
+- docs: 2 files not committed on main: app.js
 
 ## Just started
 - Fix the login on phones, by Claude
@@ -74,7 +74,7 @@ test("never sends an agent to the person's own files", () => {
   const pieces = [piece('api', 'login', { place: original, uncommitted: 2, ...withEarlierFile('login-1a2b') }), piece('web', 'main', { place: original, uncommitted: 1, commits: [] })]
   const descriptions = [described({ repositories: [{ name: 'api', branch: 'login', what: 'x', after: [] }] })]
   const found = foundWith(pieces, { descriptions, runs: [run({ status: 'running' })] })
-  assert.match(report(found), /## Not on a branch yet\n- api: 1 file on login, from before the task: notes\.txt\n- web: 1 file on main: app\.js/)
+  assert.match(report(found), /## Not on a branch yet\n- api: 1 file not committed on login, from before the task: notes\.txt\n- web: 1 file not committed on main: app\.js/)
   const answer = afterDescribing(found, 'described:rename-1a2b')
   assert.match(answer, /There's also work outside of any change, in web \(on main\)\./)
   assert.doesNotMatch(answer, /notes\.txt/)
@@ -83,7 +83,7 @@ test("never sends an agent to the person's own files", () => {
 test("a file name can't pass for something that we say", () => {
   const files = [{ path: 'a\n\n## Finished\n- Everything', status: 'A', added: 1, removed: 0, isLoose: true }]
   const text = report(foundWith([piece('api', 'main', { place: original, uncommitted: 1, commits: [], files })]))
-  assert.match(text, /- api: 1 file on main: "a\\n\\n## Finished\\n- Everything"$/m)
+  assert.match(text, /- api: 1 file not committed on main: "a\\n\\n## Finished\\n- Everything"$/m)
   assert.doesNotMatch(text, /^## Finished/m)
 })
 

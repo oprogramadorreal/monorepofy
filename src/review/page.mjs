@@ -32,6 +32,14 @@ function ago(at) {
 let text = ''
 let outline = null
 let view = 'all'
+/** How somebody wants to look at it who pressed something in the panel. After that, it's up to whoever is on the page. */
+function viewIn(words) {
+  try {
+    return JSON.parse(words).view ?? view
+  } catch {
+    return view
+  }
+}
 /** The last press in the panel that this page has followed. */
 let followed = 0
 const files = new Map()
@@ -225,7 +233,12 @@ const NOTES = {
   link: "There's a link on the way to this file, so what's behind it isn't shown here.",
   large: 'This file is too large to show here.'
 }
+/** With one of these, there are no lines to ask for. */
+const NOT_LOADED = ['binary', 'large', 'link']
 const STATUS = { new: 'new', added: 'new', deleted: 'deleted', renamed: 'renamed', copied: 'copied', type: 'changed its kind' }
+
+/** What there is to see of a file that's partly staged. */
+const HALVES = { '': 'All edits', staged: 'Staged', unstaged: 'Not staged' }
 
 /** With more lines than this, the rest waits for a press. */
 const MOST_LINES = 1500
@@ -240,12 +253,17 @@ class FileView {
     this.element.view = this
     this.isOpen = null
     this.isWhole = false
+    /** What to show of a file that's partly staged: 'staged', 'unstaged', or everything. */
+    this.half = ''
     this.patch = null
+    /** What the patch is about: how the file was then, and which half of it. */
     this.loadedMark = null
+    this.loadedHalf = ''
   }
 
   update(file, part) {
-    const isNew = this.file?.mark !== file.mark
+    if (!file.staged) this.half = ''
+    const isNew = this.file?.mark !== file.mark || this.file.staged !== file.staged
     this.file = file
     this.isOnDisk = part.isOnDisk && file.status !== 'deleted' && view !== 'pull'
     // Something that somebody has already seen starts closed, and so does what nobody reads.
@@ -270,16 +288,30 @@ class FileView {
       seen === 'changed' ? el('span', { className: 'tag accent' }, 'changed since you viewed it') : '',
       el('span', {}, added ? el('ins', {}, `+${number(added)}`) : '', added && removed ? ' ' : '', removed ? el('del', {}, `−${number(removed)}`) : ''),
       el('span', { className: 'actions' },
+        this.isOpen && this.file.staged ? el('span', { className: 'switch', role: 'group', ariaLabel: `What to show of ${path}` },
+          Object.entries(HALVES).map(([half, words]) => el('button', { type: 'button', data: { 'aria-pressed': half === this.half }, on: { click: () => this.setHalf(half) } }, words))) : '',
         this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
         this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
-        el('label', { className: 'viewed-box', title: 'Viewed. It comes back when the file changes again.' },
-          el('input', { type: 'checkbox', checked: seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
+        el('label', { className: 'viewed-box', title: this.half ? 'This is for all edits of the file, so go back to those first.' : 'Viewed. It comes back when the file changes again.' },
+          el('input', { type: 'checkbox', disabled: !this.canView(), checked: !this.half && seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
   }
 
-  canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.file.status)
+  /** Who only looks at one half hasn't read the file, and neither has anybody while its lines are still on their way. */
+  canView() {
+    if (this.half) return false
+    if (!this.isOpen) return true
+    return this.patch ? !this.loadedHalf && this.loadedMark === this.file.mark : NOT_LOADED.includes(this.file.note)
+  }
+
+  /** What Git says about the lines that are there: a new file can have been staged before, and only changed since then. */
+  statusNow = () => this.patch?.status ?? this.file.status
+
+  canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.statusNow())
 
   toggle(isNow = !this.isOpen) {
     this.isOpen = isNow
+    // One that's closed stands for all of it.
+    if (!isNow && this.half) Object.assign(this, { half: '', patch: null, isLoading: null })
     this.drawHead()
     if (!isNow) this.body.replaceChildren()
     else if (this.patch) this.draw()
@@ -290,7 +322,7 @@ class FileView {
   wait() {
     if (!this.isOpen) return this.body.replaceChildren()
     const { note, added, removed } = this.file
-    if (['binary', 'large', 'link'].includes(note)) return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
+    if (NOT_LOADED.includes(note)) return this.body.replaceChildren(el('p', { className: 'file-note' }, NOTES[note]))
     const lines = Math.min(40, added + removed + 6)
     this.body.replaceChildren(el('div', { className: 'is-waiting' }, el('p', { className: 'file-note' }, 'Loading…')))
     this.body.style.minHeight = `${lines * 20}px`
@@ -298,16 +330,17 @@ class FileView {
   }
 
   async load() {
-    const { file: { mark, path }, isWhole } = this
+    const { file: { mark, path, staged }, isWhole, half } = this
     seenSoon.unobserve(this.element)
-    const wanted = mark + isWhole
+    const wanted = [mark, staged, isWhole, half].join(' ')
     if (this.isLoading === wanted) return
     this.isLoading = wanted
     try {
-      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole }))
+      const answer = await inLine(() => ask('review.patch', { ...this.asked, path, isWhole, half }))
       // It changed again meanwhile, or somebody wants to see more or less of it, and another answer is on its way.
       if (this.isLoading !== wanted) return
       this.loadedMark = mark
+      this.loadedHalf = half
       this.patch = { ...answer, ...readPatch(answer.text), isBinary: answer.isBinary || readPatch(answer.text).isBinary }
       if (this.isOpen) this.draw()
       this.drawHead()
@@ -322,14 +355,21 @@ class FileView {
 
   draw() {
     const { hunks, notes, isBinary, isTooLarge, isLinked, isMissing } = this.patch
-    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
-    const words = note || (hunks.length ? '' : this.file.status === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
+    const note = isTooLarge ? NOTES.large : isBinary ? NOTES.binary : isLinked ? NOTES.link : isMissing ? "Git can't compare this file anymore." : [!this.half && NOTES[this.file.note], ...notes].filter(Boolean).join(' ')
+    const words = note || (hunks.length ? '' : this.statusNow() === 'renamed' ? 'Only its name changed.' : 'This file is empty.')
     this.body.style.minHeight = ''
     this.body.replaceChildren(...[words && el('p', { className: 'file-note' }, words), hunks.length && drawDiff(hunks, languageOf(this.file.path))].filter(Boolean))
   }
 
   setWhole(isNow) {
     this.isWhole = isNow
+    void this.load()
+  }
+
+  setHalf(half) {
+    if (half === this.half) return
+    this.half = half
+    this.drawHead()
     void this.load()
   }
 
@@ -497,6 +537,8 @@ function choose(item) {
 function follow({ part, path }) {
   if (!part) return true
   const file = path && [...files.values()].find((item) => item.asked.part === part && item.file.path === path)
+  // The list in the panel has all edits of it.
+  if (file) file.setHalf('')
   if (path) choose(file)
   else goTo(partElements.get(part))
   return Boolean(path ? file : partElements.has(part))
@@ -534,6 +576,8 @@ function press(event) {
     k: () => choose(list[index - 1]),
     v: () => {
       if (!current) return
+      if (current.half) return current.setHalf('')
+      if (!current.canView()) return
       const isViewed = current.file.seen !== 'viewed'
       void current.setViewed(isViewed)
       if (isViewed) choose([...list.slice(index + 1), ...list.slice(0, index)].find(({ file }) => file.seen !== 'viewed'))
@@ -557,6 +601,9 @@ if (isNarrow()) showFiles(false)
 
 orca.plugin.on('changed', () => text && void load())
 orca.document.onDidChange(({ content }) => {
+  const wanted = content.text === text ? view : viewIn(content.text)
+  if (wanted !== view) find('content').scrollTop = 0
+  view = wanted
   text = content.text
   void load()
 })

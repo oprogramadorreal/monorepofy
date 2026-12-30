@@ -105,7 +105,7 @@ test('in the original folder, work has to be on a branch before anybody can desc
   write(join(folder, 'web'), 'loose.js', 'x\n')
   const answer = await call('describe_change', { title: 'Call sellers stores', repositories: [{ name: 'api', what: 'x' }] })
   assert.match(answer, /There's also work outside of any change, in web \(on main\)/)
-  assert.match(await call('changes'), /## Not on a branch yet\n- web: 1 file on main: loose\.js/)
+  assert.match(await call('changes'), /## Not on a branch yet\n- web: 1 file not committed on main: loose\.js/)
 })
 
 test('knows which worktree has the work, when it is next to its repository', async () => {

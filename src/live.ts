@@ -1,7 +1,7 @@
 // What the panel knows, how it keeps up with the worker, and what its buttons ask for. What it looks like is in
 // panel.tsx and repositories.tsx.
 import { atom, on, plugin, read, set, update, type PanelContext } from 'orca'
-import type { Agent, Branch, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Wish, Workspace } from './protocol'
+import type { Agent, Branch, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Way, Wish, Workspace } from './protocol'
 
 /** Undefined until the first look. */
 export const workspace = atom<Workspace | null | undefined>(undefined)
@@ -9,8 +9,8 @@ export const view = atom<View | null>(null)
 export const tab = atom<string>('tab', 'changes', { persist: 'workspace' })
 /** The change that's open. Its parts are how to find it again when an agent gives it another name. */
 export const open = atom<{ id: string; parts: string[] } | null>('open', null, { persist: 'workspace' })
-/** The repositories whose files are showing. */
-export const unfolded = atom<string[]>([])
+/** The lists of files and the folders in them that somebody opened or closed, see `Half` in panel.tsx. The others are as they start. */
+export const folds = atom<Record<string, boolean>>({})
 /** The repository that's open in the second tab, its branches, and what somebody looks for in them. */
 export const openRepo = atom<string | null>('repo', null, { persist: 'workspace' })
 export const branches = atom<{ branches: Branch[]; more: number } | null>(null)
@@ -135,7 +135,7 @@ export function setup({ subscriptions, visible }: PanelContext) {
         place = here
         moves++
         set(isElsewhere, true)
-        set(unfolded, [])
+        set(folds, {})
         set(branches, null)
         set(search, '')
         set(question, null)
@@ -180,7 +180,7 @@ const here = () => (front ? { workspaceId: front } : {})
 
 export function show(change: { id: string } | null) {
   set(open, change && { id: change.id, parts: [] })
-  set(unfolded, [])
+  set(folds, {})
   void look()
 }
 
@@ -201,21 +201,36 @@ async function attempt(work: () => Promise<unknown>) {
   }
 }
 
-export const review = ({ id, parts }: Detail, more: { part?: string; path?: string } = {}) =>
-  attempt(() => plugin.request('openReview', { ...here(), id, parts: parts.map((part) => part.id), ...more }))
+/** What the review is about to open with. */
+let opening = ''
+
+/** Opens the review in one of its ways to look at a change, from the start or at one file. */
+export async function review({ id, parts }: Detail, view: Way, at: { part?: string; path?: string } = {}) {
+  const wanted = { ...here(), id, parts: parts.map((part) => part.id), view, ...at }
+  const what = JSON.stringify(wanted)
+  // A double click asks for the same file up to three times.
+  if (what === opening) return
+  opening = what
+  await attempt(() => plugin.request('openReview', wanted))
+  if (what === opening) opening = ''
+}
 
 export const goTo = (root: string) => attempt(() => plugin.request('openWorkspace', { root }))
 /** The one of a change, or of one repository in it. */
 export const openSourceControl = (place: { root: string } | null) => attempt(() => plugin.request('openSourceControl', { ...here(), ...(place && { root: place.root }) }))
 
-/** Somebody says whether the repositories of the group belong together. */
-export const sayTogether = (isTogether: boolean) => attempt(async () => {
+/** Somebody says whether the repositories of the group belong together, or takes that back. */
+export async function sayTogether(isTogether: boolean) {
   const [where, group] = [read(workspace), read(view)?.group]
-  if (!where || !group) return
-  await plugin.request('group', { workspaceId: where.id, id: group.id, mark: group.mark, isTogether }, { timeoutMs: 110_000 })
-  set(openRepo, null)
-  await look()
-})
+  if (!where || !group || isOff()) return
+  set(isAsking, true)
+  await attempt(async () => {
+    await plugin.request('group', { workspaceId: where.id, id: group.id, mark: group.mark, isTogether }, { timeoutMs: 110_000 })
+    set(openRepo, null)
+    await look()
+  })
+  set(isAsking, false)
+}
 
 export function refresh() {
   isUrgent = true

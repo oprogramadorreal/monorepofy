@@ -123,11 +123,17 @@ export async function startDemo({ root, port = 0 }) {
   workerWith({ projectsInOrca: async () => [project], openPanel() {} }, { ask })(orca)
 
   /** Looks once more, because pull requests come a little later. */
-  async function review({ repo, path } = {}) {
+  async function review({ view, repo, path } = {}) {
     await handlers.get('look')({})
     const [{ id }] = (await handlers.get('look')({})).view.changes
-    const { detail } = (await handlers.get('look')({ open: { id } })).view
-    await handlers.get('openReview')({ id, parts: [], ...(repo && { part: detail.parts.find((part) => part.repo === repo).id, path }) })
+    const partNow = async () => (await handlers.get('look')({ open: { id } })).view.detail.parts.find((part) => part.repo === repo)
+    let part = await partNow()
+    // Nobody can press a file before the panel has it in that list, and what just changed takes a moment.
+    for (const end = Date.now() + 20_000; part?.[view] && !part[view].files.some((file) => file.path === path); part = await partNow()) {
+      if (Date.now() > end) throw new Error(`The panel never had ${path} in "${view}".`)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    await handlers.get('openReview')({ id, parts: [], view, ...(part && { part: part.id, path }) })
   }
   await review()
 

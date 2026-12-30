@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { outlineOf, patchFor } from '../src/review.mjs'
@@ -39,12 +40,38 @@ test('shows a change in every repository, as a whole and by how far it got', asy
   assert.deepEqual(all.parts.flatMap(({ groups }) => groups[0].files).map(({ isLoose, isFolded }) => [isLoose, isFolded]), [[true, false], [false, false], [true, false], [true, true]])
   // A repository without anything in a view isn't in it.
   assert.deepEqual(listOf(await outline('committed')), { view: 'committed', api: [['committed', ['app.js changed', 'src/login.js added']]] })
-  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js changed']], ['Not staged', ['app.js changed', 'src/new.js new']]], web: [['unstaged', ['package-lock.json new']]] })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Partly staged', ['app.js changed']], ['Not staged', ['src/new.js new']]], web: [['unstaged', ['package-lock.json new']]] })
   assert.deepEqual(added(await patch('all', 'api', 'all', 'app.js')), ['on disk'])
   assert.deepEqual(added(await patch('committed', 'api', 'committed', 'app.js')), ['committed'])
-  assert.deepEqual(added(await patch('loose', 'api', 'staged', 'app.js')), ['staged'])
-  assert.deepEqual(added(await patch('loose', 'api', 'unstaged', 'app.js')), ['on disk'])
+  const { text } = await patch('loose', 'api', 'partly', 'app.js')
+  assert.match(text, /^-committed$/m, 'only what came after the last commit')
+  assert.deepEqual(added({ text }), ['on disk'])
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'app.js', { half: 'staged' })), ['staged'])
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'app.js', { half: 'unstaged' })), ['on disk'])
   assert.equal((await patch('all', 'api', 'all', 'app.js', { isWhole: true })).text.split('\n').filter((line) => /^ /.test(line)).length, 9)
+})
+
+test('what somebody staged and then took back is still there to see', async () => {
+  const { api, outline, patch } = await newReview(({ api: folder }) => {
+    write(folder, 'app.js', APP.replace('one', 'staged'))
+    git(folder, 'add', 'app.js')
+    write(folder, 'app.js', APP)
+  })
+  const { parts: [{ groups: [{ id, files: [file] }] }] } = await outline('loose')
+  assert.deepEqual([id, file.path, file.note, file.added, file.removed], ['partly', 'app.js', 'undone', 0, 0])
+  assert.deepEqual([added(await patch('loose', 'api', 'partly', 'app.js')), added(await patch('loose', 'api', 'partly', 'app.js', { half: 'staged' })), added(await patch('loose', 'api', 'partly', 'app.js', { half: 'unstaged' }))], [[], ['staged'], ['one']])
+  // The page has to notice when only that is different, and nothing on the disk is.
+  assert.equal(file.staged, git(api, 'rev-parse', ':app.js'))
+})
+
+test('has a way to look at only the commits as soon as anything else is somewhere', async () => {
+  const { outline } = await newReview(({ api, web }) => {
+    commit(api, { 'login.js': 'x\n' })
+    write(web, 'form.js', 'x\n')
+  })
+  assert.deepEqual((await outline('all')).views.map(({ id }) => id), ['all', 'committed', 'loose'])
+  assert.deepEqual(listOf(await outline('committed')), { view: 'committed', api: [['committed', ['login.js added']]] })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', web: [['unstaged', ['form.js new']]] })
 })
 
 test('only gives what is in the list', async () => {
@@ -68,6 +95,95 @@ test('shows a file with conflicts against the branch, and not both sides at once
   const { text } = await patch('loose', 'api', 'conflicts', 'app.js')
   assert.match(text, /^@@ -1,4 \+1,8 @@$/m)
   assert.deepEqual(added({ text }), ['<<<<<<< HEAD', '=======', 'theirs', '>>>>>>> theirs'])
+})
+
+test('a file with conflicts stays one of its own, also when a new one has its text', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'rm', '-q', 'app.js')
+    commit(api, {}, 'Take it out')
+    git(api, 'switch', '-qc', 'other', 'main')
+    commit(api, { 'app.js': `${APP}eleven\n` }, 'Add a line')
+    assert.throws(() => git(api, 'merge', '-q', 'login'))
+    write(api, 'copy.js', `${APP}eleven\n`)
+    git(api, 'add', 'copy.js')
+    rmSync(join(api, 'app.js'))
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(listOf(loose), { view: 'loose', api: [['With conflicts', ['app.js deleted']], ['Staged', ['copy.js added']]] })
+  assert.deepEqual(loose.parts[0].groups.flatMap(({ files }) => files.map(({ note }) => note)), ['conflict', ''])
+  assert.equal((await patch('loose', 'api', 'conflicts', 'app.js')).text.split('\n').filter((line) => /^-(?!--)/.test(line)).length, 11)
+})
+
+test('the old name of a file is staged as soon as the new one is', async () => {
+  const { api, session, outline, patch } = await newReview(({ api: folder }) => {
+    git(folder, 'mv', 'app.js', 'changed.js')
+    write(folder, 'changed.js', 'quite\nanother\ntext\n')
+  })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted']], ['Partly staged', ['changed.js added']]] })
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'changed.js')), ['quite', 'another', 'text'])
+  // The old name is a file of its own here, so all of this one is new. It isn't empty.
+  const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', 'changed.js', { half })))
+  assert.deepEqual([staged.status, added(staged)], ['added', APP.trim().split('\n')])
+  assert.deepEqual([unstaged.status, added(unstaged)], ['changed', ['quite', 'another', 'text']])
+  // Somebody makes another one with the old name. Only that isn't staged.
+  write(api, 'app.js', `${APP}eleven\n`)
+  await session.look()
+  assert.deepEqual(listOf(await outlineOf(session.found.changes[0], { view: 'loose', session })), { view: 'loose', api: [['Partly staged', ['app.js changed', 'changed.js added']]] })
+})
+
+test('two files that are staged apart stay two, also when one gets the text of the other', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'rm', '-q', 'app.js')
+    write(api, 'other.js', 'quite\nanother\ntext\n')
+    git(api, 'add', 'other.js')
+    write(api, 'other.js', APP)
+  })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted']], ['Partly staged', ['other.js added']]] })
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'other.js', { half: 'staged' })), ['quite', 'another', 'text'])
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'other.js', { half: 'unstaged' })), APP.trim().split('\n'))
+})
+
+test('a new name that is staged stays one, whatever comes after it', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'mv', 'app.js', 'login.js')
+    write(api, 'login.js', APP.replace('one', 'later'))
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(loose.parts[0].groups.map(({ id, files }) => [id, files.map(({ from, path, status }) => [from, path, status])]), [['partly', [['app.js', 'login.js', 'renamed']]]])
+  const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', 'login.js', { half })))
+  assert.deepEqual([staged.status, added(staged), unstaged.status, added(unstaged)], ['renamed', [], 'changed', ['later']])
+})
+
+test('a staged file that gets another name on the disk is still there to compare', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    write(api, 'app.js', 'quite\nanother\ntext\n')
+    write(api, 'new.js', 'something\nthat is new\n')
+    git(api, 'add', '-A')
+    for (const [from, to] of [['app.js', 'moved.js'], ['new.js', 'newer.js']]) {
+      renameSync(join(api, from), join(api, to))
+      git(api, 'add', '-N', to)
+    }
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(listOf(loose), { view: 'loose', api: [['Partly staged', ['app.js deleted', 'new.js changed']], ['Not staged', ['moved.js added', 'newer.js added']]] })
+  const removed = ({ text }) => text.split('\n').filter((line) => /^-(?!--)/.test(line)).map((line) => line.slice(1))
+  for (const [path, lines] of [['app.js', ['quite', 'another', 'text']], ['new.js', ['something', 'that is new']]]) {
+    const [staged, unstaged] = await Promise.all(['staged', 'unstaged'].map((half) => patch('loose', 'api', 'partly', path, { half })))
+    assert.deepEqual([added(staged), unstaged.status, added(unstaged), removed(unstaged)], [lines, 'deleted', [], lines])
+  }
+})
+
+test('who read all of the work did not read a commit that somebody took back since', async () => {
+  const { session, outline } = await newReview(({ api: folder }) => {
+    commit(folder, { 'app.js': APP.replace('one', 'committed') }, 'Change it')
+    write(folder, 'app.js', APP)
+    git(folder, 'add', 'app.js')
+  })
+  const [part] = session.found.changes[0].parts
+  const seen = async (view) => (await outline(view, { seen: stateOf })).parts[0].groups[0].files.map(({ note, seen: state }) => [note, state])
+  assert.deepEqual(await seen('all'), [['undone', 'new']])
+  await setViewed(part, part.files, true)
+  assert.deepEqual([await seen('all'), await seen('committed'), await seen('loose')], [[['undone', 'viewed']], [['', 'new']], [['', 'new']]])
 })
 
 test('shows what a pull request has, when this computer has it too', async () => {
@@ -176,6 +292,6 @@ test('a file that was taken out of Git and is still there is one file', async ()
   assert.deepEqual(files.map(({ path, status, added: more, removed, note }) => [path, status, more, removed, note]), [['app.js', 'changed', 1, 1, ''], ['docs/guide.md', 'changed', 0, 0, 'undone']])
   assert.deepEqual(web.groups[0].files.map(({ path, status, added: more, removed }) => [path, status, more, removed]), [['app.js', 'changed', 1, 1]])
   assert.deepEqual([added(await patch('all', 'api', 'all', 'app.js')), added(await patch('all', 'web', 'all', 'app.js'))], [['ONE'], ['TWO']])
-  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted', 'docs/guide.md deleted']], ['Not staged', ['app.js new', 'docs/guide.md new']]], web: [['unstaged', ['app.js new']]] })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Partly staged', ['app.js changed', 'docs/guide.md changed']]], web: [['unstaged', ['app.js new']]] })
   assert.equal(git(api, 'status', '--porcelain').split('\n').length, 4)
 })

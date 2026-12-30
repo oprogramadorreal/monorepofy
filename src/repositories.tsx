@@ -4,7 +4,7 @@ import {
   Badge, Button, Callout, Collapsible, Heading, Input, List, ListItem, Progress, read, RelativeTime, Row, set, Skeleton,
   Stack, Text
 } from 'orca'
-import { AlsoInGroup, WhyTogether } from './group'
+import { AlsoInGroup, Top, WhyTogether } from './group'
 import { act, branches, forget, goTo, isOff, job, openRepo, question, search, show, showRepo, stop, summarize, tab } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
 import type { Action, Branch, Job, Question, Repo, Summary, View } from './protocol'
@@ -140,17 +140,11 @@ function Everyone({ found }: { found: View }) {
   const isListed = (row: Repo) => !row.isMine && !mates.includes(row)
   return (
     <Stack gap="md">
-      <Row justify="between">
-        <Stack gap="none">
-          <Heading level={2}>{found.project.name}</Heading>
-          <Text size="xs" muted>
-            {plural(rows.length, 'repository', 'repositories')}
-            {fetchedAt && <> · fetched <RelativeTime at={fetchedAt} muted /></>}
-            {unfetched > 0 && ` · ${unfetched < rows.length ? `${unfetched} ` : ''}not fetched yet`}
-          </Text>
-        </Stack>
-        <Refresh found={found} />
-      </Row>
+      <Top found={found}>
+        {plural(rows.length, 'repository', 'repositories')}
+        {fetchedAt && <> · fetched <RelativeTime at={fetchedAt} muted /></>}
+        {unfetched > 0 && ` · ${unfetched < rows.length ? `${unfetched} ` : ''}not fetched yet`}
+      </Top>
       <Problems found={found} />
       <Row gap="sm" wrap>
         <Button variant="solid" tone="accent" icon="download" disabled={isWaiting || rows.every(({ whyNoPull }) => whyNoPull)} onPress={() => wish('pull', rows, false)}>{group ? `Pull all ${rows.length}` : 'Pull all'}</Button>

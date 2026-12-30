@@ -67,7 +67,7 @@ gh workflow run pictures.yml
 gh run download --name pictures --dir images
 ```
 
-Look at them before you commit them: now and then, Orca draws its own window instead of the panel. That's also why nobody should do this on their own computer. The names of their projects would be in the picture.
+Look at them before you commit them: now and then, Orca draws its own window instead of the panel, and the script only sees that at the edge of a picture. That's also why nobody should do this on their own computer. The names of their projects would be in the picture.
 
 The sign in Orca's sidebar is the `path` of the panel in [orca-plugin.json](orca-plugin.json). If you change it, change [images/sign.svg](images/sign.svg) too, which the README shows.
 
@@ -89,7 +89,7 @@ An update that needs new access has to be approved again by everyone who uses th
 | File | What it does |
 | --- | --- |
 | `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the number in the status bar, the agents' server and the access it needs |
-| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/group.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, why a group belongs together, and what the tabs have in common |
+| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/group.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, what they say about a group, and what the tabs have in common |
 | `src/live.ts`, `src/worker.mjs` | What the panel knows and asks for, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `src/review/`, `src/review.mjs` | The page in the review tab, and what it shows. `src/tab.mjs` writes the file behind the tab |

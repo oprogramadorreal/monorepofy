@@ -2,7 +2,7 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -80,6 +80,29 @@ const pressTab = (name) => window.waitFor((wanted) => {
   found?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
   return found?.getAttribute('aria-selected') === 'true'
 }, name)
+/** Presses a file in one of the lists of a change. */
+const pressFile = (list, name) => window.waitFor((label, wanted) => {
+  const files = [...document.querySelectorAll('[aria-label]')].find((item) => item.getAttribute('aria-label') === label)
+  const found = [...(files?.querySelectorAll('*') ?? [])].find((item) => !item.children.length && item.textContent.trim() === wanted)
+  found?.click()
+  return Boolean(found)
+}, list, name).catch(async () => {
+  throw new Error(`Nobody can press ${name} in "${list}":\n${await window.run(() => document.body.innerText)}`)
+})
+/**
+ * Presses again when nothing happens, as a person would. Orca loses a press when the panel changes in the same moment. When
+ * the next one doesn't help either, something else is wrong.
+ */
+async function pressUntil(press, happens) {
+  await press()
+  try {
+    return await happens()
+  } catch (error) {
+    console.log(`A press did nothing: ${error.message.split('\n')[0]}`)
+  }
+  await press()
+  return happens()
+}
 /** The terminals in a workspace. */
 const terminalsIn = (folder) => orca('terminal', 'list', '--worktree', `path:${folder}`).terminals.map(({ handle }) => handle)
 const standIn = join(plugin, 'demo/stand-in.mjs')
@@ -206,6 +229,51 @@ test('the panel shows it, and opens the review', async (t) => {
   await sees('1 of 3 viewed')
   shot('window.png', '--window')
   assert.deepEqual(review.errors, [])
+})
+
+test('a file that is committed and changed again has two lists to press it in, each with its own lines', async (t) => {
+  const [api, file] = [join(task, 'api'), 'src/again.js']
+  const restore = () => git(api, 'checkout', '-q', '--', file)
+  t.after(restore)
+  write(api, file, 'export const route = 1\nexport const isNew = true\n')
+  await sees("Commit what's left in api and web")
+  const [local, committed] = ['Not committed in api', 'Committed in api']
+  // The list of what's committed is closed at first. The one of shared comes before it.
+  await window.waitFor(() => {
+    const [, second] = [...document.querySelectorAll('button')].filter(({ textContent }) => textContent.trim() === 'Committed')
+    second?.click()
+    return Boolean(second)
+  })
+  const review = await connectTo(ORCA_PORT, ({ url }) => url.includes('/src/review/'))
+  t.after(() => review.close())
+  const added = (way, lines) => review.waitFor((wanted, words) => {
+    const part = [...document.querySelectorAll('.repo')].find((item) => item.querySelector('h2').textContent === 'api')
+    return document.querySelector('#views [aria-pressed=true]')?.textContent === wanted && JSON.stringify([...(part?.querySelectorAll('.code.added') ?? [])].map(({ textContent }) => textContent)) === JSON.stringify(words)
+  }, way, lines).catch(async () => {
+    const [page, panel] = await Promise.all([review, window].map((where) => where.run(() => document.body.innerText)))
+    throw new Error(`The review never had ${JSON.stringify(lines)} in "${way}", only this:\n${page}\n\nAnd in the window:\n${panel}`)
+  })
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
+  shot('local-changes.png', '--window')
+  shot('change.png', '--panel', 'changes', '--width', '400')
+  // Somebody can want the same file again.
+  await pressUntil(() => press('Review all changes'), () => added('All work', ['export const route = 1', 'export const isNew = true']))
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
+  await pressUntil(() => pressFile(committed, 'again.js'), () => added('Committed', ['export const route = 1']))
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
+  // Pressing a folder closes it, and opens it again.
+  const shows = (isThere) => window.waitFor((label, wanted) => [...document.querySelector(`[aria-label="${label}"]`).querySelectorAll('*')].some((item) => !item.children.length && item.textContent.trim() === 'again.js') === wanted, local, isThere)
+  await pressUntil(() => pressFile(local, 'src'), () => shows(false))
+  await pressUntil(() => pressFile(local, 'src'), () => shows(true))
+  // While somebody looks, an agent goes on in a new folder. That's open too.
+  write(api, 'later/something.js', 'export const later = 1\n')
+  await sees('something.js')
+  rmSync(join(api, 'later'), { recursive: true })
+  await pressUntil(() => press('Only uncommitted (2)'), () => added('Not committed', ['export const isNew = true']))
+  await pressUntil(() => press('Review all changes'), () => added('All work', ['export const route = 1', 'export const isNew = true']))
+  assert.deepEqual(review.errors, [])
+  restore()
+  await sees("1 file isn't in a commit yet.")
 })
 
 test('it has an icon of its own in the sidebar, and its pictures in the settings', async () => {
@@ -520,8 +588,7 @@ test('the buttons are for all of a group, and the others are one press away', as
   assert.equal(git(join(market, 'docs'), 'rev-parse', 'HEAD'), git(theirs, 'rev-parse', 'HEAD'))
   shot('group-repositories.png', '--panel', 'changes', '--width', '400')
   await press('web')
-  await press('Open workspace')
-  await lookFrom('web')
+  await pressUntil(() => press('Open workspace'), () => lookFrom('web'))
   // What somebody started in one of them is what all of them show.
   assert.match(request('look').job.title, /^1 updated/)
 })
@@ -534,10 +601,16 @@ test('when a group can be anything, it asks, and remembers the answer', async ()
   orca('repo', 'add', '--path', notes)
   request('look', { isRefresh: true })
   await sees('Do these belong together?')
-  await sees('Keep them apart')
+  await sees('Keep them separate')
   shot('group-question.png', '--panel', 'changes', '--width', '400')
   await press('Show them together')
   await lookFrom('web')
   await pressTab('Repositories')
+  await sees('Pull all 3')
+  // It's as easy to take back, and to say again.
+  await press('Show separately')
+  await sees('You chose to keep web, api and docs separate.')
+  shot('group-separate.png', '--panel', 'changes', '--width', '400')
+  await press('Show them together')
   await sees('Pull all 3')
 })

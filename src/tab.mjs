@@ -18,7 +18,8 @@ const IGNORE = `${OURS}*\n`
  * Says what the tab shows from now on. A tab that's open follows.
  * @param {{ folder: string, identity: string, checkouts: { folder: string, identity: string }[] }} at The folder of the
  *   workspace and the checkouts of its project, as somebody saw them last, see `isMoved`.
- * @param {{ id: string, parts: string[], part?: string, path?: string }} shown
+ * @param {{ id: string, parts: string[], view?: string, part?: string, path?: string }} shown `view` is for the page, which
+ *   looks at the change like that until somebody chooses another way.
  * @returns {Promise<string>} The file.
  */
 export async function writeTab(at, shown) {

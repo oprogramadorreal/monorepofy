@@ -1,7 +1,7 @@
 // The review page in a real browser, with the real worker behind it and real repositories.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { newFolder, read, write } from './helpers.mjs'
+import { git, newFolder, read, write } from './helpers.mjs'
 import { hasBrowser, openBrowser } from '../demo/browser.mjs'
 import { startDemo } from '../demo/serve.mjs'
 
@@ -92,6 +92,102 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
     await page.run(() => [...document.querySelectorAll('.file')].find((item) => item.textContent.includes('stock.ts')).querySelector('[title="Open this file in Orca"]').click())
     await page.waitFor(() => new Promise((resolve) => setTimeout(resolve, 300, true)))
     assert.deepEqual(demo.calls.at(-1), { name: 'editor.open', workspaceId: 'task', path: 'api/src/stock.ts' })
+  })
+
+  test('shows the lines of the list that somebody pressed a file in', async () => {
+    const [path, before] = ['src/stock.ts', read(demo.task, 'api/src/stock.ts')]
+    /** The one way to look at it, and the lines that are new there. */
+    const shown = () => page.run(() => {
+      const element = [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts'))
+      return { way: document.querySelector('#views [aria-pressed=true]').textContent, added: [...(element?.querySelectorAll('.code.added') ?? [])].map((cell) => cell.textContent), at: element && Math.round(element.getBoundingClientRect().top - document.getElementById('content').getBoundingClientRect().top) }
+    })
+    const isShown = (way) => page.waitFor((wanted) => document.querySelector('#views [aria-pressed=true]').textContent === wanted && [...document.querySelectorAll('.file')].some((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts') && item.querySelector('.code.added')), way)
+    write(demo.task, `api/${path}`, `${before}// Only just now.\n`)
+    await demo.review({ view: 'loose', repo: 'api', path })
+    await isShown('Not committed')
+    assert.deepEqual((await shown()).added, ['// Only just now.'])
+    await demo.review({ view: 'committed', repo: 'api', path })
+    await isShown('Committed')
+    const { added, at } = await shown()
+    assert.ok(added.length && !added.includes('// Only just now.') && Math.abs(at) < 2, 'the file is at the top, with what is committed')
+    // Whoever chooses something else on the page keeps that, whatever changes. Until they press a file in the panel again.
+    await press('All work')
+    await isShown('All work')
+    write(demo.task, `api/${path}`, `${before}// Only just now.\n// And once more.\n`)
+    await waitForText('// And once more.')
+    assert.equal((await shown()).way, 'All work')
+    await demo.review({ view: 'committed', repo: 'api', path })
+    await isShown('Committed')
+    await demo.review({ view: 'all' })
+    await isShown('All work')
+    write(demo.task, `api/${path}`, before)
+  })
+
+  test('has both halves of a file that is partly staged', async () => {
+    const [path, before] = ['api/src/stock.ts', read(demo.task, 'api/src/stock.ts')]
+    write(demo.task, path, `${before}// Ready.\n`)
+    git(`${demo.task}/api`, 'add', 'src/stock.ts')
+    write(demo.task, path, `${before}// Not ready.\n`)
+    await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
+    const has = (words) => page.waitFor((wanted) => {
+      const element = [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts'))
+      return JSON.stringify([...(element?.querySelectorAll('.code.added, .code.removed') ?? [])].map((cell) => cell.textContent)) === wanted
+    }, JSON.stringify(words))
+    // What Git says about the index can come a moment after the lines.
+    await page.waitFor(() => [...document.querySelectorAll('.group')].some(({ textContent }) => textContent === 'Partly staged'))
+    await has(['// Not ready.'])
+    await press('Staged')
+    await has(['// Ready.'])
+    // Who only looks at one half hasn't read the file.
+    const viewedBox = () => page.run(() => {
+      const box = [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts')).querySelector('.viewed-box input')
+      return [box.disabled, box.checked]
+    })
+    assert.deepEqual(await viewedBox(), [true, false])
+    // The list in the panel has all of its edits, so that's what pressing it there shows.
+    await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
+    await has(['// Not ready.'])
+    await page.waitFor(() => !document.querySelector('.viewed-box :disabled'))
+    assert.deepEqual(await viewedBox(), [false, false])
+    // Nobody has read what isn't there yet, however fast they press the key.
+    await press('Staged')
+    await has(['// Ready.'])
+    await page.run(() => {
+      const { request } = orca.plugin
+      window.asked = []
+      orca.plugin.request = async (name, input) => {
+        window.asked.push(name)
+        if (name === 'review.patch') await new Promise((resolve) => (window.letGo = resolve))
+        return request(name, input)
+      }
+      window.asBefore = () => {
+        orca.plugin.request = request
+        window.letGo()
+      }
+    })
+    for (let i = 0; i < 3; i++) await page.press('v')
+    assert.deepEqual([await textsOf('.file .switch [aria-pressed=true]'), await viewedBox()], [['All edits'], [true, false]])
+    assert.deepEqual(await page.run(() => window.asked.filter((name) => name === 'review.mark')), [])
+    await page.run(() => window.asBefore())
+    await has(['// Not ready.'])
+    await page.press('v')
+    const isViewed = (isIt) => page.waitFor((wanted) => [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts')).querySelector('.viewed-box input').checked === wanted, isIt)
+    await isViewed(true)
+    // That went on to the next file. Pressing this one opens it again, and then the key takes it back.
+    await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
+    await has(['// Not ready.'])
+    await page.waitFor(() => document.querySelector('[aria-current=true]').textContent.includes('stock.ts'))
+    await page.press('v')
+    await isViewed(false)
+    await press('Not staged')
+    await has(['// Ready.', '// Not ready.'])
+    // Somebody stages the rest, so there's nothing left to choose.
+    git(`${demo.task}/api`, 'add', 'src/stock.ts')
+    await page.run(() => void heard.changed())
+    await page.waitFor(() => !document.querySelector('.file .switch'))
+    await has(['// Not ready.'])
+    git(`${demo.task}/api`, 'reset', '-q', '--', 'src/stock.ts')
+    write(demo.task, path, before)
   })
 
   test('keeps up while somebody works without a break', async () => {

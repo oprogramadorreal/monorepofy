@@ -368,8 +368,22 @@ test('the list starts with what is here, and says which repositories nobody touc
   const view = viewOf(found)
   assert.deepEqual(view.changes.map(({ title, isHere }) => [title, isHere]), [['login', true], ['other', false]])
   assert.deepEqual(view.finished.map(({ repos }) => repos), [['api']])
-  assert.deepEqual(view.loose.map(({ repo, text }) => [repo, text]), [['docs', '2 files on main']])
+  assert.deepEqual(view.loose.map(({ repo, text }) => [repo, text]), [['docs', '2 files not committed on main']])
   assert.deepEqual(view.quiet, ['shared'])
+})
+
+test('the lists of a large change share the room that Orca has for them', () => {
+  const some = (count) => Array.from({ length: count }, (_, index) => ({ path: `${index}.js`, status: 'M', added: 1, removed: 0 }))
+  const listsOf = (...counts) => {
+    const pieces = counts.map(([loose, committed], index) => piece(`repo-${index}`, 'login', { place: task(), uncommitted: loose, sinceHead: some(loose), inCommits: some(committed) }))
+    return viewOf(foundWith(pieces), { open: { id: 'task:login', parts: [] } }).detail.parts.map((part) => [part.loose, part.committed].map((list) => list && [list.files.length, list.more]))
+  }
+  assert.deepEqual(listsOf([120, 100], [0, 50]), [[[100, 20], [100, 0]], [[0, 0], [50, 0]]], 'all of these fit')
+  // A long list only gets what the short ones leave, and none of them is cut for an empty one.
+  assert.deepEqual(listsOf([100, 100], [100, 4], [0, 0]), [[[82, 18], [82, 18]], [[82, 18], [4, 0]], [[0, 0], [0, 0]]])
+  const everyOne = (count) => [...new Set(listsOf(...Array.from({ length: count }, () => [9, 9])).map(String))]
+  assert.deepEqual(everyOne(30), ['4,5,4,5'])
+  assert.deepEqual(everyOne(31), [','], 'the review has them')
 })
 
 test('an open change stays open when an agent gives it a name', () => {

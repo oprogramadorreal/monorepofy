@@ -163,6 +163,8 @@ summary:hover { color: var(--orca-foreground); }
   background: var(--orca-card);
   box-shadow: 0 1px 0 var(--orca-border);
 }
+.file-head:has(.switch), .file-head:has(.switch) .actions { flex-wrap: wrap; }
+.file-head:has(.switch) .actions { flex: 0 1 auto; justify-content: flex-end; }
 .file.is-closed .file-head { border-radius: 8px; box-shadow: none; }
 .fold { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--orca-muted-foreground); }
 .fold:hover { background: var(--orca-accent); }
@@ -172,6 +174,7 @@ summary:hover { color: var(--orca-foreground); }
 .path .muted { font-weight: 400; }
 .actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
 .viewed-box { display: flex; align-items: center; gap: 5px; color: var(--orca-muted-foreground); cursor: pointer; white-space: nowrap; }
+.viewed-box:has(:disabled) { opacity: 0.5; cursor: default; }
 .viewed-box input { margin: 0; accent-color: var(--orca-primary); }
 .file-note { padding: 10px 14px; color: var(--orca-muted-foreground); }
 .is-waiting .file-note { opacity: 0; animation: appear 0.2s 0.4s forwards; }

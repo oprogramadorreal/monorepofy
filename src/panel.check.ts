@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Branch, Card, Detail, File, Group, Job, Named, Next, Note, Part, Repo, Repositories, Request, Reviews, Size, View, Waiting } from './protocol'
+import type { Branch, Card, Detail, File, Files, Group, Job, Named, Next, Note, Part, Repo, Repositories, Request, Reviews, Size, View, Waiting } from './protocol'
 
 const context = { workspaceId: 'identity:shop', branch: 'main', displayName: 'shop', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'shop', isOnThisComputer: true }
@@ -9,18 +9,25 @@ const at = Date.now()
 
 const size = (files: number, added: number, removed: number, more: Partial<Size> = {}): Size => ({ files, added, removed, viewed: 0, changedAgain: 0, ...more })
 const next = (tone: Next['tone'], title: string, text = '', more: Partial<Next> = {}): Next => ({ tone, title, text, inSourceControl: false, places: [], links: [], ...more })
-const file = (path: string, added: number, removed: number, more: Partial<File> = {}): File => ({ path, status: 'M', added, removed, seen: 'new', isLoose: false, ...more })
+const file = (path: string, added: number, removed: number, more: Partial<File> = {}): File => ({ path, status: 'M', added, removed, seen: 'new', ...more })
+/** One of the two lists of files in a repository. */
+const files = (...some: File[]): Files => ({ size: size(some.length, some.reduce((sum, { added }) => sum + added, 0), some.reduce((sum, { removed }) => sum + removed, 0)), files: some, more: 0, problem: '' })
 const pull = (number: number, repo: string, label = 'Open', tone: Next['tone'] = 'neutral') => ({ number, url: `https://github.com/example/${repo}/pull/${number}`, title: '', label, tone })
 const note = (tone: Note['tone'], text: string): Note => ({ tone, text })
 
 const card = (more: Partial<Card>): Card => ({
-  id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], way: 'shared → api → web', hasOrder: true, size: size(18, 412, 98),
+  id: 'one', title: 'Let customers order the same things again', branch: 'order-again', authors: ['Claude'], repos: ['shared', 'api', 'web'], way: 'shared → api → web', hasOrder: true, size: size(18, 412, 98), uncommitted: 0,
   pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, elsewhere: null, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
 })
 const part = (repo: string, more: Partial<Part>): Part => ({
   id: `${repo}\norder-again\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'order-again', where: '', root: null, size: size(4, 30, 2), commits: 2, pull: null, notes: [],
-  files: [file('src/order.ts', 24, 0, { status: 'A' }), file('src/order.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('package.json', 1, 1)], moreFiles: 0, ...more
+  committed: files(file('src/order.ts', 22, 0, { status: 'A' }), file('src/order.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('package.json', 1, 1)), loose: files(), ...more
 })
+/** All of it is committed, and it's more than anybody has to see here. */
+const adds = (...much: [number, number, number]) => ({ size: size(...much), committed: { ...part('any', {}).committed!, size: size(...much) } })
+/** What two of them add. Each one says how much of it isn't committed. */
+const inApi = { loose: files(file('src/export/csv.ts', 11, 3), file('src/export/csv.test.ts', 18, 0)), committed: files(file('src/export/csv.ts', 46, 0, { status: 'A' }), file('src/export/index.ts', 2, 0, { status: 'A' }), file('src/routes.ts', 7, 1), file('package.json', 1, 1)) }
+const inWeb = { loose: files(file('src/orders/Export.tsx', 27, 0, { status: 'A' }), file('src/orders/List.tsx', 6, 2)), committed: files(file('src/orders/api.ts', 9, 0)) }
 
 const ready: Detail = {
   ...card({ size: size(18, 412, 98, { viewed: 6 }), approval: { tone: 'success', title: 'Approved by Codex', text: 'Exactly as it is now.' }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.', { links: [{ label: 'shared #41', url: 'https://github.com/example/shared/pull/41' }] }) }),
@@ -29,18 +36,18 @@ const ready: Detail = {
   untouched: ['docs'],
   parts: [
     part('shared', { step: 1, purpose: 'Says what it takes to order again', pull: pull(41, 'shared'), notes: [note('success', 'Checks passed'), note('success', 'Approved on GitHub')] }),
-    part('api', { step: 2, purpose: 'Puts an old order in the cart', size: size(9, 280, 71), pull: pull(187, 'api'), notes: [note('success', 'Checks passed'), note('warning', 'Needs a review'), note('neutral', 'Waits for shared')] }),
-    part('web', { step: 3, purpose: 'Shows the button next to each past order', size: size(5, 102, 25), pull: pull(266, 'web', 'Draft'), notes: [note('accent', 'Checks running'), note('neutral', 'Waits for api')] })
+    part('api', { step: 2, purpose: 'Puts an old order in the cart', ...adds(9, 280, 71), pull: pull(187, 'api'), notes: [note('success', 'Checks passed'), note('warning', 'Needs a review'), note('neutral', 'Waits for shared')] }),
+    part('web', { step: 3, purpose: 'Shows the button next to each past order', ...adds(5, 102, 25), pull: pull(266, 'web', 'Draft'), notes: [note('accent', 'Checks running'), note('neutral', 'Waits for api')] })
   ]
 }
 const early: Detail = {
-  ...card({ id: 'two', title: 'export-csv', branch: 'export-csv', authors: ['Codex'], repos: ['api', 'web'], way: 'api, web', hasOrder: false, size: size(7, 143, 12, { viewed: 3, changedAgain: 2 }), pulls: { all: 0, merged: 0 }, isHere: false, place: null, next: next('warning', "Commit what's left in web", "2 files aren't in a commit yet.", { inSourceControl: true }) }),
+  ...card({ id: 'two', title: 'export-csv', branch: 'export-csv', authors: ['Codex'], repos: ['api', 'web'], way: 'api, web', hasOrder: false, size: size(8, 124, 7, { viewed: 3, changedAgain: 1 }), uncommitted: 4, pulls: { all: 0, merged: 0 }, isHere: false, place: null, next: next('warning', "Commit what's left in api and web", "4 files aren't in a commit yet.", { inSourceControl: true }) }),
   why: '',
   reason: 'They only have a branch name in common, so this is a guess.',
   untouched: [],
   parts: [
-    part('api', { branch: 'export-csv', purpose: 'Add an export endpoint', where: 'In the original folder', notes: [note('neutral', 'Not pushed')] }),
-    part('web', { branch: 'export-csv', purpose: 'Add an export button', where: 'In the original folder', size: size(3, 40, 2), notes: [note('warning', '2 files not committed'), note('danger', 'Checks failed: test, lint')] })
+    part('api', { branch: 'export-csv', purpose: 'Add an export endpoint', where: 'In the original folder', size: size(5, 82, 5), ...inApi, notes: [note('neutral', 'Not pushed')] }),
+    part('web', { branch: 'export-csv', purpose: 'Add an export button', where: 'In the original folder', size: size(3, 42, 2), ...inWeb, notes: [note('danger', 'Checks failed: test, lint')] })
   ]
 }
 
@@ -80,12 +87,12 @@ const found: View = {
   group: null,
   changes: [
     card({}),
-    card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], way: early.way, hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, next: early.next, changedAt: at - 3 * HOUR }),
+    card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], way: early.way, hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, uncommitted: early.uncommitted, next: early.next, changedAt: at - 3 * HOUR }),
     card({ id: 'three', title: 'Sign in with a passkey', repos: ['api', 'web', 'docs'], way: 'api → docs, web', isHere: false, place: { root: '/tasks/passkeys', name: 'passkeys' }, size: size(31, 1204, 87, { viewed: 31 }), next: next('accent', 'In review, round 2 of 3'), approval: null, changedAt: at - 26 * HOUR }),
     card({ id: 'four', title: 'Faster search', repos: ['api', 'search'], way: 'search → api', isHere: false, place: { root: '/tasks/search', name: 'search' }, size: size(6, 90, 41), next: next('danger', 'Checks failed in api #44'), approval: { tone: 'warning', title: 'Changed after the approval', text: '' }, changedAt: at - 50 * HOUR })
   ],
   finished: [card({ id: 'five', title: 'New footer', repos: ['web'], way: 'web', isHere: false, isFinished: true, next: next('success', 'Merged'), place: null, changedAt: at - 90 * HOUR })],
-  loose: [{ id: 'loose:docs', repo: 'docs', text: '3 files on main', size: size(3, 12, 4) }],
+  loose: [{ id: 'loose:docs', repo: 'docs', text: '3 files not committed on main', size: size(3, 12, 4) }],
   waiting: [{ id: 'run', title: 'Fix the login on phones', text: 'Claude is on it. Nothing to see yet.', at }],
   quiet: ['mobile', 'infra'],
   older: [{ repo: 'web', branch: 'try-new-colors', at: at - 2000 * HOUR }],
@@ -106,9 +113,10 @@ const asGroup: Repositories = {
   ownBranch: 'order-again'
 }
 const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...found.project, name: 'api', repos: 0, isTask: false, isMultiRepo: false }, group: { id: 'group:work', mark: 'work', mine: 'api', names: ['api', 'docs', 'web'], isTogether: false, isAsked: true, why: "They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. clock and notes are in the same folder and aren't in the group, so nobody can tell.", ...more } })
+const KEPT: Partial<Group> = { isAsked: false, why: "You chose to keep api, docs and web separate. They're in the same group in Orca's sidebar." }
 const inGroup: Detail = {
   ...early, repos: ['api', 'web', 'shared'], way: 'shared → api → web', isHere: true,
-  next: next('warning', "Commit what's left in api and web", "3 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
+  next: next('warning', "Commit what's left in api and web", "4 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
   parts: [part('shared', { branch: 'export-csv', purpose: 'Say what a line looks like', where: 'In export-csv', root: '/worktrees/shared/export-csv', notes: [note('neutral', 'Not pushed')] }), ...early.parts.map((item) => (item.repo === 'web' ? { ...item, root: '/shop/web' } : { ...item, where: 'In this workspace' }))]
 }
 
@@ -147,6 +155,14 @@ export default defineCheck({
   empty: seeing(empty),
   'ready to merge': opened(ready),
   'still going': opened(early),
+  'nothing committed yet': opened({ ...early, size: size(4, 62, 5), parts: early.parts.map((item) => ({ ...item, commits: 0, committed: files(), size: item.loose!.size, notes: [] })) }),
+  'files that somebody has read': opened({ ...early, parts: early.parts.map((item) => ({ ...item, loose: { ...item.loose!, files: item.loose!.files.map((one, index) => ({ ...one, seen: index ? 'viewed' as const : 'changed' as const })) } })) }),
+  'a lot of files': opened({ ...early, size: size(1240, 48210, 9120), uncommitted: 1236, parts: [part('api', { branch: 'export-csv', where: 'In the original folder', size: size(1240, 48210, 9120), committed: inApi.committed, loose: { ...files(...Array.from({ length: 100 }, (_, index) => file(`src/generated/${'abcde'[index % 5]}/model-${index}.ts`, 40, 7))), size: size(1236, 48160, 9118), more: 1136 } })] }),
+  'a lot of repositories': opened({ ...early, uncommitted: 62, parts: Array.from({ length: 31 }, (_, index) => {
+    const { loose, committed, ...others } = part(`service-${index}`, { branch: 'export-csv', where: 'In the original folder', notes: [note('warning', '2 files not committed')] })
+    return others
+  }) }),
+  "files that Git can't compare": opened({ ...early, parts: early.parts.map((item) => ({ ...item, loose: { ...files(), problem: "Git can't compare 2 files with the last commit." } })) }),
   'something is more urgent than its review': opened({ ...early, next: next('warning', 'web is in the middle of a rebase', '2 files have conflicts.', { inSourceControl: true }), approval: { tone: 'accent', title: 'In review, round 1 of 3', text: 'Codex has the word.' } }),
   'in another project': opened(foreign),
   'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], way: '', parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
@@ -159,7 +175,9 @@ export default defineCheck({
   'the repositories of a group': second(asGroup, { group }),
   'another repository of a group': second(asGroup, { group, repo: 'shared' }),
   'a group that can be anything': seeing(apart()),
-  'a group that somebody keeps apart': seeing(apart({ isAsked: false, why: "You said that api has nothing to do with docs and web, although they're in one group in Orca's sidebar." })),
+  'a group that somebody keeps apart': seeing(apart(KEPT)),
+  'a repository with others inside, apart from its group': seeing({ ...found, project: { ...found.project, name: 'api', repos: 2, isTask: false, isMultiRepo: false }, group: apart(KEPT).group }),
+  'its repositories': second({ ...everyone, rows: [repo('api', { isMine: true }), repo('api/vendor/tax')] }, { group: apart(KEPT).group }),
   'repositories in a task': second({ ...everyone, rows: [repo('api', { ...elsewhere('order-again'), home: 'order-again', isHome: true, notes: [note('neutral', 'Not on a remote yet')] }), repo('web', { ...elsewhere('try-colors'), home: 'order-again' })], home: 'order-again', isTask: true, away: ['docs', 'infra', 'mobile', 'search', 'shared'] }),
   'repositories with other main branches': second({ ...everyone, rows: [...everyone.rows.slice(1), repo('old', { branch: 'master', home: 'master' }), repo('strange', { branch: 'x', home: null, isHome: false, follows: null })], home: null }),
   'while it pulls': second(everyone, { job: job({ isRunning: true, done: 3, tone: 'accent', title: 'Pulling 3 of 7', text: 'infra, mobile and shared' }) }),
