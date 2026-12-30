@@ -63,7 +63,11 @@ export const workerWith = (cli, others = {}) => (orca) => {
       if (isMine) void refresh(session)
     }
   })
-  const inbox = new Inbox({ tell: (news) => orca.host.call('notifications.show', news), changed: () => (countInStatusBar(), tellEverybody()), ask: others.askRequests })
+  const showNews = async (news) => {
+    const answer = await orca.host.call('notifications.show', news)
+    if (answer?.delivered === false) orca.log('Orca showed no notification, because they are off in its settings.')
+  }
+  const inbox = new Inbox({ tell: showNews, changed: () => (countInStatusBar(), tellEverybody()), ask: others.askRequests })
   stop = () => {
     watcher.close()
     inbox.stop()

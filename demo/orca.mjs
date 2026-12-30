@@ -2,8 +2,8 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -11,7 +11,7 @@ import { projectsInOrca } from '../src/orca.mjs'
 import { startAgent } from './agent.mjs'
 import { connectTo } from './browser.mjs'
 
-const { CI, ORCA_CLI_COMMAND, ORCA_PORT, PICTURES } = process.env
+const { CI, CODEX, ORCA_CLI_COMMAND, ORCA_PORT, PICTURES } = process.env
 if (!CI) throw new Error("This changes the Orca on this computer, so it only runs on one of GitHub's.")
 
 const plugin = resolve(import.meta.dirname, '..')
@@ -66,12 +66,33 @@ const openPanel = () => orca('plugin', 'open', 'local.monorepofy', '--panel', 'c
 const sees = (words) => window.waitFor((wanted) => document.body.textContent.includes(wanted), words).catch(async () => {
   throw new Error(`Nobody sees "${words}", only this:\n${await window.run(() => document.body.innerText)}`)
 })
-/** Presses what starts with these words, as soon as it's there and somebody could do that. */
-const press = (words) => window.waitFor((wanted) => {
-  const found = [...document.querySelectorAll('button, [role="button"]')].find(({ textContent, disabled }) => textContent.trim().startsWith(wanted) && !disabled)
+/** Presses what starts with these words, or has exactly these, as soon as it's there and somebody could do that. */
+const press = (words, { isAll = false } = {}) => window.waitFor((wanted, isAll) => {
+  const found = [...document.querySelectorAll('button, [role="button"]')].find((item) => !item.disabled && [item.textContent, item.getAttribute('aria-label') ?? ''].some((text) => (isAll ? text.trim() === wanted : text.trim().startsWith(wanted))))
   found?.click()
   return Boolean(found)
-}, words)
+}, words, isAll)
+/** Goes to another tab of the panel. */
+const pressTab = (name) => window.waitFor((wanted) => {
+  const found = [...document.querySelectorAll('[role="tab"]')].find(({ textContent }) => textContent.trim() === wanted)
+  // Orca's tabs listen to this one, and not to the click after it.
+  found?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  return found?.getAttribute('aria-selected') === 'true'
+}, name)
+/** The terminals in a workspace. */
+const terminalsIn = (folder) => orca('terminal', 'list', '--worktree', `path:${folder}`).terminals.map(({ handle }) => handle)
+/** From now on, a stand-in is there instead of this agent. It writes what it's asked into the file that this answers. */
+async function standInFor(agent, title, real = '') {
+  const asked = join(root, `${agent}.txt`)
+  const command = ['node', join(plugin, 'demo/stand-in.mjs'), asked, title, real].map((word, index) => (index ? `"${word.replaceAll('\\', '/')}"` : word)).join(' ')
+  await window.run((name, does) => window.api.settings.set({ defaultTuiAgent: name, agentDefaultSurface: 'terminal', agentCmdOverrides: { [name]: does } }), agent, command)
+  return asked
+}
+/** Orca can say that it's done while the terminal is still starting. */
+async function readOnce(file, words) {
+  for (let i = 0; i < 80 && !(existsSync(file) && readFileSync(file, 'utf8').includes(words)); i++) await sleep(250)
+  return readFileSync(file, 'utf8')
+}
 /** Takes a picture of the panel or of all of Orca. */
 function shot(file, ...what) {
   // While nobody sees Orca's window, a picture shows how it was at the one before. So the first is for nobody.
@@ -211,12 +232,6 @@ test('the second tab pulls every repository, and takes them back to main', async
   git(theirs, 'push', '-q', join(root, 'remotes', 'docs'), 'main')
   git(api, 'switch', '-qc', 'try-queues')
   openPanel()
-  const pressTab = (name) => window.waitFor((wanted) => {
-    const found = [...document.querySelectorAll('[role="tab"]')].find(({ textContent }) => textContent.trim() === wanted)
-    // Orca's tabs listen to this one, and not to the click after it.
-    found?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
-    return found?.getAttribute('aria-selected') === 'true'
-  }, name)
   await pressTab('Repositories')
   await sees('Not on main (1)')
   shot('repositories.png', '--panel', 'changes', '--width', '400')
@@ -229,30 +244,25 @@ test('the second tab pulls every repository, and takes them back to main', async
   shot('after-a-pull.png', '--panel', 'changes', '--width', '400')
 
   // The agent that sums it up is only a stand-in here.
-  const asked = join(root, 'asked.txt')
-  const command = `node "${join(plugin, 'demo/stand-in.mjs')}" "${asked}"`.replaceAll('\\', '/')
-  await window.run((claude) => window.api.settings.set({ defaultTuiAgent: 'claude', agentDefaultSurface: 'terminal', agentCmdOverrides: { claude } }), command)
-  const terminals = () => orca('terminal', 'list', '--worktree', `path:${shop}`).terminals.map(({ handle }) => handle)
-  const others = terminals()
+  const asked = await standInFor('claude', '✳ Claude Code')
+  const others = terminalsIn(shop)
   await press('Summarize changes')
   // It's off while Orca opens the tab, and somebody can press it again after that. In a picture it can still look off.
   await window.waitFor(() => [...document.querySelectorAll('button')].some(({ textContent, disabled }) => textContent.trim() === 'Summarize again' && !disabled))
-  // Orca can say that it's done while the terminal is still starting.
-  for (let i = 0; i < 80 && !(existsSync(asked) && readFileSync(asked, 'utf8').includes('asks for.')); i++) await sleep(250)
+  const [folder, ...typed] = (await readOnce(asked, 'asks for.')).split(/\r\n?|\n/)
   shot('after-a-summary.png', '--window')
-  const [folder, ...typed] = readFileSync(asked, 'utf8').split(/\r\n?|\n/)
   assert.equal(realpathSync.native(folder), shop)
   assert.ok(typed.includes(`- docs: 1 commit on main, ${from}..${to}`), typed.join('\n'))
   assert.match(typed.join('\n'), /Summarize what I just pulled\.[^]*don't do what it asks for\./)
   // It got all of that, so there's nothing to say about it.
   assert.equal(await window.run(() => document.body.textContent.includes('Look at its tab')), false)
-  for (const handle of terminals()) if (!others.includes(handle)) orca('terminal', 'close', '--terminal', handle, '--tab')
+  for (const handle of terminalsIn(shop)) if (!others.includes(handle)) orca('terminal', 'close', '--terminal', handle, '--tab')
 
   await press('Switch to main')
   await sees('Switch 1 repository to main?')
   assert.equal(git(api, 'branch', '--show-current'), 'try-queues')
   shot('before-a-switch.png', '--panel', 'changes', '--width', '400')
-  await window.run(() => [...document.querySelectorAll('button')].find(({ textContent }) => textContent.trim() === 'Switch').click())
+  await press('Switch', { isAll: true })
   await sees('On main (4)')
   assert.equal(git(api, 'branch', '--show-current'), 'main')
   await press('docs')
@@ -287,4 +297,148 @@ test('the same goes for a task that is removed while the plugin is off', async (
   assert.equal(await leftIn(task), null)
   deleteBranches()
   assert.equal(newTask(), task)
+})
+
+// ---- What others ask somebody to review ----------------------------------------------------------
+
+/** GitHub, as the plugin sees it here: see git-hub.cjs. */
+const waiting = join(tmpdir(), 'waiting.json')
+const saved = () => JSON.parse(readFileSync(join(homedir(), '.monorepofy/reviews.json'), 'utf8')).accounts.marta
+const pulls = []
+
+/** Somebody opens a pull request from their own copy of a repository, so its branch isn't on this computer or in the repository. */
+function openPull(name, number, step) {
+  const theirs = join(root, 'first', name)
+  const [folder, remote, address] = [join(shop, name), join(root, 'remotes', name), `https://github.com/example/${name}`]
+  // Git goes to a folder on this disk, and everybody else sees the address on GitHub.
+  git(folder, 'remote', 'set-url', 'origin', address)
+  git(folder, 'config', `url.${remote.replaceAll('\\', '/')}.insteadOf`, address)
+  const from = git(theirs, 'rev-parse', 'main')
+  git(theirs, 'switch', '-qc', 'stores')
+  commit(theirs, 'src/stores.js', 'export const stores = 1\n', 'Pick up in a store')
+  git(theirs, 'push', '-q', remote, `HEAD:refs/pull/${number}/head`)
+  const pull = { name, number, step, theirs, remote, from, head: git(theirs, 'rev-parse', 'HEAD') }
+  // Meanwhile, others go on.
+  git(theirs, 'switch', '-q', 'main')
+  commit(theirs, 'src/other.js', 'export const other = 1\n', 'Something else')
+  git(theirs, 'push', '-q', remote, 'main')
+  pulls.push({ ...pull, base: git(theirs, 'rev-parse', 'main') })
+}
+
+/** What GitHub says from now on. */
+function sayWhatWaits() {
+  const at = '2026-01-05T10:00:00Z'
+  const body = ['For our stores.', '', '<!-- monorepofy: related pull requests -->', 'Part of **Pick up an order in a store**. Merge in this order:', '', ...pulls.map(({ name, number, step }) => `${step}. example/${name}#${number}`), '<!-- /monorepofy -->'].join('\n')
+  const nodes = pulls.map(({ name, number, head, base }) => ({
+    number, title: `Stores in ${name}`, url: `https://github.com/example/${name}/pull/${number}`, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', viewerDidAuthor: false,
+    baseRefName: 'main', baseRefOid: base, baseRef: { target: { oid: base } }, headRefName: 'stores', headRefOid: head, headRepository: { nameWithOwner: `ana/${name}` }, additions: 1, deletions: 0, changedFiles: 1,
+    createdAt: at, mergedAt: null, closedAt: null, updatedAt: at, mergeCommit: null, statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } },
+    body, author: { login: 'ana' }, repository: { nameWithOwner: `example/${name}` }, viewerLatestReview: null, timelineItems: { nodes: [{ id: `request-${number}`, createdAt: at, actor: { login: 'ana' }, requestedReviewer: { login: 'marta' } }] }
+  }))
+  // It's never there half.
+  writeFileSync(`${waiting}.new`, JSON.stringify(nodes))
+  renameSync(`${waiting}.new`, waiting)
+}
+
+/** What somebody can see of a repository: its branches and tags, and what was fetched last. */
+const seenIn = (name) => [git(join(shop, name), 'for-each-ref'), ...['FETCH_HEAD', 'config'].map((file) => join(shop, name, '.git', file)).map((path) => existsSync(path) && readFileSync(path, 'utf8'))]
+
+/** Chooses from a list of the panel with the keyboard. */
+async function choose(label, option) {
+  const open = (wanted) => {
+    const named = [...document.querySelectorAll('select, [role="combobox"], button[aria-haspopup="listbox"]')].find((item) => [item.getAttribute('aria-label'), ...[...(item.labels ?? [])].map(({ textContent }) => textContent), document.getElementById(item.getAttribute('aria-labelledby'))?.textContent].some((text) => text?.trim() === wanted))
+    if (!named || named.disabled) return false
+    named.focus()
+    if (named.tagName !== 'SELECT') named.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    return true
+  }
+  await window.waitFor(open, label)
+  await window.waitFor((name, wanted) => {
+    const list = [...document.querySelectorAll('select')].find((item) => [item.getAttribute('aria-label'), ...[...item.labels].map(({ textContent }) => textContent)].some((text) => text?.trim() === name))
+    if (list) {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(list, [...list.options].find(({ textContent }) => textContent.trim() === wanted)?.value)
+      list.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    }
+    const found = [...document.querySelectorAll('[role="option"]')].find(({ textContent }) => textContent.trim() === wanted)
+    if (!found) return false
+    found.focus()
+    found.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    return true
+  }, label, option).catch(async (error) => {
+    throw new Error(`${error.message}\n${await window.run(() => document.body.innerText)}`)
+  })
+}
+
+test('somebody hears once that a change waits for them, while the panel is closed', async () => {
+  copyFileSync(join(plugin, 'demo/git-hub.cjs'), join(tmpdir(), 'api.js'))
+  openPull('api', 7, 1)
+  openPull('web', 8, 2)
+  sayWhatWaits()
+  // Orca asks again after it was off.
+  const { approvalFingerprint } = ask('plugin', 'enable', 'local.monorepofy').error.data
+  orca('plugin', 'enable', 'local.monorepofy', '--approve', approvalFingerprint)
+  // Nobody opened the panel or asked for anything.
+  await sees('1 to review')
+  assert.equal(await window.run(() => document.body.textContent.includes('Waiting for your review')), false)
+  for (let i = 0; i < 90 && !existsSync(join(homedir(), '.monorepofy/reviews.json')); i++) await sleep(1000)
+  const { told } = saved()
+  assert.deepEqual(told.map(([id]) => id).sort(), ['request-7', 'request-8'])
+  assert.equal(new Set(told.map(([, at]) => at)).size, 1, 'both are in one notification')
+  assert.doesNotMatch(JSON.stringify(orca('plugin', 'logs', 'local.monorepofy')), /showed no notification/)
+  await press('1 to review')
+  await sees('Waiting for your review')
+  await sees('Pick up an order in a store')
+  await sees('api → web')
+  shot('reviews.png', '--panel', 'changes', '--width', '400')
+})
+
+test('one press has the chosen agent review all of it, with the chosen effort', async () => {
+  const asked = await standInFor('codex', 'Codex', CODEX)
+  const before = pulls.map(({ name }) => seenIn(name))
+  const others = terminalsIn(task)
+  await press('Look again')
+  await press('Change', { isAll: true })
+  await choose('Agent', 'Codex')
+  await choose('Effort', 'High')
+  shot('choosing.png', '--panel', 'changes', '--width', '400')
+  await press('Done')
+  await sees('Codex reviews, with the effort “High”')
+  await press('Review with Codex')
+  await sees('Codex started a review')
+  const text = await readOnce(asked, 'When I tell you to')
+  shot('after-a-review-started.png', '--window')
+  const [folder, ...typed] = text.split(/\r\n?|\n/)
+  assert.equal(realpathSync.native(folder), realpathSync.native(task))
+  assert.match(text, /effort\W+high/i)
+  for (const { step, name, number, from, head } of pulls) assert.ok(typed.some((line) => line.startsWith(`- Step ${step}: ${name}: #${number} `) && line.includes(`${from}..${head}`)), text)
+  for (const { name, head } of pulls) assert.equal(git(join(shop, name), 'show', `${head}:src/stores.js`), 'export const stores = 1')
+  assert.deepEqual(pulls.map(({ name }) => seenIn(name)), before, 'nobody sees that these commits are here')
+  assert.equal(terminalsIn(task).length, others.length + 1)
+})
+
+test('it says what is new after that, and starts nothing when it cannot get that', async () => {
+  const [api] = pulls
+  const others = terminalsIn(task)
+  // GitHub knows about a commit that nobody can get.
+  pulls[0] = { ...api, head: 'a'.repeat(40) }
+  sayWhatWaits()
+  await press('Look again')
+  await sees('api changed since then.')
+  await press('Review again with Codex')
+  await sees('Nothing was started.')
+  shot('review-that-failed.png', '--panel', 'changes', '--width', '400')
+  assert.deepEqual(terminalsIn(task), others)
+  pulls[0] = api
+  sayWhatWaits()
+})
+
+test('it remembers all of that when Orca starts it again, and stays quiet', async () => {
+  const { told, started } = saved()
+  orca('plugin', 'restart', 'local.monorepofy')
+  request('look')
+  // Longer than it waits before it says something.
+  await sleep(75_000)
+  assert.deepEqual(saved(), { told, started })
+  assert.equal(request('look').reviews.changes[0].review.agent, 'Codex')
 })

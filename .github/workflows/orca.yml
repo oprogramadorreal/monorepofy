@@ -20,7 +20,7 @@ jobs:
             file: orca-ide_*_amd64.deb
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -58,7 +58,14 @@ jobs:
           echo "ORCA_CLI_COMMAND=$cli" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      # Its window stays hidden, but it listens to whoever knows the port.
+      # The plugin chooses how hard an agent thinks, and only the real one knows how hard it can. It's never signed in.
+      - name: Install Codex
+        run: |
+          npm install --global --silent @openai/codex
+          echo "NODE=$(node -p process.execPath)" >> "$GITHUB_ENV"
+          echo "CODEX=$(npm root --global)/@openai/codex/bin/codex.js" >> "$GITHUB_ENV"
+      # Its window stays hidden, but it listens to whoever knows the port. Node takes the place of GitHub's command line, see
+      # demo/git-hub.cjs.
       - name: Start it
         run: |
           git config --global user.name Ana
@@ -71,6 +78,7 @@ jobs:
           sleep 10
         env:
           ORCA_BACKGROUND_LAUNCH: '1'
+          GH_PATH: ${{ env.NODE }}
       - name: Try it together with Adversarial Collab
         run: |
           git clone --quiet --depth 1 https://github.com/oprogramadorreal/adversarial-collab "$RUNNER_TEMP/adversarial-collab"
