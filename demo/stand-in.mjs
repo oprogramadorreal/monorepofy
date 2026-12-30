@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 
 const [file, title, real, ...given] = process.argv.slice(2)
-if (real && (given.includes('app-server') || given.includes('--version'))) {
+if (real && ['app-server', '--version', 'login', 'features'].some((word) => given.includes(word))) {
   // Which models there are and how hard they can think, Orca asks before that. Only the real one knows, also without a sign-in.
   spawn(process.execPath, [real, ...given], { stdio: 'inherit' }).on('exit', (code) => process.exit(code ?? 1))
 } else {

@@ -27,11 +27,8 @@ orca.close()
 /** Lets Orca draw one of the states in src/panel.check.ts, and says where the picture is. */
 function panel(state, theme) {
   const file = join(root, `${state}-${theme}.png`)
-  // While nobody sees Orca's window, a picture can show what was there before. So the first one is for nobody.
-  for (let i = 0; i < 2; i++) {
-    const { status, stdout, stderr } = spawnSync(ORCA_CLI_COMMAND, ['plugin', 'shot', plugin, '--scenario', state, '--theme', theme, '--width', '400', '--out', file], { encoding: 'utf8', env })
-    if (status) throw new Error(stdout + stderr)
-  }
+  const { status, stdout, stderr } = spawnSync(ORCA_CLI_COMMAND, ['plugin', 'shot', plugin, '--scenario', state, '--theme', theme, '--width', '400', '--out', file], { encoding: 'utf8', env })
+  if (status) throw new Error(stdout + stderr)
   return pathToFileURL(file).href
 }
 
@@ -48,6 +45,8 @@ async function draw(file, size, url, isDone, ...values) {
 const drawWith = (file, size, name, options) =>
   draw(join(folder, file), size, `${new URL(name, import.meta.url)}?${new URLSearchParams(options)}`, () => document.images.length > 0 && [...document.images].every(({ complete, naturalWidth }) => complete && naturalWidth))
 
+// Right after it starts, Orca draws its own window instead, so the first picture is for nobody.
+panel('empty', 'dark')
 for (const theme of ['light', 'dark']) {
   const [list, change, all, one, waiting, reviewed] = ['list', 'ready to merge', 'repositories', 'one of the repositories', 'reviews', 'something changed after a review'].map((state) => panel(state, theme))
   const review = await draw(join(root, `review-${theme}.png`), [1040, 680, 2], `${demo.url}?theme=${theme}`, (wanted) => document.documentElement?.classList.contains(wanted) && document.querySelectorAll('.diff').length > 2, theme)

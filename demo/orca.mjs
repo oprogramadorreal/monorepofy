@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { projectsInOrca } from '../src/orca.mjs'
 import { startAgent } from './agent.mjs'
 import { connectTo } from './browser.mjs'
@@ -81,11 +82,22 @@ const pressTab = (name) => window.waitFor((wanted) => {
 }, name)
 /** The terminals in a workspace. */
 const terminalsIn = (folder) => orca('terminal', 'list', '--worktree', `path:${folder}`).terminals.map(({ handle }) => handle)
-/** From now on, a stand-in is there instead of this agent. It writes what it's asked into the file that this answers. */
-async function standInFor(agent, title, real = '') {
-  const asked = join(root, `${agent}.txt`)
-  const command = ['node', join(plugin, 'demo/stand-in.mjs'), asked, title, real].map((word, index) => (index ? `"${word.replaceAll('\\', '/')}"` : word)).join(' ')
-  await window.run((name, does) => window.api.settings.set({ defaultTuiAgent: name, agentDefaultSurface: 'terminal', agentCmdOverrides: { [name]: does } }), agent, command)
+const standIn = join(plugin, 'demo/stand-in.mjs')
+const setAgent = (settings) => window.run((all) => window.api.settings.set({ agentDefaultSurface: 'terminal', ...all }), settings)
+/** From now on, a stand-in is there instead of Claude. It writes what it's asked into the file that this answers. */
+async function standInForClaude() {
+  const asked = join(root, 'claude.txt')
+  await setAgent({ defaultTuiAgent: 'claude', agentCmdOverrides: { claude: `node "${standIn}" "${asked}" "✳ Claude Code"`.replaceAll('\\', '/') } })
+  return asked
+}
+/** The same for Codex. Orca asks that for its models, and only when nothing else is in its command. So the stand-in goes where Codex is. */
+async function standInForCodex() {
+  const [asked, real] = [join(root, 'codex.txt'), join(dirname(CODEX), 'real.js')]
+  renameSync(CODEX, real)
+  writeFileSync(CODEX, `#!/usr/bin/env node\nprocess.argv.splice(2, 0, ...${JSON.stringify([asked, 'Codex', real])})\nawait import(${JSON.stringify(pathToFileURL(standIn).href)})\n`, { mode: 0o755 })
+  await setAgent({ defaultTuiAgent: 'codex', agentCmdOverrides: {} })
+  const { ok, result, error } = ask('agent', 'models', '--agent=codex')
+  assert.ok(ok && result.models.some(({ isDefault, efforts }) => isDefault && efforts.length), JSON.stringify(error ?? result))
   return asked
 }
 /** Orca can say that it's done while the terminal is still starting. */
@@ -252,7 +264,7 @@ test('the second tab pulls every repository, and takes them back to main', async
   shot('after-a-pull.png', '--panel', 'changes', '--width', '400')
 
   // The agent that sums it up is only a stand-in here.
-  const asked = await standInFor('claude', '✳ Claude Code')
+  const asked = await standInForClaude()
   const others = terminalsIn(shop)
   await press('Summarize changes')
   // It's off while Orca opens the tab, and somebody can press it again after that. In a picture it can still look off.
@@ -403,7 +415,7 @@ test('somebody hears once that a change waits for them, while the panel is close
 })
 
 test('one press has the chosen agent review all of it, with the chosen effort', async () => {
-  const asked = await standInFor('codex', 'Codex', CODEX)
+  const asked = await standInForCodex()
   const before = pulls.map(({ name }) => seenIn(name))
   const others = terminalsIn(task)
   await press('Look again')
