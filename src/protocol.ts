@@ -215,8 +215,11 @@ declare module 'orca' {
     summarize: { input: { workspaceId: string; at: number }; output: Job }
     agents: { input: null; output: Agent[] }
     efforts: { input: { agent: string }; output: Efforts }
-    /** Has an agent review these pull requests of a change, in the place that the card names. Without an effort, it thinks as hard as always. */
-    startReview: { input: { workspaceId?: string; keys: string[]; place: string; agent: string; effort: string | null }; output: Reviews }
+    /**
+     * Has an agent review these pull requests of a change, in the place that the card names. `shown` is everything that the card
+     * had, also what somebody left out. Without an effort, it thinks as hard as always.
+     */
+    startReview: { input: { workspaceId?: string; keys: string[]; shown: string[]; place: string; agent: string; effort: string | null }; output: Reviews }
     branches: { input: { workspaceId: string; repo: string }; output: { branches: Branch[]; more: number } }
   }
   interface PluginPanelEvents {

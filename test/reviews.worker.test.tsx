@@ -35,7 +35,7 @@ function newPull(folder: string, repo: string, number: number) {
   return { pull, from, remote, push: (text: string) => (pull.head = push(text)) }
 }
 
-async function open(folders: string[], waiting: Pull[], { openAgent }: { openAgent?: (asked: Asked) => Promise<{ isAsked: boolean; name: string }> } = {}) {
+async function open(folders: string[], waiting: Pull[], { openAgent, onAsk }: { openAgent?: (asked: Asked) => Promise<{ isAsked: boolean; name: string }>; onAsk?: () => unknown } = {}) {
   const started: Asked[] = []
   const github = { problem: null as string | null, asked: 0, login: 'marta' }
   const cli = {
@@ -45,6 +45,7 @@ async function open(folders: string[], waiting: Pull[], { openAgent }: { openAge
   }
   const askRequests = async () => {
     github.asked++
+    onAsk?.()
     return github.problem ? { login: null, pulls: null, more: 0, problem: github.problem } : { login: github.login, pulls: waiting.map(({ pull }) => structuredClone(pull)), more: 0, problem: null }
   }
   const workspaces = folders.map((path, index) => ({ id: `identity:${index}`, kind: 'folder', name: `Workspace ${index}`, path, branch: 'main', hostId: 'local' }))
@@ -63,7 +64,7 @@ async function until(isTrue: () => Promise<boolean> | boolean) {
 }
 /** Presses the button, and waits for what becomes of it. */
 async function start(request: Request, more: Partial<{ keys: string[]; agent: string; effort: string | null }> = {}) {
-  const answer = await worker.request('startReview', { workspaceId: 'identity:0', keys: request.pulls.map(({ key }) => key), place: request.place!.id, agent: 'codex', effort: 'high', ...more })
+  const answer = await worker.request('startReview', { workspaceId: 'identity:0', keys: request.pulls.map(({ key }) => key), shown: request.pulls.map(({ key }) => key), place: request.place!.id, agent: 'codex', effort: 'high', ...more })
   let now = answer.changes[0]
   assert.equal(now.review.state, 'starting')
   await until(async () => (now = (await reviews()).changes[0]).review.state !== 'starting')
@@ -148,9 +149,55 @@ test('one more pull request in the change does not make room for a second review
   await until(async () => (await reviews()).changes[0].pulls.length === 2)
   const { changes: [now] } = await reviews()
   assert.deepEqual([now.id === before.id, now.review.state, now.review.doing], [false, 'starting', 'Opening the agent'])
-  await worker.request('startReview', { workspaceId: 'identity:0', keys: now.pulls.map(({ key }) => key), place: now.place!.id, agent: 'codex', effort: null })
+  await worker.request('startReview', { workspaceId: 'identity:0', keys: now.pulls.map(({ key }) => key), shown: now.pulls.map(({ key }) => key), place: now.place!.id, agent: 'codex', effort: null })
   finish()
   assert.deepEqual([(await reviewing).news, started.length], ["api wasn't part of it.", 1])
+})
+
+test('what nobody saw yet stays news, and what the card showed is none before GitHub is asked again', async () => {
+  const { folder, api, web } = newChange()
+  const waiting = [web]
+  const told = () => { try { return JSON.parse(read(home, '.monorepofy/reviews.json')).accounts.marta.told.map(([id]: [string]) => id) } catch { return [] } }
+  let whenAsked: string[] = []
+  const { github } = await open([folder], waiting, { onAsk: () => (whenAsked = told()) })
+  const { changes: [before] } = await reviews()
+  // It comes after the last look, so the card doesn't have it.
+  waiting.push(api)
+  assert.equal((await start(before)).news, "api wasn't part of it.")
+  assert.deepEqual([whenAsked, told()], [['ask-2'], ['ask-2']])
+  // Nothing starts this time, but whoever leaves one out knows about it, also after Orca started the plugin again.
+  const { changes: [now] } = await reviews()
+  github.problem = "GitHub didn't answer."
+  await start(now, { keys: ['example/web#2'] })
+  assert.deepEqual(told().sort(), ['ask-1', 'ask-2'])
+})
+
+test('a review that did not start does not hide another one that is still starting', async () => {
+  const { folder, api, web } = newChange()
+  web.pull.branch = 'something-else'
+  let finish = () => {}
+  const { started } = await open([folder], [api, web], { openAgent: () => new Promise((resolve) => (finish = () => resolve({ isAsked: true, name: 'Codex' }))) })
+  const of = async (key: string) => (await reviews()).changes.find(({ pulls }) => pulls.some((pull) => pull.key === key))!
+  const press = ({ pulls, place }: Request) => worker.request('startReview', { workspaceId: 'identity:0', keys: pulls.map(({ key }) => key), shown: pulls.map(({ key }) => key), place: place!.id, agent: 'codex', effort: null })
+  assert.equal((await reviews()).changes.length, 2)
+  await press(await of('example/api#1'))
+  await until(() => started.length === 1)
+  // They turn out to be one change while the other one tries to start, and it can't.
+  const second = await of('example/web#2')
+  web.pull.branch = 'stores'
+  web.pull.head = 'a'.repeat(40)
+  await press(second)
+  await until(async () => (await reviews()).changes.length === 1)
+  // Nobody sees yet that it didn't start, so this only gives it the time for that.
+  await sleep(2_000)
+  const { changes: [both] } = await reviews()
+  assert.deepEqual([both.pulls.length, both.review.state, both.review.problem], [2, 'starting', ''])
+  await press(both)
+  finish()
+  await until(async () => (await reviews()).changes[0].review.state === 'open')
+  const { news, problem } = (await reviews()).changes[0].review
+  assert.deepEqual([started.length, news], [1, "web wasn't part of it."])
+  assert.match(problem, /^web #2: .+ Nothing was started\.$/)
 })
 
 test('the agent opens where the card says, also for a part of the change', async () => {

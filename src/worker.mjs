@@ -311,7 +311,11 @@ export const workerWith = (cli, others = {}) => (orca) => {
    * change can get more of them in the meantime.
    */
   let going = []
-  const goingWith = (keys) => going.find((item) => item.keys.some((key) => keys.includes(key)))
+  /** Two that started apart can be in one change by now. What's still going on counts more than why another one didn't work. */
+  const goingWith = (keys) => {
+    const found = going.filter((item) => item.keys.some((key) => keys.includes(key)))
+    return found.find(({ doing }) => doing) ?? found[0]
+  }
 
   orca.commands.register('reviews', async () => {
     isForReviews = true
@@ -356,10 +360,10 @@ export const workerWith = (cli, others = {}) => (orca) => {
    * An agent reviews one change. What it reads are the newest commits right now, which can be newer than what the panel
    * showed, and it only starts when all of them are here. That can take minutes, so the answer doesn't wait for it.
    */
-  orca.panels.handle('startReview', async ({ workspaceId, keys, place, agent, effort }) => {
+  orca.panels.handle('startReview', async ({ workspaceId, keys, shown, place, agent, effort }) => {
     const where = await workspaces(workspaceId)
     // Somebody can press twice.
-    if (!goingWith(keys)?.doing) void begin(where, { keys, place, agent, effort })
+    if (!goingWith(keys)?.doing) void begin(where, { keys, shown, place, agent, effort })
     return reviewsFrom(where)
   })
 
@@ -377,14 +381,18 @@ export const workerWith = (cli, others = {}) => (orca) => {
     tellEverybody()
   }
 
-  async function startReview(where, { keys, place: wantedPlace, agent, effort, onOpen }) {
+  async function startReview(where, { keys, shown, place: wantedPlace, agent, effort, onOpen }) {
+    const heard = (wanted) => inbox.heard(inbox.changes().flatMap(({ pulls }) => pulls).filter(({ key }) => wanted.includes(key)))
+    // Whoever presses knows about what the card showed, so the next look has nothing to say about it. What comes in with that
+    // look is still news.
+    await heard(shown)
     await inbox.lookAgain()
     if (inbox.problem) throw new Problem(`${inbox.problem} So nobody knows whether these are still the newest commits. Try again.`)
     const { login } = inbox
     const change = inbox.changes().find(({ pulls }) => keys.length > 0 && keys.every((wanted) => pulls.some(({ key }) => key === wanted)))
     if (!change) throw new Problem("Some of this doesn't wait for your review anymore. Look at what's left, and press again.")
-    // Whoever presses knows about it.
-    inbox.heard(change.pulls)
+    // Somebody can have asked again for one of these in the meantime.
+    await heard(keys)
     const place = (await placesFrom(where, true)).find(({ id }) => id === wantedPlace)
     if (!place) throw new Problem("The project that the agent would open in isn't there anymore. Look at where it opens now, and press again.")
     const { pulls } = inPlace({ pulls: change.pulls.filter(({ key }) => keys.includes(key)) }, place)

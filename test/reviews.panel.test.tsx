@@ -44,7 +44,7 @@ test('one press starts the review of a whole change with the default agent', asy
   assert.ok(sees('Reviews (1)') && sees('marta on GitHub') && sees('ana asks for your review') && sees('Claude reviews, with its usual effort'))
   assert.deepEqual(asked('startReview'), [], 'nothing starts by itself')
   await panel.press(button('Review with Claude')!)
-  assert.deepEqual(asked('startReview'), [{ workspaceId: here.id, keys: ['example/api#1', 'example/web#2'], place: 'here', agent: 'claude', effort: null }])
+  assert.deepEqual(asked('startReview'), [{ workspaceId: here.id, keys: ['example/api#1', 'example/web#2'], shown: ['example/api#1', 'example/web#2'], place: 'here', agent: 'claude', effort: null }])
   isClean()
 })
 
@@ -94,7 +94,7 @@ test('leaves out what somebody does not want, and what no agent can read', async
   await panel.toggle({ label: 'web' })
   assert.ok(sees('1 of 3 pull requests'))
   await panel.press(button('Review with Claude')!)
-  assert.deepEqual(asked('startReview')[0].keys, ['example/api#1'])
+  assert.deepEqual([asked('startReview')[0].keys, asked('startReview')[0].shown], [['example/api#1'], ['example/api#1', 'example/web#2', 'example/docs#3']])
   await panel.toggle({ label: 'api' })
   assert.equal(button('Review with Claude')!.props.disabled, true)
   // The rest is reviewed and gone. This one has no checkbox anymore, so it can't stay out.

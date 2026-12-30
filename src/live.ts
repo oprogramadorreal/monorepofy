@@ -309,7 +309,7 @@ export async function startReview(request: Request) {
   // Nobody can press it again while this is going on.
   say({ state: 'starting', doing: 'Getting the newest commits', problem: '' })
   try {
-    set(reviews, await plugin.request('startReview', { ...here(), keys, place: place.id, agent, effort }, { timeoutMs: 60_000 }))
+    set(reviews, await plugin.request('startReview', { ...here(), keys, shown: pulls.map(({ key }) => key), place: place.id, agent, effort }, { timeoutMs: 60_000 }))
   } catch (error) {
     say({ state: before, problem: message(error) })
   }

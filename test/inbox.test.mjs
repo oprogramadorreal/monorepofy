@@ -92,7 +92,7 @@ test('an assignment that was there all along is no news once the request is gone
 test('says nothing about what somebody started to review already', async () => {
   const { inbox, told, look } = newInbox({ pulls: [asked('api'), asked('web')] })
   await look()
-  inbox.heard(inbox.changes().find(({ id }) => id === 'example/api#1').pulls)
+  await inbox.heard(inbox.changes().find(({ id }) => id === 'example/api#1').pulls)
   await look(MINUTE)
   assert.deepEqual(told, ['ana asks for your review'])
 })

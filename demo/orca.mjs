@@ -96,7 +96,10 @@ async function standInForCodex() {
   renameSync(CODEX, real)
   writeFileSync(CODEX, `#!/usr/bin/env node\nprocess.argv.splice(2, 0, ...${JSON.stringify([asked, 'Codex', real])})\nawait import(${JSON.stringify(pathToFileURL(standIn).href)})\n`, { mode: 0o755 })
   await setAgent({ defaultTuiAgent: 'codex', agentCmdOverrides: {} })
-  const { ok, result, error } = ask('agent', 'models', '--agent=codex')
+  // The first time, Codex can take longer to start than Orca waits for it.
+  let answer
+  for (let tries = 0; tries < 4 && !answer?.ok; tries++) answer = ask('agent', 'models', '--agent=codex')
+  const { ok, result, error } = answer
   assert.ok(ok && result.models.some(({ isDefault, efforts }) => isDefault && efforts.length), JSON.stringify(error ?? result))
   return asked
 }
@@ -426,7 +429,9 @@ test('one press has the chosen agent review all of it, with the chosen effort', 
   await press('Done')
   await sees('Codex reviews, with the effort “High”')
   await press('Review with Codex')
-  await sees('Codex started a review')
+  // Orca waits until the agent looks ready, and that can take a minute.
+  await sees('Codex started a review').catch(() => sees('Codex started a review')).catch(() => sees('Codex started a review')).catch(() => sees('Codex started a review'))
+  assert.doesNotMatch(await window.run(() => document.body.innerText), /whether it knows what to do/)
   const text = await readOnce(asked, 'When I tell you to')
   shot('after-a-review-started.png', '--window')
   const [folder, ...typed] = text.split(/\r\n?|\n/)

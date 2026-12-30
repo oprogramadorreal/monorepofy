@@ -105,8 +105,7 @@ export class Inbox {
     if (ready.length) {
       try {
         await this.tell(newsAbout(ready))
-        for (const { pulls } of ready) this.heard(pulls)
-        await this.save()
+        await this.heard(ready.flatMap(({ pulls }) => pulls))
       } catch {
         // Orca didn't take it. The next look tries again.
       }
@@ -116,9 +115,11 @@ export class Inbox {
   }
 
   /** Somebody knows about these. That goes for everything they were asked so far: an assignment stays when a request is gone. */
-  heard(pulls) {
+  async heard(pulls) {
+    if (!pulls.length) return
     const { told } = this.of(this.login)
     for (const { ask } of pulls) for (const id of ask.ids) told.set(id, this.now())
+    await this.save()
   }
 
   /** The last review that somebody started here, by pull request: with which agent, when, and which commit that was. */
