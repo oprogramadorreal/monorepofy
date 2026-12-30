@@ -5,6 +5,7 @@ import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
 import { isSwitched } from './repository.mjs'
 import { authorsOf, cardOf, commitsIn, nameOf, notesOf, partView } from './view.mjs'
+import { contentOf } from './viewed.mjs'
 
 /** The most files on one page. Orca doesn't let an answer have more than ten thousand things in it. */
 const MOST_FILES = 3000
@@ -40,6 +41,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
     parts.push({
       ...about,
       name: nameOf(part),
+      source: part.source,
       into: part.into,
       isOnDisk: Boolean(part.isCheckedOut),
       notes: notesOf(part, change.parts),
@@ -70,7 +72,7 @@ const outlineFile = (part, file, seen) => ({
   added: file.added,
   removed: file.removed,
   // The page asks for a patch again when this isn't the same anymore.
-  mark: `${file.before ?? ''}..${file.after ?? ''}`,
+  mark: contentOf(file),
   seen: seen(part, file),
   isLoose: Boolean(file.isLoose),
   isFolded: UNREAD.test(file.path),
@@ -111,9 +113,12 @@ async function groupsOf(part, view, session) {
   return groups.includes(null) ? { groups: groups.filter(Boolean), problem: `Git can't compare the files in ${part.repo}.` } : { groups }
 }
 
-/** Finds a file of the page again. What it asks for comes from outside, so only what's in the list counts. */
-export async function findFile(change, { view, part: id, group: groupId, path }, session) {
-  const part = change.parts.find((item) => item.id === id)
+/**
+ * Finds a file of the page again. What it asks for comes from outside, so only what's in the list counts. In a group,
+ * another repository can have the name of the first one by now, and `source` is the folder of the one that the page shows.
+ */
+export async function findFile(change, { view, part: id, source, group: groupId, path }, session) {
+  const part = change.parts.find((item) => item.id === id && (source === undefined || item.source === source))
   const { groups } = part ? await groupsOf(part, view, session) : { groups: [] }
   const group = groups.find((item) => item.id === groupId)
   const file = group?.files.find((item) => item.path === path)

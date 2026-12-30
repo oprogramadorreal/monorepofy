@@ -21,7 +21,7 @@ import { Session } from './session.mjs'
 import { broughtBy, promptFor } from './summary.mjs'
 import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
-import { setViewed, stateOf } from './viewed.mjs'
+import { contentOf, setViewed, stateOf } from './viewed.mjs'
 import { canWatch, watchFolders } from './watch.mjs'
 import { inPlace, placeFor, placesIn } from './where.mjs'
 
@@ -504,9 +504,10 @@ export const workerWith = (cli, others = {}) => (orca) => {
     return null
   })
 
-  orca.panels.handle('review.mark', async ({ text, isViewed, ...asked }) => {
+  orca.panels.handle('review.mark', async ({ text, isViewed, mark, ...asked }) => {
     const { change, session } = await changeOf(text)
     const { part, file } = await findFile(change, asked, session)
+    if (isViewed && mark !== undefined && mark !== contentOf(file)) throw new Problem('This file changed since you looked at it.')
     await setViewed(part, [file], isViewed)
     tellEverybody()
     return null

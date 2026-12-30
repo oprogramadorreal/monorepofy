@@ -295,8 +295,8 @@ test('an agent hears that a name is about another repository now, before it says
   await sayAbout('group:stale', true)
   let web = join(folder, 'web')
   const talk = () => startServer(join(folder, 'api'), {}, { projects: async () => orcaGroup([join(folder, 'api'), web], { id: 'stale' }) })
-  const first = talk()
-  assert.match(await first.call('changes'), /web/)
+  const [first, busy] = [talk(), talk()]
+  for (const agent of [first, busy]) assert.match(await agent.call('changes'), /web/)
   web = other
   const describe = (agent, what) => agent.call('describe_change', { title: 'Sign in', repositories: [{ name: 'web', what }] })
   await describe(talk(), 'About the second one')
@@ -304,6 +304,10 @@ test('an agent hears that a name is about another repository now, before it says
   const { error } = await describe(first, 'About the first one')
   assert.match(error, /a name is about another repository than before\. Now web is the one in /)
   assert.ok(error.includes(other))
+  assert.deepEqual(said(), [['About the second one']])
+  // Who asks for several things at once hasn't read the first answer yet.
+  const answers = await Promise.all([busy.call('changes'), describe(busy, 'About the first one'), describe(busy, 'About the first one')])
+  for (const answer of answers) assert.match(answer.error, /about another repository than before/)
   assert.deepEqual(said(), [['About the second one']])
   // Once is enough.
   await describe(first, 'Looked at it')
@@ -319,6 +323,16 @@ test('an agent never goes on in another project than the one where it started', 
   // It asks Orca again once a minute, and right away when there's a group.
   assert.match((await call('changes')).error, /isn't in the same project anymore as when you started/)
   assert.match((await call('describe_change', { title: 'x', repositories: [{ name: 'api', what: 'x' }] })).error, /isn't in the same project anymore/)
+
+  // This one is about api and what's in there, until somebody says that api belongs together with web.
+  newRepo(join(folder, 'api/vendor'))
+  git(join(folder, 'api'), 'switch', '-qc', 'login')
+  known = orcaGroup(at(folder, 'api', 'web'), { id: 'joined', others: [join(folder, 'docs')] })
+  const alone = startServer(join(folder, 'api'), {}, { projects: async () => known })
+  assert.match(await alone.call('changes'), /vendor/)
+  await sayAbout('group:joined', true)
+  assert.match((await alone.call('describe_change', { title: 'x', repositories: [{ name: 'api', what: 'x' }] })).error, /isn't in the same project anymore/)
+  assert.equal(allDescriptions().some(({ projectId }) => projectId === 'group:joined'), false)
 })
 
 test('a repository of a group that is inside of another one has a workspace of its own', async () => {

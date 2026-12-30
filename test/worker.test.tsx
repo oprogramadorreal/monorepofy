@@ -495,6 +495,37 @@ test('a button does nothing in a repository that is not in the group anymore', a
   assert.equal(git(other, 'rev-parse', 'HEAD'), before)
 })
 
+test('nobody marks a file as viewed that is not the one they looked at', async () => {
+  const [folder, elsewhere] = [manyRepos('api', 'web'), newRepo(`${newFolder()}/web`)]
+  const [api, web] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  for (const repo of [api, web, elsewhere]) {
+    git(repo, 'switch', '-qc', 'login')
+    commit(repo, { 'login.js': `${repo}\n` }, 'Add the login')
+  }
+  let answer = orcaGroup([api, web], { id: 'marked' })
+  await open([api], { projects: () => answer })
+  const { view } = await worker.request('look', {})
+  await worker.request('openReview', { id: view!.changes[0].id, parts: [], path: null })
+  const text = read(api, '.orca/monorepofy/Review.monorepofy')
+  const load = async () => (await worker.request('review.load', { text, view: 'all' }) as any).parts.map(({ id, source, groups: [{ files: [{ path, mark, seen }] }] }: any) => ({ asked: { text, view: 'all', part: id, source, group: 'all', path }, mark, seen }))
+  const [, shown] = await load()
+  // It can change right before somebody presses.
+  commit(web, { 'login.js': 'y\n' }, 'Change it')
+  const [, changed] = await load()
+  await assert.rejects(worker.request('review.mark', { ...shown.asked, mark: shown.mark, isViewed: true }), /changed since you looked at it/)
+  await worker.request('review.mark', { ...changed.asked, mark: changed.mark, isViewed: true })
+  assert.deepEqual((await load()).map(({ seen }: any) => seen), ['new', 'viewed'])
+
+  // And another repository can have the same name, branch and file.
+  answer = orcaGroup([api, elsewhere], { id: 'marked', others: [web] })
+  await worker.request('group', { workspaceId, id: 'group:marked', mark: (await worker.request('look', { isRefresh: true })).view!.group!.mark, isTogether: true })
+  await worker.request('look', { isRefresh: true })
+  const [, other] = await load()
+  assert.deepEqual([other.asked.part, other.asked.source === shown.asked.source, other.seen], [shown.asked.part, false, 'new'])
+  for (const [request, more] of [['review.patch', { isWhole: false }], ['review.open', {}], ['review.mark', { isViewed: true }]] as const) await assert.rejects(worker.request(request, { ...changed.asked, ...more } as any), /isn't part of the change/)
+  assert.deepEqual((await load()).map(({ seen }: any) => seen), ['new', 'new'])
+})
+
 test('no agent sums up what came into a repository that is not in the group anymore', async () => {
   const { folder, web } = newShared()
   const [api, other] = ['api', 'web'].map((name) => `${folder}/${name}`)

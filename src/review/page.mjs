@@ -145,13 +145,14 @@ function setLayout(isNow) {
 }
 
 const partElements = new Map()
+const keyOf = (part, group, file) => [view, part.id, part.source, group.id, file.path].join('\n')
 
 function showParts(parts) {
   const keep = new Set()
   const sections = parts.map((part) => {
     const groups = part.groups.flatMap((group) => {
       const inside = group.files.map((file) => {
-        const key = [view, part.id, group.id, file.path].join('\n')
+        const key = keyOf(part, group, file)
         keep.add(key)
         const known = files.get(key) ?? new FileView({ part, group, view })
         files.set(key, known)
@@ -231,7 +232,7 @@ const MOST_LINES = 1500
 
 class FileView {
   constructor({ part, group, view: inView }) {
-    this.asked = { view: inView, part: part.id, group: group.id }
+    this.asked = { view: inView, part: part.id, source: part.source, group: group.id }
     this.element = el('section', { className: 'file' })
     this.head = el('h3', { className: 'file-head' })
     this.body = el('div', {})
@@ -339,8 +340,9 @@ class FileView {
     showReading()
     // Closing a long file must not lose the reader's place.
     if (isViewed && this.element.getBoundingClientRect().top < find('content').getBoundingClientRect().top) goTo(this.element)
-    await ask('review.mark', { ...this.asked, path: this.file.path, isViewed }).catch(() => {
+    await ask('review.mark', { ...this.asked, path: this.file.path, mark: this.file.mark, isViewed }).catch(() => {
       // Then the page shows something that isn't true.
+      if (isViewed) this.toggle(true)
       shownMark = ''
       void load()
     })
@@ -450,7 +452,7 @@ let current = null
 function showTree() {
   const wanted = find('filter').value.trim().toLowerCase()
   const parts = outline.parts.map((part) => {
-    const known = part.groups.flatMap((group) => group.files.map((file) => files.get([view, part.id, group.id, file.path].join('\n'))))
+    const known = part.groups.flatMap((group) => group.files.map((file) => files.get(keyOf(part, group, file))))
     const shown = known.filter(({ file }) => !wanted || `${part.repo}/${file.path}`.toLowerCase().includes(wanted))
     if (!shown.length) return null
     let folder = null

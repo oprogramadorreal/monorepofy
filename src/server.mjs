@@ -53,6 +53,7 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
       const tool = TOOLS.find((item) => item.name === name)
       if (!tool) throw Object.assign(new Error(`There's no tool called ${name}.`), { code: -32602 })
       try {
+        await place
         // Orca says which chat this server is for, but not to every agent.
         const me = { by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent), chat: process.env.ORCA_AGENT_SESSION_ID ?? null, last, remember: (id) => (last = id) }
         return { content: [{ type: 'text', text: await tool.run(said ?? {}, session, me) }] }
@@ -97,6 +98,7 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
  * any of this. A single repository can be in a group with others, and only Orca knows that.
  */
 async function placeAt(folder, session, patienceMs) {
+  Object.assign(session, { group: null, told: null })
   const isLate = sleep(patienceMs, null, { ref: false })
   const projectOf = async (opened) => (await Promise.race([session.projectOf(opened).catch(() => null), isLate])) ?? (await projectAt(opened))
   // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
@@ -234,11 +236,13 @@ const TOOLS = [
 
 /** Agents don't ask often, so each time everything is read again. */
 async function lookAgain(session, { withGitHub = true } = {}) {
+  // An agent can ask for several things at once. Then it doesn't know yet what the answer to the first one says.
+  const { told } = session
   session.touchAll()
-  // Somebody can have changed a group since the agent started.
+  // Somebody can have changed a group since the agent started, or put this repository in one.
   const { project } = await session.look({ isSure: true })
-  if (session.group && project.id !== session.group) throw new Problem("This repository isn't in the same project anymore as when you started, so nothing here is about it. The person can change that in Orca's sidebar or in the Monorepofy panel. An agent that starts now knows how it is.")
-  if (session.group) checkNames(session, project)
+  if ((project.isGroup ? project.id : null) !== session.group) throw new Problem("This repository isn't in the same project anymore as when you started, so nothing here is about it. The person can change that in Orca's sidebar or in the Monorepofy panel. An agent that starts now knows how it is.")
+  if (session.group) checkNames(session, project, told)
   if (withGitHub) await session.askGitHub({ isUrgent: true })
   return session.found
 }
@@ -248,10 +252,11 @@ const foldersOf = ({ repos }) => new Map(repos.map(({ name, folder }) => [name, 
 /**
  * An agent only knows the repositories of a group by their names. When one of those is about another repository now, it
  * has to hear that first, and once is enough. Otherwise it would say about that one what it knows about the other.
+ * @param {Map<string, string>} told The folder of each one, as the agent knew it when it asked.
  */
-function checkNames(session, project) {
+function checkNames(session, project, told) {
   const now = foldersOf(project)
-  const others = [...now].filter(([name, folder]) => session.told.has(name) && !isSame(session.told.get(name), folder))
+  const others = [...now].filter(([name, folder]) => told.has(name) && !isSame(told.get(name), folder))
   session.told = new Map([...session.told, ...now])
   if (!others.length) return
   const all = others.map(([name, folder]) => `${name} is the one in ${folder}`)
