@@ -69,6 +69,23 @@ test('opens a review of a change, and shows, marks and opens its files', async (
   assert.deepEqual(worker.refusals, [])
 })
 
+test('a file that somebody presses is in the review, however many come before it', async () => {
+  const { folder, root } = newWork()
+  write(`${root}/api`, 'login.js', 'x\nagain\n')
+  for (let i = 0; i < 3000; i++) write(`${root}/api`, `a/${i}.js`, 'x\n')
+  git(`${root}/api`, 'add', 'a')
+  await open([root, folder])
+  const [card] = (await worker.request('look', {})).view!.changes
+  const [api] = (await worker.request('look', { open: { id: card.id, parts: [] } })).view!.detail!.parts
+  const inReview = async (path: string | null) => {
+    await worker.request('openReview', { id: card.id, parts: [], view: 'loose', part: api.id, path })
+    const { parts: [{ groups }] }: any = await worker.request('review.load', { text: read(root, 'api/.orca/monorepofy/Review.monorepofy'), view: 'loose' })
+    return groups.map(({ title, files, moreFiles }: any) => [title, files.length, moreFiles, files.some((file: any) => file.path === path)])
+  }
+  assert.deepEqual(await inReview('login.js'), [['Staged', 2999, 1, false], ['Not staged', 1, 0, true]])
+  assert.deepEqual(await inReview(null), [['Staged', 3000, 0, false], ['Not staged', 0, 1, false]])
+})
+
 test('a file that somebody committed and changed again shows only the new lines where they are not committed', async () => {
   const { folder, root } = newWork()
   write(`${root}/api`, 'login.js', 'x\nagain\n')

@@ -161,14 +161,30 @@ test('a folder that turns up while somebody looks is open, and one that they clo
   isClean()
 })
 
-test('a lot of files in a lot of repositories are not too much for Orca', async () => {
-  const some = (name: string) => files(...Array.from({ length: 100 }, (_, index) => file(`src/a-long-name-for-a-folder-${index}/${name}-${index}.ts`, 1000 + index, 1000, { seen: 'changed' })))
-  const parts = Array.from({ length: 40 }, (_, index) => part(`repository-${index}`, { loose: some('loose'), committed: some('committed') }))
-  await open({ details: { one: detail('one', { uncommitted: 4000, parts }) } })
+test('the most files in the most repositories are not too much for Orca', async () => {
+  // The worker shares them out, see `roomIn` in view.mjs.
+  const some = (name: string, count: number) => ({ ...files(...Array.from({ length: count }, (_, index) => file(`src/a-long-name-for-a-folder-${index}/${name}-${index}.ts`, 1000 + index, 1000, { seen: 'changed' }))), more: 97 })
+  const notes = [1, 2, 3].map((index) => ({ tone: 'warning' as const, text: `Something else ${index}` }))
+  const full = (name: string, more: Partial<Part>) => part(name, { where: 'In another workspace', root: `/code/${name}`, notes, pull: { number: 1, url: 'https://github.com/example/api/pull/1', label: 'Open', tone: 'success' } as Part['pull'], ...more })
+  for (const [repos, count] of [[2, 62], [30, 4]]) {
+    const parts = Array.from({ length: repos }, (_, index) => full(`repository-${index}`, { loose: some('loose', count), committed: some('committed', count) }))
+    await open({ details: { one: detail('one', { branch: null, place: null, parts }) } })
+    await press('Change one')
+    for (const item of panel.findAll({ role: 'button', text: 'Committed' })) await panel.press(item)
+    assert.deepEqual([lists().length, namesIn(`Not committed in repository-${repos - 1}`).length], [repos * 2, count * 2])
+    assert.ok(sees('And 97 more files in the review.'))
+    isClean()
+    await panel.unmount()
+  }
+  // With more repositories, there are no lists.
+  const parts = Array.from({ length: 100 }, (_, index) => {
+    const { loose, committed, ...others } = full(`repository-${index}`, {})
+    return others
+  })
+  await open({ details: { one: detail('one', { branch: null, place: null, uncommitted: 9, parts }) } })
   await press('Change one')
-  for (const item of panel.findAll({ role: 'button', text: 'Committed' })) await panel.press(item)
-  assert.equal(lists().length, 80)
-  assert.ok(namesIn('Not committed in repository-39').length > 1 && sees('And 97 more files in the review.'))
+  assert.ok(sees('Only uncommitted (9)') && sees("There are too many repositories to list their files here. They're in the review."))
+  assert.deepEqual(lists(), [])
   isClean()
 })
 

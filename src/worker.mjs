@@ -480,7 +480,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
   orca.panels.handle('review.load', async ({ text, view }) => {
     const { change, session, tab, names } = await changeOf(text, true)
     void askGitHub(session)
-    const outline = await outlineOf(change, { view, session, names, seen: stateOf })
+    const outline = await outlineOf(change, { view, session, names, seen: stateOf, wanted: tab })
     return { ...outline, shown: { part: tab.part, path: tab.path, at: tab.at }, againInMs: LOOK_AGAIN_MS }
   })
 

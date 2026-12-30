@@ -24,7 +24,7 @@ const part = (repo: string, more: Partial<Part>): Part => ({
   committed: files(file('src/order.ts', 22, 0, { status: 'A' }), file('src/order.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('package.json', 1, 1)), loose: files(), ...more
 })
 /** All of it is committed, and it's more than anybody has to see here. */
-const adds = (...much: [number, number, number]) => ({ size: size(...much), committed: { ...part('any', {}).committed, size: size(...much) } })
+const adds = (...much: [number, number, number]) => ({ size: size(...much), committed: { ...part('any', {}).committed!, size: size(...much) } })
 /** What two of them add. Each one says how much of it isn't committed. */
 const inApi = { loose: files(file('src/export/csv.ts', 11, 3), file('src/export/csv.test.ts', 18, 0)), committed: files(file('src/export/csv.ts', 46, 0, { status: 'A' }), file('src/export/index.ts', 2, 0, { status: 'A' }), file('src/routes.ts', 7, 1), file('package.json', 1, 1)) }
 const inWeb = { loose: files(file('src/orders/Export.tsx', 27, 0, { status: 'A' }), file('src/orders/List.tsx', 6, 2)), committed: files(file('src/orders/api.ts', 9, 0)) }
@@ -155,9 +155,13 @@ export default defineCheck({
   empty: seeing(empty),
   'ready to merge': opened(ready),
   'still going': opened(early),
-  'nothing committed yet': opened({ ...early, size: size(4, 62, 5), parts: early.parts.map((item) => ({ ...item, commits: 0, committed: files(), size: item.loose.size, notes: [] })) }),
-  'files that somebody has read': opened({ ...early, parts: early.parts.map((item) => ({ ...item, loose: { ...item.loose, files: item.loose.files.map((one, index) => ({ ...one, seen: index ? 'viewed' as const : 'changed' as const })) } })) }),
+  'nothing committed yet': opened({ ...early, size: size(4, 62, 5), parts: early.parts.map((item) => ({ ...item, commits: 0, committed: files(), size: item.loose!.size, notes: [] })) }),
+  'files that somebody has read': opened({ ...early, parts: early.parts.map((item) => ({ ...item, loose: { ...item.loose!, files: item.loose!.files.map((one, index) => ({ ...one, seen: index ? 'viewed' as const : 'changed' as const })) } })) }),
   'a lot of files': opened({ ...early, size: size(1240, 48210, 9120), uncommitted: 1236, parts: [part('api', { branch: 'export-csv', where: 'In the original folder', size: size(1240, 48210, 9120), committed: inApi.committed, loose: { ...files(...Array.from({ length: 100 }, (_, index) => file(`src/generated/${'abcde'[index % 5]}/model-${index}.ts`, 40, 7))), size: size(1236, 48160, 9118), more: 1136 } })] }),
+  'a lot of repositories': opened({ ...early, uncommitted: 62, parts: Array.from({ length: 31 }, (_, index) => {
+    const { loose, committed, ...others } = part(`service-${index}`, { branch: 'export-csv', where: 'In the original folder', notes: [note('warning', '2 files not committed')] })
+    return others
+  }) }),
   "files that Git can't compare": opened({ ...early, parts: early.parts.map((item) => ({ ...item, loose: { ...files(), problem: "Git can't compare 2 files with the last commit." } })) }),
   'something is more urgent than its review': opened({ ...early, next: next('warning', 'web is in the middle of a rebase', '2 files have conflicts.', { inSourceControl: true }), approval: { tone: 'accent', title: 'In review, round 1 of 3', text: 'Codex has the word.' } }),
   'in another project': opened(foreign),

@@ -138,8 +138,6 @@ function Overview({ found }: { found: View }) {
 const STATUS_WORDS: Record<string, string> = { A: 'new', D: 'deleted', R: 'renamed', C: 'copied', undone: 'staged, then undone' }
 /** A longer list scrolls on its own, and what's below it stays close. In pixels. */
 const HIGHEST_LIST = 400
-/** With more files than this in all of the lists together, each one gets shorter. Orca refuses a panel with too much in it. */
-const MOST_FILES = 250
 
 /** The files by folder. The ones without a folder come first, or they would look like a part of the one above them. */
 function foldersOf(files: File[]) {
@@ -171,8 +169,10 @@ const OpenWorkspace = ({ root }: { root: string }) => <Button size="sm" variant=
  * What isn't committed in a repository, or what is. A file that somebody committed and changed again is in both, each time
  * with other lines, and pressing it shows those.
  */
-function Half({ part, change, way, most }: { part: Part; change: Detail; way: Extract<Way, 'loose' | 'committed'>; most: number }) {
-  const { size, files, more, problem: why } = part[way]
+function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<Way, 'loose' | 'committed'> }) {
+  const list = part[way]
+  if (!list) return null
+  const { size, files, more, problem: why } = list
   if (why) return <Text size="xs" tone="warning">{why}</Text>
   if (!files.length) return null
   const key = `${part.id}\n${way}`
@@ -181,7 +181,6 @@ function Half({ part, change, way, most }: { part: Part; change: Detail; way: Ex
   const isOpen = known[key] ?? isLoose
   const fold = (what: string, isNow: boolean) => update(folds, (now) => ({ ...now, [what]: isNow }))
   const isUnfolded = (folder: string) => known[`${key}\n${folder}`] ?? true
-  const rest = more + Math.max(0, files.length - most)
   const title = isLoose ? 'Not committed' : 'Committed'
   return (
     <Stack gap="xs">
@@ -196,20 +195,20 @@ function Half({ part, change, way, most }: { part: Part; change: Detail; way: Ex
               doesn't listen anymore. */}
           <Box maxHeight={HIGHEST_LIST} scroll="y">
             <List label={`${title} in ${part.repo}`}>
-              {foldersOf(files.slice(0, most)).flatMap(([folder, inside]) => [
+              {foldersOf(files).flatMap(([folder, inside]) => [
                 folder !== '' && <ListItem key={`${folder}/`} icon={isUnfolded(folder) ? 'expand' : 'next'} onPress={() => fold(`${key}\n${folder}`, !isUnfolded(folder))}><Text size="sm" muted truncate>{folder}</Text></ListItem>,
                 isUnfolded(folder) && inside.map((file) => <FileItem key={file.path} file={file} onPress={() => review(change, way, { part: part.id, path: file.path })} />)
               ])}
             </List>
           </Box>
-          {rest > 0 && <Text size="xs" muted>And {plural(rest, 'more file')} in the review.</Text>}
+          {more > 0 && <Text size="xs" muted>And {plural(more, 'more file')} in the review.</Text>}
         </Box>
       )}
     </Stack>
   )
 }
 
-function Repository({ part, change, most }: { part: Part; change: Detail; most: number }) {
+function Repository({ part, change }: { part: Part; change: Detail }) {
   return (
     <Stack gap="xs">
       <Row justify="between" gap="sm">
@@ -223,8 +222,8 @@ function Repository({ part, change, most }: { part: Part; change: Detail; most: 
       {(!change.branch || part.where) && <Text size="xs" muted>{[!change.branch && (part.branch ?? 'No branch'), part.where].filter(Boolean).join(' · ')}</Text>}
       {part.root && !change.place && <Row><OpenWorkspace root={part.root} /></Row>}
       <Notes notes={part.notes} />
-      <Half part={part} change={change} way="loose" most={most} />
-      <Half part={part} change={change} way="committed" most={most} />
+      <Half part={part} change={change} way="loose" />
+      <Half part={part} change={change} way="committed" />
     </Stack>
   )
 }
@@ -233,9 +232,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
   const { title, why, authors, branch, next, approval, reason, parts, place, elsewhere, isHere, untouched, size, uncommitted } = change
   const reading = readingOf(size)
   // Without a commit, that's the same as everything.
-  const isBoth = uncommitted > 0 && parts.some(({ committed }) => committed.files.length)
-  const listed = parts.reduce((sum, { loose, committed }) => sum + loose.files.length + committed.files.length, 0)
-  const most = listed > MOST_FILES ? Math.floor(MOST_FILES / parts.length / 2) : listed
+  const isBoth = uncommitted > 0 && parts.some(({ committed, commits }) => (committed ? committed.files.length : commits))
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -279,10 +276,11 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
       {parts.length > 0 && (
         <Stack gap="sm">
           <Heading level={3}>{change.hasOrder ? 'Repositories, in merge order' : plural(parts.length, 'repository', 'repositories')}</Heading>
+          {parts.some(({ loose }) => !loose) && <Text size="xs" muted>There are too many repositories to list their files here. They're in the review.</Text>}
           {parts.map((part, index) => (
             <Stack key={part.id} gap="sm">
               {index > 0 && <Separator />}
-              <Repository part={part} change={change} most={most} />
+              <Repository part={part} change={change} />
             </Stack>
           ))}
         </Stack>

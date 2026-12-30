@@ -58,9 +58,12 @@ export type Part = {
   commits: number
   pull: Pull | null
   notes: Note[]
-  /** What isn't committed, against the last commit, and what is. A file that somebody committed and changed again is in both. */
-  loose: Files
-  committed: Files
+  /**
+   * What isn't committed, against the last commit, and what is. A file that somebody committed and changed again is in both.
+   * With too many repositories for the panel, nobody has these.
+   */
+  loose?: Files
+  committed?: Files
 }
 
 export type Detail = Card & { why: string; reason: string; untouched: string[]; parts: Part[] }

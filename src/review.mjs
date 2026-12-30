@@ -25,13 +25,15 @@ const UNREAD = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-l
 
 /**
  * @param {object} change
- * @param {{ view: string, session: object, names?: Map<string, string>, seen?: (part: object, file: object, way?: string) => string }} context
+ * @param {{ view: string, session: object, names?: Map<string, string>, seen?: (part: object, file: object, way?: string) => string, wanted?: { part?: string, path?: string } }} context
+ *   `wanted` is what somebody pressed in the panel. It's always there, however many files come before it.
  */
-export async function outlineOf(change, { view, session, names, seen = () => 'new' }) {
+export async function outlineOf(change, { view, session, names, seen = () => 'new', wanted = {} }) {
   const views = Object.keys(VIEWS).filter((id) => VIEWS[id][1](change.parts))
   // It was there a moment ago, until somebody committed the rest.
   const shown = views.includes(view) ? view : 'all'
-  let room = MOST_FILES
+  const isWanted = (part, file) => part.id === wanted.part && file.path === wanted.path
+  let room = wanted.path ? MOST_FILES - 1 : MOST_FILES
   const parts = []
   for (const part of change.parts) {
     const { groups, problem } = await groupsOf(part, shown, session)
@@ -49,8 +51,7 @@ export async function outlineOf(change, { view, session, names, seen = () => 'ne
       moreCommits: Math.max(0, commitsIn(part) - MOST_COMMITS),
       related: relatedTo(change, part, session.found.visibility, session.found.changes)?.text ?? '',
       groups: groups.map(({ id, title, files }) => {
-        const fits = [...files].sort(byFolder).slice(0, room)
-        room -= fits.length
+        const fits = [...files].sort(byFolder).filter((file) => isWanted(part, file) || room-- > 0)
         return { id, title, moreFiles: files.length - fits.length, files: fits.map((file) => outlineFile(part, file, seen, shown)) }
       })
     })

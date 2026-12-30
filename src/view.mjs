@@ -5,6 +5,9 @@ import { isRunning } from './collab.mjs'
 
 /** The most files or branches in one list of the panel. The review page has them all. */
 const LONGEST_LIST = 100
+/** The most files in all lists of a change together, and the most repositories with such lists. Orca refuses a panel with too much in it. */
+const MOST_LISTED = 250
+const MOST_WITH_LISTS = 30
 
 export const number = (value) => value.toLocaleString('en-US')
 export const plural = (count, one, many = `${one}s`) => `${number(count)} ${count === 1 ? one : many}`
@@ -475,19 +478,32 @@ const totalOf = (files, states) => ({
 /** How many files of a repository aren't committed, as its list has them. */
 const looseIn = ({ loose, uncommitted }) => loose?.length ?? uncommitted
 
+/** How many files each list of a change can have. Short lists leave their room to the long ones. */
+function roomIn(parts) {
+  if (parts.length > MOST_WITH_LISTS) return 0
+  const lengths = parts.flatMap(({ loose, inCommits }) => [loose, inCommits].map((files) => Math.min(files?.length ?? 0, LONGEST_LIST))).sort((a, b) => a - b)
+  let room = MOST_LISTED
+  for (const [index, length] of lengths.entries()) {
+    const share = Math.floor(room / (lengths.length - index))
+    if (length > share) return share
+    room -= length
+  }
+  return LONGEST_LIST
+}
+
 /** One half of what a repository adds: what's committed, or what isn't. The same file can be in both, with other lines. */
-function halfOf(part, way, seen = () => 'new') {
+function halfOf(part, way, most, seen = () => 'new') {
   const files = part[way === 'loose' ? 'loose' : 'inCommits']
   const states = (files ?? []).map((file) => seen(part, file, way))
   return {
     size: totalOf(files ?? [], states),
-    files: (files ?? []).slice(0, LONGEST_LIST).map(({ path, status, added, removed, isUndone }, index) => ({ path, status: isUndone ? 'undone' : status, added, removed, seen: states[index] })),
-    more: Math.max(0, (files ?? []).length - LONGEST_LIST),
+    files: (files ?? []).slice(0, most).map(({ path, status, added, removed, isUndone }, index) => ({ path, status: isUndone ? 'undone' : status, added, removed, seen: states[index] })),
+    more: Math.max(0, (files ?? []).length - most),
     problem: files ? '' : `Git can't compare ${plural(part.uncommitted, 'file')} with the last commit.`
   }
 }
 
-export function partView(part, change, { seen, names, project = null, withFiles = false } = {}) {
+export function partView(part, change, { seen, names, project = null, most = 0 } = {}) {
   /** In a group, each repository is in a workspace of its own. */
   const isInGroup = project?.isGroup && part.isCheckedOut && part.place && !part.place.elsewhere
   return {
@@ -503,8 +519,8 @@ export function partView(part, change, { seen, names, project = null, withFiles 
     size: sizeOf([part], seen),
     commits: commitsIn(part),
     pull: part.pull && pullView(part.pull),
-    notes: notesOf(part, change.parts, { isListed: withFiles }),
-    ...(withFiles && { loose: halfOf(part, 'loose', seen), committed: halfOf(part, 'committed', seen) })
+    notes: notesOf(part, change.parts, { isListed: most > 0 }),
+    ...(most && { loose: halfOf(part, 'loose', most, seen), committed: halfOf(part, 'committed', most, seen) })
   }
 }
 
@@ -547,13 +563,16 @@ function wayOf({ parts, hasOrder }) {
   return hasOrder ? [...Map.groupBy(parts, ({ step }) => step).values()].map(names).join(' → ') : names(parts)
 }
 
-export const detailOf = (change, context = {}) => ({
-  ...cardOf(change, context),
-  why: change.why ?? '',
-  reason: reasonOf(change),
-  untouched: change.untouched,
-  parts: change.parts.map((part) => partView(part, change, { ...context, withFiles: true }))
-})
+export function detailOf(change, context = {}) {
+  const most = roomIn(change.parts)
+  return {
+    ...cardOf(change, context),
+    why: change.why ?? '',
+    reason: reasonOf(change),
+    untouched: change.untouched,
+    parts: change.parts.map((part) => partView(part, change, { ...context, most }))
+  }
+}
 
 /** Work that isn't on a branch of its own looks like a change with one repository, but nobody can review it as one yet. */
 export function looseChange(part, project) {
