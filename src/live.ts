@@ -212,7 +212,7 @@ export const openSourceControl = (place: { root: string } | null) => attempt(() 
 export const sayTogether = (isTogether: boolean) => attempt(async () => {
   const [where, group] = [read(workspace), read(view)?.group]
   if (!where || !group) return
-  await plugin.request('group', { workspaceId: where.id, id: group.id, isTogether }, { timeoutMs: 110_000 })
+  await plugin.request('group', { workspaceId: where.id, id: group.id, mark: group.mark, isTogether }, { timeoutMs: 110_000 })
   set(openRepo, null)
   await look()
 })

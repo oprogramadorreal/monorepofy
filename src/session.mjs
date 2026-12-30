@@ -90,10 +90,11 @@ export class Session {
 
   /**
    * Looks at the whole project.
-   * @param {{ from?: string, isWatched?: boolean, isSure?: boolean, now?: number }} [how] `from` is the folder that somebody
+   * @param {{ from?: string, isWatched?: boolean, isSure?: boolean | 'any', now?: number }} [how] `from` is the folder that somebody
    *   has open now, which can be another one of the same project every time. With `isWatched`, somebody calls
    *   `touch` for every file that changes, so the other repositories don't have to be read again. With `isSure`, a
-   *   group has to have these repositories right now: anybody can move one out of it in Orca's sidebar.
+   *   group has to have these repositories right now: anybody can move one out of it in Orca's sidebar. With `'any'`, that's
+   *   also so for a group that isn't one project.
    * @returns {Promise<object>} What's there, seen from that folder.
    */
   look(how = {}) {
@@ -116,7 +117,8 @@ export class Session {
   async lookNow({ from = this.opened, isWatched = false, isSure = false, now = Date.now() }) {
     this.opens.set(keyOf(from), identityOf(from))
     let project = await this.projectOf(from, now)
-    if (isSure && project.isGroup && this.known.answeredAt !== now) {
+    const isAboutGroup = (isSure && project.isGroup) || (isSure === 'any' && project.group)
+    if (isAboutGroup && this.known.answeredAt !== now) {
       this.askOrcaAgain()
       project = await this.projectOf(from, now)
       if (this.known.answeredAt !== now) throw new Problem("Orca doesn't say right now which repositories are in this group. Try again in a moment.")
@@ -211,7 +213,7 @@ export class Session {
   }
 
   /** Whether a folder is one of this project's. A repository of a group can also be in a project, and then that one counts. */
-  hasPlace = (folder) => Boolean(this.project) && this.places(this.isOurs).some((place) => isSame(place, folder)) && !(this.project.isGroup && this.known.members.has(keyOf(folder)))
+  hasPlace = (folder) => Boolean(this.project) && this.places(this.isOurs).some((place) => isSame(place, folder)) && !(this.project.isGroup && this.known.members.has(keyOf(this.ownerOf(folder) ?? folder)))
 
   /** A place as this project can see it. */
   shown = (place) => (this.isOurs(place) ? place : { ...place, root: null, name: null, elsewhere: this.project.id ? 'another project' : 'another workspace' })

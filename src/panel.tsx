@@ -74,7 +74,7 @@ function Overview({ found }: { found: View }) {
       <Row justify="between">
         <Stack gap="none">
           <Heading level={2}>{project.name}</Heading>
-          <Text size="xs" muted>{`${plural(project.repos, 'repository', 'repositories')}${group ? ` · you're in ${group.mine}` : ''}`}</Text>
+          <Text size="xs" muted>{`${plural(project.repos, 'repository', 'repositories')}${group?.isTogether ? ` · you're in ${group.mine}` : ''}`}</Text>
         </Stack>
         <Refresh found={found} />
       </Row>
@@ -125,8 +125,8 @@ function Overview({ found }: { found: View }) {
         )}
         {leftOut.length > 0 && (
           <Collapsible
-            title={`${leftOut.length} not in this ${group ? 'group' : 'Orca project'}`}
-            description={group ? "They're in the same folder. Add them to Orca and move them into the group to see them here." : "They're in the same folder. Add them in Orca's project settings to see them here."}
+            title={`${leftOut.length} not in this ${group?.isTogether ? 'group' : 'Orca project'}`}
+            description={group?.isTogether ? "They're in the same folder. Add them to Orca and move them into the group to see them here." : "They're in the same folder. Add them in Orca's project settings to see them here."}
           >
             <Text size="xs" muted>{leftOut.join(', ')}</Text>
           </Collapsible>
@@ -285,7 +285,7 @@ function Screen() {
   }
   if (where === undefined) return <Skeleton lines={6} label="Looking at every repository" />
   const why = whyNothing(where, found)
-  const nothing = found?.group && !found.group.isTogether ? <Apart group={found.group} /> : why && <EmptyState icon="layers" title={why.title} description={why.description} />
+  const nothing = found?.group && !found.group.isTogether && !found.project.repos ? <Apart group={found.group} /> : why && <EmptyState icon="layers" title={why.title} description={why.description} />
   const count = read(reviews)?.count ?? 0
   // What waits for somebody is the same in every workspace.
   return (

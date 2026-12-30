@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isGroupId } from './groups.mjs'
 import { homeFolder, readIfThere, replaceFile } from './home.mjs'
 import { isSame } from './paths.mjs'
 import { Problem } from './problem.mjs'
@@ -31,10 +32,11 @@ export function allDescriptions() {
 
 /**
  * Whether a description is for a project. Somebody in a task folder knows the project's ID even when Orca doesn't say
- * where it is.
+ * where it is. A group is only itself: it can be gone tomorrow, and another project can have the same folder with other
+ * repositories in it.
  * @param {string[]} [others] The IDs of the other projects in Orca. One of them can have the same folder.
  */
-export const isFor = (folder, id = null, others = []) => ({ project, projectId }) => (id !== null && projectId === id) || (isSame(project, folder) && !others.includes(projectId))
+export const isFor = (folder, id = null, others = []) => ({ project, projectId }) => (id !== null && projectId === id) || (![id, projectId].some(isGroupId) && isSame(project, folder) && !others.includes(projectId))
 
 export const descriptionsFor = (...where) => allDescriptions().filter(isFor(...where))
 

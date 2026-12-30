@@ -24,6 +24,15 @@ export function Apart({ group: { mine, names, isAsked, why } }: { group: Group }
   )
 }
 
+/** The same, for a repository that has others inside of it, so there's more to see here than the question. */
+export function AlsoInGroup({ group }: { group: Group }) {
+  return (
+    <Collapsible title={`Also in a group with ${group.names.filter((name) => name !== group.mine).join(', ')}`}>
+      <Apart group={group} />
+    </Collapsible>
+  )
+}
+
 export function WhyTogether({ group: { why } }: { group: Group }) {
   return (
     <Collapsible title="Why these belong together">

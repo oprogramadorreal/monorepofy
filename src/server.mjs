@@ -257,10 +257,12 @@ function checkoutsIn(session) {
     const usual = project.isGroup ? all.find(({ folder }) => isSame(folder, repo.checkout)) : (all.find(({ isLoose }) => !isLoose) ?? all[0])
     if (usual) checkouts.set(repo.name, { ...usual, others: all.filter((item) => item !== usual) })
   }
-  const mine = project.isGroup && checkouts.get(project.group.mine)
+  if (!project.isGroup) return checkouts
+  const mine = checkouts.get(project.group.mine)
   // Without the same name, nobody can tell whether it's the agent's work or somebody else's.
-  for (const [name, checkout] of mine ? checkouts : []) if (checkout !== mine && !checkout.isLoose && (mine.isLoose || checkout.branch !== mine.branch)) {
-    const [here, wanted] = mine.isLoose ? ["isn't on a branch for this change", 'a branch of your own'] : [`is on ${mine.branch}`, `the branch ${mine.branch}`]
+  const isOnBranch = mine && !mine.isLoose
+  for (const [name, checkout] of checkouts) if (checkout !== mine && !checkout.isLoose && !(isOnBranch && checkout.branch === mine.branch)) {
+    const [here, wanted] = !isOnBranch ? [mine ? "isn't on a branch for this change" : "is one that Git can't read", 'a branch of your own'] : [`is on ${mine.branch}`, `the branch ${mine.branch}`]
     checkout.isUnclear = `${name} is on ${checkout.branch}, and this repository ${here}. If ${checkout.branch} has your work, say so with "branch". If it's somebody else's, leave it as it is, make a worktree of ${name} with ${wanted}, and describe the change again.`
   }
   return checkouts

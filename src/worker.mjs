@@ -16,7 +16,7 @@ import { Problem } from './problem.mjs'
 import { isForMe, requestView } from './requests.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
 import { reviewPromptFor } from './reviewing.mjs'
-import { branchRows, checkoutOf, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
+import { branchRows, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
 import { broughtBy, promptFor } from './summary.mjs'
 import { readTab, writeTab } from './tab.mjs'
@@ -193,10 +193,14 @@ export const workerWith = (cli, others = {}) => (orca) => {
   }
 
   /** Whether the repositories of a group belong together is up to the person. From then on, agents that start know it too. */
-  orca.panels.handle('group', async ({ workspaceId, id, isTogether }) => {
+  orca.panels.handle('group', async ({ workspaceId, id, mark, isTogether }) => {
     const { front } = await localWorkspace(workspaceId)
-    const { session, found } = await lookFrom(front.path)
-    if (found.project.group?.id !== id) throw new Problem("This repository isn't in that group anymore. Look at what's here now, and press again.")
+    const { session, found } = await lookFrom(front.path, { isSure: 'any' })
+    const { group } = found.project
+    if (group?.id !== id || group.mark !== mark) {
+      tellEverybody()
+      throw new Problem('Other repositories are in this group now. Look at them, and press again.')
+    }
     if (jobs.get(id)?.isRunning) throw new Problem("Something is still going on in these repositories. Wait until it's done.")
     await sayAbout(id, isTogether)
     places.until = 0
@@ -264,13 +268,15 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const { agentsAt, busy } = await agentsNow()
     // Somebody can press twice.
     if (jobs.get(jobKeyOf(front.id))?.isRunning) return { job: jobIn(front), question: null }
-    const items = repos.map((item) => ({ to: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
+    // Another repository can have this name by now.
+    const items = repos.map((item) => ({ to: null, ...item, standing: found.standings.find(({ repo, folder }) => repo === item.repo && isSame(folder, item.folder)) }))
     const isAsSeen = ({ mark, standing }) => mark === standing?.mark
     // The plan for many of them says what they're on, so it can be newer than what somebody saw before that.
     const isPlan = action === 'switch' && !isOne && !sure.includes('plan')
     const known = items.filter((item) => item.standing && (isPlan || isAsSeen(item)))
     // An agent in one repository of a group can be at work in the others from there.
-    const nearby = found.project.isGroup ? [...new Set(session.reposIn(busy).map(session.repoAt))].filter(Boolean) : []
+    const nearbyOf = (folders) => (found.project.isGroup ? [...new Set(session.reposIn(folders).map(session.repoAt))].filter(Boolean) : [])
+    const nearby = nearbyOf(busy)
     const question = known.length ? questionFor({ action, isOne, sure }, known, { isTask: found.project.isTask, agentsAt, nearby }) : null
     if (question) return { job: null, question }
 
@@ -278,7 +284,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     // Until it's the turn of a repository, somebody can start an agent in it.
     const objection = ({ standing }) => async () => {
       const now = await agentsNow().catch(() => null)
-      return now ? objectionTo({ action, isOne, sure }, now.agentsAt(standing.folder)) : "Orca doesn't say whether an agent is at work in it. Try again in a moment."
+      return now ? objectionTo({ action, isOne, sure }, now.agentsAt(standing.folder), nearbyOf(now.busy)) : "Orca doesn't say whether an agent is at work in it. Try again in a moment."
     }
     const doing = {
       fetch: ({ standing }) => fetchOne(standing),
@@ -288,7 +294,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const isFine = (item) => item.standing && (action === 'fetch' || isAsSeen(item))
     // All workspaces of a group show what became of it, and they can have other folders of the same repository.
     const labelOf = (repo) => (repo?.isWorktree ? `${repo.name} in ${namesOf(all).get(repo.checkout) ?? repo.checkout}` : undefined)
-    const work = items.map((item) => ({ repo: item.repo, label: labelOf(repoOf(item.repo)), checkout: item.standing && checkoutOf(item.standing), gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
+    const work = items.map((item) => ({ repo: item.repo, label: labelOf(repoOf(item.repo)), folder: item.standing?.folder, branch: item.standing?.branch, gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
     const group = found.project.isGroup ? found.project.id : null
     const tell = often(TELL_AGAIN_MS, (job) => orca.panels.post('progress', { workspaceId: front.id, group, job: jobView(job) }))
     const job = startJob(action, work, tell, async () => {

@@ -587,7 +587,7 @@ export function viewOf(found, { open: wanted = null, names = new Map(), seen, no
  * What to know about a group in Orca's sidebar, and why it's one project or not. Nobody has to believe it: the person can
  * say something else.
  */
-export function groupView({ id, names, mine, folder, isTogether, said, strangers }) {
+export function groupView({ id, mark, names, mine, folder, isTogether, said, strangers }) {
   const others = names.filter((name) => name !== mine)
   const home = folder?.split(/[\\/]/).at(-1)
   const doubt = strangers.length
@@ -597,7 +597,7 @@ export function groupView({ id, names, mine, folder, isTogether, said, strangers
     together: "They're in one group in Orca's sidebar, and you said that they belong together.",
     apart: `You said that ${mine} has nothing to do with ${listed(others)}, although they're in one group in Orca's sidebar.`
   }[said] ?? (isTogether ? `They're in one group in Orca's sidebar, and have the folder ${home} for themselves.` : `They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. ${doubt}`)
-  return { id, mine, names, isTogether, isAsked: !isTogether && said === null, why }
+  return { id, mark, mine, names, isTogether, isAsked: !isTogether && said === null, why }
 }
 
 /**

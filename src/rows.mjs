@@ -61,9 +61,6 @@ function placeIn({ isGroup, group, repos }, { repo, folder }, names) {
   return { isMine, where: isWorktree && !isMine ? (names.get(folder) ?? folder) : '', root: isMine ? null : folder }
 }
 
-/** Which checkout this is about, and the branch in it. In a group, another workspace can have another one of the same repository. */
-export const checkoutOf = ({ folder, branch }) => `${folder}\n${branch ?? ''}`
-
 function rowOf(found, standing, names) {
   const { repo, mark, isUnreadable = false, branch = null, head = null, home = null, follows = null, isIts, remotes = [], fetchedAt = null } = standing
   const { work, pull } = isUnreadable ? { work: null, pull: null } : workIn(found, standing, names)
@@ -73,7 +70,7 @@ function rowOf(found, standing, names) {
     branch,
     commit: branch || !head ? null : head.slice(0, 7),
     mark,
-    checkout: checkoutOf(standing),
+    folder: standing.folder,
     home,
     isHome: Boolean(branch) && branch === home,
     follows: follows && isIts ? nameOf(follows) : null,
@@ -150,7 +147,8 @@ const AT_WORK = 'An agent is at work here'
  * yes to that. See `questionFor` for what's before that.
  * @param {'in' | 'around' | null} where Whether the agent is in this folder, or in one around it.
  */
-export function objectionTo({ action, isOne = false, sure = [] }, where) {
+export function objectionTo({ action, isOne = false, sure = [] }, where, nearby = []) {
+  if (!where && action === 'switch' && nearby.length && !sure.includes('agent')) return `An agent started to work in ${listed(nearby)} in the meantime, and it can be at work on this one too. Look at it, and press once more.`
   const isNever = action === 'switch' && (where === 'in' || !isOne)
   if (!where || (sure.includes('agent') && !isNever)) return null
   return `An agent started to work here in the meantime. ${isNever ? "Wait until it's done." : 'Look at it, and press once more.'}`
@@ -167,7 +165,7 @@ const ask = (tone, title, text, more = {}) => ({ tone, title, text, moves: [], s
  *   agent is at work in a folder, or in one around it. `nearby` are the repositories of a group where one is.
  */
 export function questionFor({ action, isOne = false, sure = [] }, items, { isTask, agentsAt, nearby = [] }) {
-  const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, mark: standing.mark, ...(to && { to }), ...(remote !== undefined && { remote }) })) })
+  const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, folder: standing.folder, mark: standing.mark, ...(to && { to }), ...(remote !== undefined && { remote }) })) })
   if (action === 'pull') {
     const hasAgent = items.some(({ standing }) => canPull(standing).state === 'ready' && agentsAt(standing.folder))
     if (!hasAgent || sure.includes('agent')) return null
@@ -223,7 +221,7 @@ export function jobView({ kind, at, total, doing, results: all, isRunning, isSto
   const results = all.map((result) => ({ ...result, repo: result.label ?? result.repo }))
   const called = total === 1 ? (results[0]?.repo ?? doing[0] ?? null) : null
   const only = called && (all[0]?.repo ?? called)
-  const failed = all.filter(({ state }) => state === 'failed').map(({ repo, checkout = null }) => ({ repo, checkout }))
+  const failed = all.filter(({ state }) => state === 'failed').map(({ repo, folder = null, branch = null }) => ({ repo, folder, branch }))
   const job = { kind, at, only, isRunning, isStopping, done: results.length, total, tone: 'accent', title: '', text: '', open: [], fine: [], failed: [], summary: !isRunning && broughtBy(results).length ? (summary ?? NO_SUMMARY) : null }
   if (isRunning) return { ...job, title: `${DOING[kind]} ${called ?? `${number(results.length)} of ${number(total)}`}`, text: isEnding ? 'Looking at them again' : only ? '' : listed(doing, 3) }
   if (only) return { ...job, ...lineFor(kind, results[0]), failed }

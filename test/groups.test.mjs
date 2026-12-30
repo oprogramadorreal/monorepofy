@@ -8,7 +8,7 @@ import { questionFor, repositoriesOf } from '../src/rows.mjs'
 import { groupView, viewOf } from '../src/view.mjs'
 import { inPlace, placeFor, placesIn } from '../src/where.mjs'
 import { startServer } from './agents.mjs'
-import { commit, git, home, manyRepos, newFolder, newRepo, newTask, newWorktree, openSession, orcaGroup, orcaProject, write } from './helpers.mjs'
+import { commit, git, home, manyRepos, newFolder, newRepo, newTask, newWorktree, openSession, orcaGroup, orcaProject, remove, write } from './helpers.mjs'
 
 const at = (folder, ...names) => names.map((name) => join(folder, name))
 const checkoutsOf = ({ repos }) => Object.fromEntries(repos.map(({ name, checkout }) => [name, checkout]))
@@ -65,7 +65,11 @@ test('a repository inside of another one changes nothing about their group', asy
   }
   // Without a group that belongs together, it's what it was before.
   const unsure = await projectAt(join(folder, 'api'), orcaGroup(at(folder, 'api', 'web'), { id: 'nested', others: at(folder, 'clock') }))
-  assert.deepEqual([unsure.repos.map(({ name }) => name), unsure.group], [['api', 'vendor'], null])
+  assert.deepEqual([unsure.isGroup, unsure.repos.map(({ name }) => name), unsure.group.isTogether], [false, ['api', 'vendor'], false])
+  // And somebody chose this repository for another project, so the group isn't about it.
+  const shop = orcaProject(folder, { members: at(folder, 'api', 'docs') })
+  const chosen = await projectAt(join(folder, 'api'), [shop, ...known])
+  assert.deepEqual([chosen.isGroup, chosen.group, chosen.repos.map(({ name }) => name)], [false, null, ['api', 'vendor']])
 })
 
 test('one change in a group is on the same branch in every repository, wherever that is', async () => {
@@ -178,8 +182,24 @@ test('a group and a multi-repo project in the same folder never mix up what agen
   const theirs = talk('.', [both, known[1]])
   assert.doesNotMatch(await theirs.call('changes'), /Only for the group/)
   await theirs.call('describe_change', { title: 'For the project', repositories: [{ name: 'api', what: 'y' }] })
-  const all = allDescriptions().filter(({ project }) => project === folder)
-  assert.deepEqual(all.map(({ title, projectId }) => [title, projectId]).sort(), [['For the project', shop.id], ['Only for the group', 'group:mixed']])
+  const saved = () => allDescriptions().filter(({ project }) => project === folder).map(({ title, projectId }) => [title, projectId]).sort()
+  assert.deepEqual(saved(), [['For the project', shop.id], ['Only for the group', 'group:mixed']])
+  // That stays so when the group isn't in Orca anymore.
+  const later = talk('.', [both])
+  assert.doesNotMatch(await later.call('changes'), /Only for the group/)
+  await later.call('describe_change', { title: 'For docs', repositories: [{ name: 'web', what: 'z' }] })
+  assert.deepEqual(saved().filter(([, id]) => id === 'group:mixed'), [['Only for the group', 'group:mixed']])
+})
+
+test("a group never goes on with what somebody said about the folder that it's in", async () => {
+  const folder = manyRepos('api', 'docs', 'web')
+  for (const name of ['api', 'docs', 'web']) git(join(folder, name), 'switch', '-qc', 'login')
+  const talk = (place, projects) => startServer(place, {}, { projects: async () => projects })
+  await talk(folder, []).call('describe_change', { title: 'About the folder', repositories: [{ name: 'api', what: 'x' }, { name: 'docs', what: 'y' }] })
+  const inGroup = talk(join(folder, 'api'), orcaGroup(at(folder, 'api', 'web'), { id: 'later' }))
+  assert.doesNotMatch(await inGroup.call('changes'), /About the folder/)
+  await inGroup.call('describe_change', { title: 'About the group', repositories: [{ name: 'api', what: 'z' }] })
+  assert.deepEqual(allDescriptions().filter(({ project }) => project === folder).map(({ title, projectId }) => [title, projectId]).sort(), [['About the folder', null], ['About the group', 'group:later']])
 })
 
 test('nothing happens in a repository that somebody took out of the group', async () => {
@@ -281,6 +301,11 @@ test('an agent in one repository of a group knows the others, and describes the 
   const about = (more) => ({ title: 'Sign in', repositories: [{ name: 'lib', what: 'x', ...more }] })
   assert.match((await main.call('describe_change', about())).error, /^lib is on clean-up, and this repository isn't on a branch for this change\. If clean-up has your work, say so with "branch"\./)
   assert.match(await main.call('describe_change', about({ branch: 'clean-up' })), /^Saved\./)
+  // It's the same when Git can't read the one where the agent is.
+  write(join(folder, 'docs'), '.git/index', 'broken')
+  assert.match((await main.call('describe_change', about())).error, /^lib is on clean-up, and this repository is one that Git can't read\./)
+  remove(join(folder, 'docs', '.git', 'index'))
+  git(join(folder, 'docs'), 'reset', '-q')
 
   // Everybody in the group sees what it said, and nobody else.
   const seenFrom = async (place, projects) => (await openSession(place, {}, { projects: async () => projects }).look()).changes.map(({ title }) => title)

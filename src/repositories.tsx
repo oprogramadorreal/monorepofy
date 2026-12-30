@@ -4,7 +4,7 @@ import {
   Badge, Button, Callout, Collapsible, Heading, Input, List, ListItem, Progress, read, RelativeTime, Row, set, Skeleton,
   Stack, Text
 } from 'orca'
-import { WhyTogether } from './group'
+import { AlsoInGroup, WhyTogether } from './group'
 import { act, branches, forget, goTo, isOff, job, openRepo, question, search, show, showRepo, stop, summarize, tab } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
 import type { Action, Branch, Job, Question, Repo, Summary, View } from './protocol'
@@ -12,8 +12,8 @@ import type { Action, Branch, Job, Question, Repo, Summary, View } from './proto
 /** More than these are hard to look through, and searching is quicker. */
 const MOST_SHOWN = 50
 
-const wish = (action: Action, rows: Repo[], isOne: boolean) => act({ action, isOne, sure: [], repos: rows.map(({ repo, mark }) => ({ repo, mark })) })
-const goHome = (rows: Repo[], isOne: boolean) => act({ action: 'switch', isOne, sure: [], repos: rows.flatMap(({ repo, mark, home }) => (home ? [{ repo, mark, to: home }] : [])) })
+const wish = (action: Action, rows: Repo[], isOne: boolean) => act({ action, isOne, sure: [], repos: rows.map(({ repo, folder, mark }) => ({ repo, folder, mark })) })
+const goHome = (rows: Repo[], isOne: boolean) => act({ action: 'switch', isOne, sure: [], repos: rows.flatMap(({ repo, folder, mark, home }) => (home ? [{ repo, folder, mark, to: home }] : [])) })
 
 // ---- What the worker says about it ---------------------------------------------------------------
 
@@ -63,7 +63,7 @@ function Summarize({ summary: { state } }: { summary: Summary }) {
 
 function Done({ now, rows }: { now: Job; rows: Repo[] }) {
   // Trying again has to be about the same branch in the same folder. In a group, another workspace can show others.
-  const again = now.kind === 'switch' ? [] : rows.filter(({ repo, checkout }) => now.failed.some((item) => item.repo === repo && item.checkout === checkout))
+  const again = now.kind === 'switch' ? [] : rows.filter(({ repo, folder, branch }) => now.failed.some((item) => item.repo === repo && item.folder === folder && item.branch === branch))
   return (
     <Callout tone={now.tone} title={now.title}>
       <Stack gap="sm">
@@ -129,7 +129,7 @@ function Section({ title, rows, hasBranch = true, hasCount = true }: { title: st
 
 function Everyone({ found }: { found: View }) {
   const { rows, home, isTask, ownBranch, fetchedAt, unfetched, away } = found.repositories
-  const { group } = found
+  const group = found.group?.isTogether ? found.group : null
   const others = rows.filter((row) => row.home && !row.isHome)
   const lost = rows.filter((row) => !row.home)
   const isWaiting = isOff()
@@ -168,6 +168,7 @@ function Everyone({ found }: { found: View }) {
       <Section title={lost.length < rows.length ? 'No main branch known' : 'Repositories'} rows={lost.filter(isListed)} />
       {away.length > 0 && <Text size="xs" muted>Not in this workspace: {away.join(', ')}.</Text>}
       {group && <WhyTogether group={group} />}
+      {!group && found.group && <AlsoInGroup group={found.group} />}
     </Stack>
   )
 }
@@ -182,7 +183,7 @@ function BranchItem({ branch, row }: { branch: Branch; row: Repo }) {
       icon={isCurrent ? 'check' : 'branch'}
       current={isCurrent}
       disabled={isOff() || isCurrent || where !== null}
-      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, remote }] })}
+      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, folder: row.folder, mark: row.mark, to: name, remote }] })}
     >
       <Stack gap="none">
         <Row justify="between" gap="sm">

@@ -65,6 +65,8 @@ export type Repo = {
   commit: string | null
   /** Another one as soon as a button would mean something else. */
   mark: string
+  /** Where it's checked out. */
+  folder: string
   /** Where it belongs: its main branch, or the one of the task in a task folder. Null when nobody knows. */
   home: string | null
   isHome: boolean
@@ -111,7 +113,7 @@ export type Branch = {
 
 export type Action = 'fetch' | 'pull' | 'switch'
 /** What somebody pressed. With `isOne`, it's only about this repository. `sure` is what they said yes to already. */
-export type Wish = { action: Action; isOne: boolean; sure: string[]; repos: { repo: string; mark: string; to?: string; remote?: string | null }[] }
+export type Wish = { action: Action; isOne: boolean; sure: string[]; repos: { repo: string; folder: string; mark: string; to?: string; remote?: string | null }[] }
 /** What to ask before something happens. Without `ask`, the answer is no, and this says why. */
 export type Question = Line & {
   moves: { repo: string; text: string }[]
@@ -136,7 +138,7 @@ export type Job = Line & {
   open: { repos: string[]; tone: Tone; text: string }[]
   fine: { repo: string; text: string }[]
   /** The ones that can work another time. */
-  failed: { repo: string; checkout: string | null }[]
+  failed: { repo: string; folder: string | null; branch: string | null }[]
   /** Null when there's nothing to sum up. */
   summary: Summary | null
 }
@@ -145,7 +147,7 @@ export type Job = Line & {
  * The group in Orca's sidebar that this repository is in, when it's a project of its own there. With `isAsked`, nobody
  * knows yet whether they belong together.
  */
-export type Group = { id: string; mine: string; names: string[]; isTogether: boolean; isAsked: boolean; why: string }
+export type Group = { id: string; mark: string; mine: string; names: string[]; isTogether: boolean; isAsked: boolean; why: string }
 
 export type View = {
   project: { name: string; repos: number; isTask: boolean; isMultiRepo: boolean }
@@ -226,7 +228,7 @@ declare module 'orca' {
     /** Fetches, pulls, or goes to another branch. The ID is the one of the workspace that the panel shows. */
     act: { input: Wish & { workspaceId: string }; output: { job: Job | null; question: Question | null } }
     /** Whether the repositories of a group belong together. */
-    group: { input: { workspaceId: string; id: string; isTogether: boolean }; output: null }
+    group: { input: { workspaceId: string; id: string; mark: string; isTogether: boolean }; output: null }
     /** Leaves the ones alone that it didn't start yet. */
     stop: { input: { workspaceId: string }; output: null }
     /** Somebody read what became of it. */

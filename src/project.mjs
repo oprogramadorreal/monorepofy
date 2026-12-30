@@ -4,7 +4,7 @@
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isRepository, isShared, reposIn } from './git.mjs'
-import { isTogether, saidAbout } from './groups.mjs'
+import { isTogether, markOf, saidAbout } from './groups.mjs'
 import { isInside, isSame, keyOf, wayTo } from './paths.mjs'
 import { checkoutsOf, gitFolderOf, originalOf, readRepository } from './repository.mjs'
 
@@ -34,9 +34,10 @@ export async function projectAt(opened, all = [], { isQuick = false } = {}) {
   const itself = isRepository(here) ? await checkoutAt(here, '') : null
   const alone = inside.length ? null : itself
   const project = closest(await fittingIn(known, { task, here, inside, alone }), here, around?.project)
-  // What somebody put into the folder of a task has to do with that one, and not with a group. And a group says more than
-  // what else is in the folder of a repository, like a submodule.
-  const group = itself && !project && !around ? await groupAt(itself, all.filter(({ isGroup }) => isGroup), known, isQuick) : null
+  // What somebody put into the folder of a task has to do with that one, and not with a group. A project where somebody chose
+  // this repository counts more too. But what else is in the folder of a repository, like a submodule, doesn't.
+  const isTheirs = Boolean(project || around) || (itself && !alone && (await fittingIn(known, { task, here, inside, alone: itself })).length > 0)
+  const group = itself && !isTheirs ? await groupAt(itself, all.filter(({ isGroup }) => isGroup), known, isQuick) : null
   if (group?.isGroup) return group
   // What somebody chose for a project is the original there, also when it's a worktree of something else.
   const isChosen = Boolean(project) && (isSame(project.folder, here) || Boolean(alone && project.members?.some((member) => isSame(member.folder, here))))
@@ -67,7 +68,7 @@ export async function projectAt(opened, all = [], { isQuick = false } = {}) {
     isTask,
     isMultiRepo: Boolean(project?.members),
     isGroup: false,
-    group: alone && group,
+    group,
     repos: repos.map((repo) => ({
       name: repo.name,
       folder: repo.folder,
@@ -85,7 +86,7 @@ export async function projectAt(opened, all = [], { isQuick = false } = {}) {
  * The project that a repository belongs to when Orca only has it on its own, in a group with others. Everybody has the
  * same one from any of these repositories. When nobody knows whether they belong together, this only says what the group is.
  * @returns {Promise<object | null>} As in `projectAt`, with `isGroup`. Or only the `group`: its ID, the names of its
- *   repositories and which one is `mine`, whether it `isTogether`, what the person `said` about that, and which
+ *   repositories and which one is `mine`, a `mark` that is another one when others are in it, whether it `isTogether`, what the person `said` about that, and which
  *   `strangers` are in the same folder.
  */
 async function groupAt(alone, groups, projects, isQuick) {
@@ -95,7 +96,7 @@ async function groupAt(alone, groups, projects, isQuick) {
   if (!found) return null
   const { id, name, folder, strangers, members } = found
   const isIt = isTogether(found)
-  const group = { id, names: members.map((member) => member.name), mine: members.find(isMine).name, folder, isTogether: isIt, said: saidAbout(found), strangers }
+  const group = { id, mark: markOf(members), names: members.map((member) => member.name), mine: members.find(isMine).name, folder, isTogether: isIt, said: saidAbout(found), strangers }
   if (!isIt) return group
   const branch = isQuick ? null : await ownBranchAt(alone.at)
   return {

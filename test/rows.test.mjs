@@ -152,7 +152,7 @@ test('says what will happen before it sends many of them to another branch', () 
   assert.equal(question.title, 'Switch 2 repositories to main?')
   assert.deepEqual(question.moves, [{ repo: 'api', text: 'login → main' }, { repo: 'web', text: 'No branch → main' }])
   assert.deepEqual(question.stays.map(({ repos, text }) => [repos, text]), [[['docs', 'lib'], '2 files not committed.']])
-  assert.deepEqual(question.ask, { action: 'switch', isOne: false, sure: ['plan'], repos: [{ repo: 'api', mark: 'mark-api', to: 'main' }, { repo: 'web', mark: 'mark-web', to: 'main' }] })
+  assert.deepEqual(question.ask, { action: 'switch', isOne: false, sure: ['plan'], repos: [{ repo: 'api', folder: '/shop/api', mark: 'mark-api', to: 'main' }, { repo: 'web', folder: '/shop/web', mark: 'mark-web', to: 'main' }] })
   assert.equal(questionFor(question.ask, items.slice(0, 2), nowhere), null)
   // An agent can have started since then.
   for (const asked of [{ action: 'switch' }, question.ask]) assert.deepEqual([questionFor(asked, items, { ...nowhere, agentsAt: () => 'around' })].map(({ title, confirm, ask }) => [title, confirm, ask]), [['An agent is at work here', null, null]])
@@ -177,7 +177,7 @@ test('only asks about one repository when there is a reason, and never twice abo
   const busy = one({}, { ...nowhere, agentsAt: () => 'in' }, ['agent'])
   assert.deepEqual([busy.title, busy.confirm], ['An agent is at work in api', null])
   // The answer is about the same branch as the question, and there can be one here and one on the remote.
-  for (const about of [{ remote: null }, { remote: 'origin' }, {}]) assert.deepEqual(questionFor({ action: 'switch', isOne: true }, [{ ...wanted([standing('api', { added: 1 })])[0], ...about }], nowhere).ask.repos, [{ repo: 'api', mark: 'mark-api', to: 'main', ...about }])
+  for (const about of [{ remote: null }, { remote: 'origin' }, {}]) assert.deepEqual(questionFor({ action: 'switch', isOne: true }, [{ ...wanted([standing('api', { added: 1 })])[0], ...about }], nowhere).ask.repos, [{ repo: 'api', folder: '/shop/api', mark: 'mark-api', to: 'main', ...about }])
 })
 
 test('asks before a pull only when an agent is at work, and never before a fetch', () => {
@@ -203,7 +203,7 @@ test('says what became of all of them, and what somebody has to look at', () => 
   const job = jobOf('pull', [['web', 'done', '3 new commits'], ['api', 'done', '1 new commit'], ['docs', 'same', 'Nothing new.'], ['lib', 'stays', '2 files not committed.'], ['mobile', 'failed', "Can't reach origin. Are you online?"], ['infra', 'failed', "Can't reach origin. Are you online?"]])
   assert.deepEqual([job.tone, job.title], ['danger', '2 updated · 1 had nothing new · 1 skipped · 2 failed'])
   assert.deepEqual(job.open, [{ repos: ['mobile', 'infra'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['lib'], tone: 'warning', text: '2 files not committed.' }])
-  assert.deepEqual([job.fine, job.failed], [[{ repo: 'api', text: '1 new commit' }, { repo: 'web', text: '3 new commits' }], ['mobile', 'infra'].map((repo) => ({ repo, checkout: null }))])
+  assert.deepEqual([job.fine, job.failed], [[{ repo: 'api', text: '1 new commit' }, { repo: 'web', text: '3 new commits' }], ['mobile', 'infra'].map((repo) => ({ repo, folder: null, branch: null }))])
   assert.deepEqual([jobOf('fetch', [['api', 'done'], ['web', 'done']])].map(({ tone, title, fine }) => [tone, title, fine]), [['success', '2 fetched', []]])
   // Nobody can say about this one that it had nothing new.
   assert.deepEqual([jobOf('pull', [['api', 'same', 'Nothing new.'], ['web', 'alone', "login isn't on a remote yet."]])].map(({ tone, title, open }) => [tone, title, open]), [['success', '1 had nothing new · 1 not on a remote', []]])
@@ -230,7 +230,7 @@ test('says what became of a single one, and how far something is', () => {
   assert.deepEqual(one('pull', [['api', 'same', 'Nothing new.']]), ['neutral', 'Nothing new for api', '', []])
   assert.deepEqual(one('pull', [['api', 'alone', "login isn't on a remote yet."]]), ['neutral', 'Nothing to pull for api', "login isn't on a remote yet.", []])
   assert.deepEqual(one('switch', [['api', 'stays', '1 file not committed.']]), ['warning', 'api stays as it is', '1 file not committed.', []])
-  assert.deepEqual(one('fetch', [['api', 'failed', "origin isn't there."]]), ['danger', "Couldn't fetch api", "origin isn't there.", [{ repo: 'api', checkout: null }]])
+  assert.deepEqual(one('fetch', [['api', 'failed', "origin isn't there."]]), ['danger', "Couldn't fetch api", "origin isn't there.", [{ repo: 'api', folder: null, branch: null }]])
   assert.deepEqual(one('switch', [['api', 'unsure', 'It took more than 10 minutes.']]), ['danger', 'Look at api', 'It took more than 10 minutes.', []])
   const running = (more) => [jobOf('pull', [['api', 'done']], { total: 4, isRunning: true, ...more })].map(({ title, text, done, total }) => [title, text, done, total])[0]
   assert.deepEqual(running({ doing: ['web', 'docs'] }), ['Pulling 1 of 4', 'web and docs', 1, 4])

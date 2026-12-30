@@ -1,9 +1,14 @@
 // The groups in Orca's sidebar. Somebody can have every repository as a project of its own, and the ones that belong
 // together in one group. But people also put projects in a group that have nothing to do with each other. So this says how
 // sure anybody can be, and keeps what the person said about it.
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, parse } from 'node:path'
 import { homeFolder, readIfThere, replaceFile } from './home.mjs'
-import { isInside, isSame } from './paths.mjs'
+import { isInside, isSame, keyOf } from './paths.mjs'
+
+/** What the ID of a group starts with, so nobody takes it for one of Orca's projects. */
+const GROUP = 'group:'
+export const isGroupId = (id) => typeof id === 'string' && id.startsWith(GROUP)
 
 /**
  * The groups with several repositories. Orca only says which projects are in the same one, and not what it's called. When
@@ -25,7 +30,7 @@ export function groupsIn(all, home) {
     const strangers = around ? all.filter(({ group, folder }) => group !== id && isInside(folder, around) && !isSame(folder, around)).map(({ name }) => name).sort() : []
     const folder = strangers.length ? null : around
     return [{
-      id: `group:${id}`,
+      id: `${GROUP}${id}`,
       isGroup: true,
       name: folder ? basename(folder) : shortList(members.map(({ name }) => name)),
       folder,
@@ -46,6 +51,9 @@ function folderAround(folders, home) {
 }
 
 const shortList = (names) => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
+
+/** Another one as soon as other repositories are in the group. */
+export const markOf = (members) => createHash('sha1').update(JSON.stringify(members.map(({ folder }) => keyOf(folder)).sort())).digest('hex').slice(0, 12)
 
 // ---- What the person said ----------------------------------------------------------------------
 

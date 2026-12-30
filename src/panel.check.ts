@@ -54,7 +54,7 @@ const foreign: Detail = {
 }
 
 const repo = (name: string, more: Partial<Repo> = {}): Repo => ({
-  repo: name, branch: 'main', commit: null, mark: name, checkout: name, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: at - 2 * HOUR, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more
+  repo: name, branch: 'main', commit: null, mark: name, folder: `/shop/${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: at - 2 * HOUR, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more
 })
 const elsewhere = (branch: string) => ({ branch, isHome: false, follows: `origin/${branch}` })
 const everyone: Repositories = {
@@ -99,13 +99,13 @@ const found: View = {
 const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [], older: [], leftOut: [], quiet: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'] }
 
 /** Every repository is a project of its own in Orca, and they're in one group there. This one has api open. */
-const group: Group = { id: 'group:shop', mine: 'api', names: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'], isTogether: true, isAsked: false, why: "They're in one group in Orca's sidebar, and have the folder shop for themselves." }
+const group: Group = { id: 'group:shop', mark: 'shop', mine: 'api', names: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'], isTogether: true, isAsked: false, why: "They're in one group in Orca's sidebar, and have the folder shop for themselves." }
 const asGroup: Repositories = {
   ...everyone,
   rows: everyone.rows.map((row) => ({ ...row, isMine: row.repo === 'api', root: row.repo === 'api' ? null : `/shop/${row.repo}`, ...(row.repo === 'shared' && { ...elsewhere('order-again'), home: 'order-again', isHome: true, where: 'order-again' }) })),
   ownBranch: 'order-again'
 }
-const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...found.project, name: 'api', repos: 0, isTask: false, isMultiRepo: false }, group: { id: 'group:work', mine: 'api', names: ['api', 'docs', 'web'], isTogether: false, isAsked: true, why: "They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. clock and notes are in the same folder and aren't in the group, so nobody can tell.", ...more } })
+const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...found.project, name: 'api', repos: 0, isTask: false, isMultiRepo: false }, group: { id: 'group:work', mark: 'work', mine: 'api', names: ['api', 'docs', 'web'], isTogether: false, isAsked: true, why: "They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. clock and notes are in the same folder and aren't in the group, so nobody can tell.", ...more } })
 const inGroup: Detail = {
   ...early, repos: ['api', 'web', 'shared'], way: 'shared → api → web', isHere: true,
   next: next('warning', "Commit what's left in api and web", "3 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
@@ -164,7 +164,7 @@ export default defineCheck({
   'repositories with other main branches': second({ ...everyone, rows: [...everyone.rows.slice(1), repo('old', { branch: 'master', home: 'master' }), repo('strange', { branch: 'x', home: null, isHome: false, follows: null })], home: null }),
   'while it pulls': second(everyone, { job: job({ isRunning: true, done: 3, tone: 'accent', title: 'Pulling 3 of 7', text: 'infra, mobile and shared' }) }),
   'after it pulled': second(everyone, { job: job({
-    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'].map((name) => ({ repo: name, checkout: name })), summary: { state: 'none', problem: '' }, fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
+    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'].map((name) => ({ repo: name, folder: `/shop/${name}`, branch: 'main' })), summary: { state: 'none', problem: '' }, fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
     open: [{ repos: ['infra', 'mobile'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['api'], tone: 'warning', text: '2 files not committed. To pull it anyway, press it in the list.' }]
   }) }),
   'after it pulled without problems': second(everyone, { job: pulled() }),
