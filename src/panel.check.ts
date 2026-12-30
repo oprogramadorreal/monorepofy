@@ -109,7 +109,7 @@ const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...fo
 const inGroup: Detail = {
   ...early, repos: ['api', 'web', 'shared'], way: 'shared → api → web', isHere: true,
   next: next('warning', "Commit what's left in api and web", "3 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
-  parts: [part('shared', { branch: 'export-csv', purpose: 'Say what a line looks like', where: 'In export-csv', root: '/worktrees/shared/export-csv', notes: [note('neutral', 'Not pushed')] }), ...early.parts.map((item) => ({ ...item, root: item.repo === 'web' ? '/shop/web' : null }))]
+  parts: [part('shared', { branch: 'export-csv', purpose: 'Say what a line looks like', where: 'In export-csv', root: '/worktrees/shared/export-csv', notes: [note('neutral', 'Not pushed')] }), ...early.parts.map((item) => (item.repo === 'web' ? { ...item, root: '/shop/web' } : { ...item, where: 'In this workspace' }))]
 }
 
 const MINUTE = 60_000

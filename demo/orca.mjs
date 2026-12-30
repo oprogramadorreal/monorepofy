@@ -485,7 +485,7 @@ test('repositories that are projects of their own are one project when they are 
   assert.deepEqual(groups.map(({ folder, members }) => [folder, members.map((member) => member.folder).sort()]), [[market, inMarket]])
 
   // Orca makes a workspace of only one repository at a time. The same name makes it one change.
-  const [api, web] = ['api', 'web'].map((name) => orca('worktree', 'create', '--repo', `path:${join(market, name)}`, '--name', 'gift-cards', '--no-parent', ...(name === 'api' ? ['--activate'] : [])).worktree.path)
+  const [api, web] = ['api', 'web'].map((name) => orca('worktree', 'create', '--repo', `path:${join(market, name)}`, '--name', 'gift-cards', '--no-parent', ...(name === 'api' ? ['--activate'] : [])).worktree.path).map((folder) => realpathSync.native(folder))
   assert.deepEqual((await lookFrom('api')).leftOut, [])
   commit(api, 'src/gifts.js', 'export const route = 1\n', 'Take gift cards')
   commit(web, 'src/gifts.js', 'export const field = 1\n', 'Ask for a gift card')
@@ -512,7 +512,7 @@ test('the buttons are for all of a group, and the others are one press away', as
   commit(theirs, 'gifts.md', 'Gifts\n', 'Say how gift cards work')
   git(theirs, 'push', '-q', join(root, 'remotes', 'docs'), 'main')
   await pressTab('Repositories')
-  await sees('This is for every repository below, not only for api.')
+  await sees('These buttons are for every repository below, not only for api.')
   await press('Fetch all 3')
   await sees('1 to pull')
   await press('Pull all 3')

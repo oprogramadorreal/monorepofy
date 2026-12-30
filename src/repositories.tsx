@@ -145,7 +145,6 @@ function Everyone({ found }: { found: View }) {
           <Heading level={2}>{found.project.name}</Heading>
           <Text size="xs" muted>
             {plural(rows.length, 'repository', 'repositories')}
-            {group && ` · you're in ${group.mine}`}
             {fetchedAt && <> · fetched <RelativeTime at={fetchedAt} muted /></>}
             {unfetched > 0 && ` · ${unfetched < rows.length ? `${unfetched} ` : ''}not fetched yet`}
           </Text>

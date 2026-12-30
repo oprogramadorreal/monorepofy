@@ -475,6 +475,8 @@ export function sizeOf(parts, seen = () => 'new') {
 }
 
 export function partView(part, change, { seen, names, project = null, withFiles = false } = {}) {
+  /** In a group, each repository is in a workspace of its own. */
+  const isInGroup = project?.isGroup && part.isCheckedOut && part.place && !part.place.elsewhere
   return {
     id: part.id,
     repo: part.repo,
@@ -482,9 +484,9 @@ export function partView(part, change, { seen, names, project = null, withFiles 
     step: change.hasOrder ? part.step : null,
     purpose: purposeOf(part, titleOf(change, names)),
     branch: part.branch,
-    where: change.place ? '' : whereOf(part, names),
+    where: change.place ? '' : isInGroup && isAt(part, project) ? 'In this workspace' : whereOf(part, names),
     /** The folder of its own workspace, when that isn't the one that's open. */
-    root: project?.isGroup && part.isCheckedOut && part.place && !part.place.elsewhere && !isAt(part, project) ? part.folder : null,
+    root: isInGroup && !isAt(part, project) ? part.folder : null,
     size: sizeOf([part], seen),
     commits: commitsIn(part),
     pull: part.pull && pullView(part.pull),

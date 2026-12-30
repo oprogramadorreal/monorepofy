@@ -142,7 +142,7 @@ test('sees the whole project from one repository, and says where each one is', a
   // Each repository has a Source Control of its own, and only the ones that need something are in here.
   assert.deepEqual([other.next.title, other.next.places], ["Commit what's left in lib", [{ repo: 'lib', root: join(folder, 'lib') }]])
   const { parts } = viewOf(found, { names, open: { id: mine.id } }).detail
-  assert.deepEqual(parts.map(({ repo, where, root }) => [repo, where, root]), [['api', 'In login', null], ['web', 'In sign-in', web]])
+  assert.deepEqual(parts.map(({ repo, where, root }) => [repo, where, root]), [['api', 'In this workspace', null], ['web', 'In sign-in', web]])
 
   const { rows, home: main, ownBranch } = repositoriesOf(found, { names })
   assert.deepEqual([main, ownBranch], ['main', 'login'])
