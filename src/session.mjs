@@ -4,7 +4,7 @@ import { realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { groupWork, repoOf } from './changes.mjs'
 import { changedSince, filesFromBefore, isRunning, reposOf, runsWhere, spansOf, withoutFolder } from './collab.mjs'
-import { aboutThese, allDescriptions, isFor } from './descriptions.mjs'
+import { allDescriptions, isFor, withNamesIn } from './descriptions.mjs'
 import { identityOf, isMoved } from './disk.mjs'
 import { hasCommits, isRepository, sinceLastCommit } from './git.mjs'
 import { askCommits, askPulls, gitHubRepo, learnHosts } from './github.mjs'
@@ -143,7 +143,7 @@ export class Session {
     ].map(({ folder, place }) => [keyOf(folder), { repo, folder, place }])))
     const described = Map.groupBy(allDescriptions(), isFor(project.folder, project.id, this.otherProjects()))
     const ofThis = described.get(true) ?? []
-    this.descriptions = project.isGroup ? aboutThese(project.repos, ofThis) : ofThis
+    this.descriptions = project.isGroup ? withNamesIn(project.repos, ofThis) : ofThis
     // One runs in a folder of this project, or in a smaller one, and everything that it's about is this project's. Once a
     // task folder is gone, only what an agent described in there still says whose it was.
     const ours = new Set(this.places(this.isOurs).map(keyOf))
@@ -225,9 +225,10 @@ export class Session {
     // What was planned in a project that isn't in Orca anymore is over.
     if (projectId !== null && !project && this.known.hasAnswered) return []
     const members = project ? membersOf(project) : []
-    const repoHere = (name) => [members.find((member) => member.name === name)?.folder, join(folder, name), basename(folder) === name && folder]
+    // In a group, only the folder says which one it was.
+    const repoHere = ({ name, folder: own }) => (own ? [own] : [members.find((member) => member.name === name)?.folder, join(folder, name), basename(folder) === name && folder])
       .map((path) => path && this.checkouts.get(keyOf(path))?.repo.name).find(Boolean)
-    return [repositories, ...earlier.map((item) => item.repositories)].flat().map(({ name, branch }) => ({ repo: repoHere(name), branch })).filter(({ repo }) => repo)
+    return [repositories, ...earlier.map((item) => item.repositories)].flat().map((part) => ({ repo: repoHere(part), branch: part.branch })).filter(({ repo }) => repo)
   }
 
   /**

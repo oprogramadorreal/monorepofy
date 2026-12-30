@@ -102,7 +102,7 @@ async function placeAt(folder, session, patienceMs) {
   // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
   const around = repositoryAround(folder)
   const inGroup = around && (await projectOf(around))
-  if (inGroup?.isGroup) Object.assign(session, { opened: around, group: inGroup.id })
+  if (inGroup?.isGroup) Object.assign(session, { opened: around, group: inGroup.id, told: foldersOf(inGroup) })
   else if (around && !(await reposIn(folder)).length) return null
   const { here, repos, isGroup, group, folder: home } = inGroup?.isGroup ? inGroup : await projectOf(folder)
   const mine = repos.filter(({ checkout }) => checkout)
@@ -238,8 +238,24 @@ async function lookAgain(session, { withGitHub = true } = {}) {
   // Somebody can have changed a group since the agent started.
   const { project } = await session.look({ isSure: true })
   if (session.group && project.id !== session.group) throw new Problem("This repository isn't in the same project anymore as when you started, so nothing here is about it. The person can change that in Orca's sidebar or in the Monorepofy panel. An agent that starts now knows how it is.")
+  if (session.group) checkNames(session, project)
   if (withGitHub) await session.askGitHub({ isUrgent: true })
   return session.found
+}
+
+const foldersOf = ({ repos }) => new Map(repos.map(({ name, folder }) => [name, folder]))
+
+/**
+ * An agent only knows the repositories of a group by their names. When one of those is about another repository now, it
+ * has to hear that first, and once is enough. Otherwise it would say about that one what it knows about the other.
+ */
+function checkNames(session, project) {
+  const now = foldersOf(project)
+  const others = [...now].filter(([name, folder]) => session.told.has(name) && !isSame(session.told.get(name), folder))
+  session.told = new Map([...session.told, ...now])
+  if (!others.length) return
+  const all = others.map(([name, folder]) => `${name} is the one in ${folder}`)
+  throw new Problem(`Somebody changed which repositories belong together, and ${others.length > 1 ? 'some names are' : 'a name is'} about another repository than before. Now ${someOf(all)}. What you know about the one from before isn't about it. Look at it, then call this again.`)
 }
 
 /**

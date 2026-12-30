@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { allDescriptions } from '../src/descriptions.mjs'
+import { nextInOrder } from '../src/changes.mjs'
+import { allDescriptions, withNamesIn } from '../src/descriptions.mjs'
 import { groupsIn, isTogether, sayAbout } from '../src/groups.mjs'
 import { projectAt } from '../src/project.mjs'
 import { questionFor, repositoriesOf } from '../src/rows.mjs'
@@ -223,6 +224,90 @@ test('nothing that somebody said about a repository is about another one with it
   await second.call('describe_change', { title: 'About the second one', repositories: [{ name: 'web', what: 'z' }] })
   const said = allDescriptions().filter(({ projectId }) => projectId === 'group:swapped').map(({ title, repositories }) => [title, repositories.map(({ name, what }) => [name, what])]).sort()
   assert.deepEqual(said, [['About both', [['api', 'y']]], ['About the first one', [['web', 'x']]], ['About the second one', [['web', 'z']]]])
+})
+
+/** A change in two repositories of a group, where api waits for web, and what it looks like once others are in the group. */
+async function newOrder(id, ...names) {
+  const folder = manyRepos(...names)
+  const [api, web] = at(folder, ...names)
+  for (const repo of [api, web]) {
+    git(repo, 'switch', '-qc', 'login')
+    commit(repo, { 'login.js': 'x\n' }, 'Let people sign in')
+  }
+  await sayAbout(`group:${id}`, true)
+  const talk = (...members) => startServer(api, {}, { projects: async () => orcaGroup(members, { id }) })
+  const seen = async (...members) => {
+    const { changes } = await openSession(api, {}, { projects: async () => orcaGroup(members, { id }) }).look()
+    return changes.map(({ title, parts, ...change }) => [title, parts.map(({ repo, needs }) => [repo, needs.map((need) => need.repo)]), nextInOrder({ ...change, parts }).map(({ repo }) => repo)])
+  }
+  await talk(api, web).call('describe_change', { title: 'Sign in', repositories: [{ name: 'web', what: 'x' }, { name: 'api', what: 'y', after: ['web'] }] })
+  return { folder, api, web, talk, seen }
+}
+
+test('a repository that gets another name in a group keeps what somebody said about it', async () => {
+  const { folder, api, web, talk, seen } = await newOrder('wider', 'client/api', 'client/web', 'server/web')
+  assert.deepEqual(await seen(api, web), [['Sign in', [['web', []], ['api', ['web']]], ['web']]])
+  // With one from somewhere else, the names say where each one is.
+  const all = [api, web, join(folder, 'server/web')]
+  assert.deepEqual(await seen(...all), [['Sign in', [['client/web', []], ['client/api', ['client/web']]], ['client/web']]])
+  assert.doesNotMatch(await talk(...all).call('describe_change', { repositories: [{ name: 'client/api', what: 'z' }] }), /isn't part of this change/)
+  assert.deepEqual(await seen(api, web), [['Sign in', [['web', []], ['api', ['web']]], ['web']]])
+  assert.equal(allDescriptions().filter(({ projectId }) => projectId === 'group:wider').length, 1)
+})
+
+test('what waits for a repository that left the group still waits for it, whatever has its name now', async () => {
+  const { api, web, talk, seen } = await newOrder('left', 'api', 'web')
+  const other = join(newFolder(), 'web')
+  newRepo(other)
+  git(other, 'switch', '-qc', 'login')
+  const gone = [['Sign in', [['web (left the group)', []], ['api', ['web (left the group)']]], []]]
+  assert.deepEqual(await seen(api, other), gone)
+  // Another project knows which one of them somebody described in the group.
+  const describedIn = async (folder, repo) => {
+    const theirs = openSession(folder, {}, { projects: async () => [orcaProject(folder, { members: [repo] }), ...orcaGroup([api, other], { id: 'left' })] })
+    await theirs.look()
+    return theirs.fromOthers.branches
+  }
+  assert.deepEqual([await describedIn(dirname(web), web), await describedIn(dirname(other), other)], [[{ repo: 'web', branch: 'login' }], []])
+  // Nothing of that gets lost when somebody goes on with the rest.
+  await talk(api, other).call('describe_change', { repositories: [{ name: 'api', what: 'z' }] })
+  assert.deepEqual(await seen(api, other), gone)
+  assert.deepEqual(await seen(api, web), [['Sign in', [['web', []], ['api', ['web']]], ['web']]])
+})
+
+test('every repository that left a group has a name of its own', () => {
+  const part = (name, folder, after = []) => ({ name, folder: join(root, folder), after })
+  const said = { repositories: [part('api', 'api', ['web', 'web (left the group)']), part('web', 'second'), part('web (left the group)', 'first')], without: [{ name: 'docs', folder: join(root, 'docs') }], earlier: [{ repositories: [part('web', 'first')] }] }
+  const names = (...repos) => {
+    const [{ repositories, without, earlier }] = withNamesIn(repos.map(([name, folder]) => ({ name, folder: join(root, folder) })), [said])
+    return [repositories.map(({ name }) => name), repositories[0].after, without[0].name, earlier[0].repositories[0].name]
+  }
+  const [first, second] = ['web (left the group) (2)', 'web (left the group)']
+  assert.deepEqual(names(['api', 'api'], ['web', 'third'], ['docs', 'docs']), [['api', second, first], [second, first], 'docs', first])
+  assert.deepEqual(names(['shop/api', 'api'], ['shop/web', 'first'], ['docs', 'other']), [['shop/api', second, 'shop/web'], [second, 'shop/web'], 'docs (left the group)', 'shop/web'])
+})
+
+test('an agent hears that a name is about another repository now, before it says anything about that', async () => {
+  const folder = manyRepos('api', 'web')
+  const other = join(newFolder(), 'web')
+  newRepo(other)
+  for (const repo of [...at(folder, 'api', 'web'), other]) git(repo, 'switch', '-qc', 'login')
+  await sayAbout('group:stale', true)
+  let web = join(folder, 'web')
+  const talk = () => startServer(join(folder, 'api'), {}, { projects: async () => orcaGroup([join(folder, 'api'), web], { id: 'stale' }) })
+  const first = talk()
+  assert.match(await first.call('changes'), /web/)
+  web = other
+  const describe = (agent, what) => agent.call('describe_change', { title: 'Sign in', repositories: [{ name: 'web', what }] })
+  await describe(talk(), 'About the second one')
+  const said = () => allDescriptions().filter(({ projectId }) => projectId === 'group:stale').map(({ repositories }) => repositories.map(({ what }) => what))
+  const { error } = await describe(first, 'About the first one')
+  assert.match(error, /a name is about another repository than before\. Now web is the one in /)
+  assert.ok(error.includes(other))
+  assert.deepEqual(said(), [['About the second one']])
+  // Once is enough.
+  await describe(first, 'Looked at it')
+  assert.deepEqual(said(), [['Looked at it']])
 })
 
 test('an agent never goes on in another project than the one where it started', async () => {
