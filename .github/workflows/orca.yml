@@ -65,9 +65,16 @@ jobs:
           echo "NODE=$(node -p process.execPath)" >> "$GITHUB_ENV"
           echo "CODEX=$(npm root --global)/@openai/codex/bin/codex.js" >> "$GITHUB_ENV"
       # Its window stays hidden, but it listens to whoever knows the port. Node takes the place of GitHub's command line, see
-      # demo/git-hub.cjs.
+      # demo/git-hub.cjs. That's fine here, because nobody uses this computer after that.
       - name: Start it
         run: |
+          gh=$(command -v gh)
+          case "$RUNNER_OS" in
+            Windows) cp -f "$NODE" "${gh%.exe}.exe" ;;
+            macOS) cp -f "$NODE" "$gh" ;;
+            Linux) sudo cp -f "$NODE" "$gh" ;;
+          esac
+          test "$(gh --version)" = "$(node --version)"
           git config --global user.name Ana
           git config --global user.email ana@example.com
           "$ORCA" --remote-debugging-port="$ORCA_PORT" > "$RUNNER_TEMP/orca.log" 2>&1 &
@@ -78,7 +85,6 @@ jobs:
           sleep 10
         env:
           ORCA_BACKGROUND_LAUNCH: '1'
-          GH_PATH: ${{ env.NODE }}
       - name: Try it together with Adversarial Collab
         run: |
           git clone --quiet --depth 1 https://github.com/oprogramadorreal/adversarial-collab "$RUNNER_TEMP/adversarial-collab"

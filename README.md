@@ -58,6 +58,11 @@ When something is in the way, a repository stays as it is, and the panel says wh
 
 A change in four repositories is four pull requests, and somebody has to review all of them. The **Reviews** tab shows what waits for you, and it's the same in every workspace.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/reviews-dark.png">
+  <img src="images/reviews-light.png" alt="The Reviews tab. On the left, a change that waits for a review, with its three pull requests in merge order and the button Review with Claude. On the right, the same change after a review, with what changed since then and the button Review again with Claude.">
+</picture>
+
 1. **Whoever wants your review asks for it on GitHub**, as always: they add you as a reviewer of each pull request, or tell their agents to do that. You don't need a message about it.
 2. **Orca tells you**, once for each change, also while the panel is closed. The number in the status bar says how many wait. Press it to see them.
 3. **Press Review with Claude**, or with another agent. It gets the newest commits and opens the agent in a new tab, in the project that has these repositories. The agent reads all pull requests of the change together, also how they fit together, and tells you what it found.

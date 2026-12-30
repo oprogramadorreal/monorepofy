@@ -2,7 +2,7 @@
 // plugin there, so it only runs on a computer that nobody uses: see .github/workflows/orca.yml.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test, { after } from 'node:test'
@@ -310,7 +310,7 @@ test('the same goes for a task that is removed while the plugin is off', async (
 // ---- What others ask somebody to review ----------------------------------------------------------
 
 /** GitHub, as the plugin sees it here: see git-hub.cjs. */
-const waiting = join(tmpdir(), 'waiting.json')
+const waiting = join(root, 'waiting.json')
 const saved = () => JSON.parse(readFileSync(join(homedir(), '.monorepofy/reviews.json'), 'utf8')).accounts.marta
 const pulls = []
 
@@ -379,7 +379,8 @@ async function choose(label, option) {
 }
 
 test('somebody hears once that a change waits for them, while the panel is closed', async () => {
-  copyFileSync(join(plugin, 'demo/git-hub.cjs'), join(tmpdir(), 'api.js'))
+  // Orca can start the plugin with another temporary folder.
+  for (const folder of new Set([tmpdir(), process.platform === 'win32' ? tmpdir() : '/tmp'])) writeFileSync(join(folder, 'api.js'), `require(${JSON.stringify(join(plugin, 'demo/git-hub.cjs'))})(${JSON.stringify(waiting)})`)
   openPull('api', 7, 1)
   openPull('web', 8, 2)
   sayWhatWaits()
