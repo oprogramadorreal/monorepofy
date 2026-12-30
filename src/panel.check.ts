@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Branch, Card, Detail, File, Job, Next, Note, Part, Repo, Repositories, Size, View } from './protocol'
+import type { Branch, Card, Detail, File, Job, Named, Next, Note, Part, Repo, Repositories, Request, Reviews, Size, View, Waiting } from './protocol'
 
 const context = { workspaceId: 'identity:shop', branch: 'main', displayName: 'shop', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'shop', isOnThisComputer: true }
@@ -97,14 +97,33 @@ const found: View = {
 }
 const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [], older: [], leftOut: [], quiet: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'] }
 
+const MINUTE = 60_000
+const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Let customers order the same things again', step: null, size: '4 files, +30 −25', isReadable: true, notes: [note('success', 'Checks passed')], ...more })
+const request = (more: Partial<Request> = {}): Request => ({
+  id: 'again', title: 'Let customers order the same things again', who: 'ana asks for your review', at: at - 4 * MINUTE, way: 'shared → api → web', reason: 'ana linked these as one change.', also: '', place: { name: 'shop', isHere: true },
+  pulls: [waiting('shared', 41, { step: 1 }), waiting('api', 187, { step: 2, size: '9 files, +280 −71' }), waiting('web', 266, { step: 3, size: '5 files, +102 −25', notes: [note('accent', 'Checks running')] })],
+  review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: '' }, ...more
+})
+const guess = request({ id: 'export', title: 'export-csv', at: at - 3 * HOUR, way: 'api, web', reason: "These only have an author and a branch name in common, so this is a guess. Leave out what doesn't belong.", pulls: [waiting('api', 190, { title: 'Export orders as CSV' }), waiting('web', 271, { title: 'A button for the export', notes: [note('danger', 'Checks failed: test, lint')] })] })
+const single = request({ id: 'docs', title: 'Say how refunds work', who: 'Assigned to you, by ben', at: at - 26 * HOUR, way: '', reason: '', pulls: [waiting('docs', 12, { title: 'Say how refunds work', size: '1 file, +18 −2' })] })
+const reviewsOf = (changes: Request[], more: Partial<Reviews> = {}): Reviews => ({ login: 'marta', at: at - 20_000, problem: null, isKnown: true, count: changes.length, more: 0, changes, ...more })
+const quiet = reviewsOf([])
+const AGENTS = [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }]
+const EFFORTS = { model: { id: 'claude-opus-5-6', name: 'Opus 5.6' }, efforts: ['Low', 'Medium', 'High', 'Extra high', 'Max'].map((name) => ({ id: name.toLowerCase().replace('extra ', 'x'), name })) }
+
 const seeing = (view: View | null, more: object = {}) => ({
-  requests: { look: { workspace, view, job: null, againInMs: 30_000 }, openReview: null, openWorkspace: null, openSourceControl: null, act: { job: null, question: null }, stop: null, forget: null, branches: { branches, more: 0 }, ...more },
+  requests: { look: { workspace, view, job: null, againInMs: 30_000, reviews: quiet, isForReviews: false }, agents: AGENTS, efforts: EFFORTS, startReview: quiet, openReview: null, openWorkspace: null, openSourceControl: null, act: { job: null, question: null }, stop: null, forget: null, branches: { branches, more: 0 }, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
 const opened = (detail: Detail) => ({ ...seeing({ ...found, detail }), persisted: { workspace: { open: { id: detail.id, parts: detail.parts.map(({ id }) => id) } } } })
 /** The second tab. */
 const second = (repositories: Repositories, { job = null, repo = null }: { job?: Job | null; repo?: string | null } = {}) => ({
-  ...seeing({ ...found, repositories }, { look: { workspace, view: { ...found, repositories }, job, againInMs: 30_000 } }), persisted: { workspace: { tab: 'repositories', repo } }
+  ...seeing({ ...found, repositories }, { look: { workspace, view: { ...found, repositories }, job, againInMs: 30_000, reviews: quiet, isForReviews: false } }), persisted: { workspace: { tab: 'repositories', repo } }
+})
+
+/** The third tab. */
+const third = (reviews: Reviews, more: { agents?: typeof AGENTS; reviewer?: { agent: string | null; effort: Named | null }; view?: View } = {}) => ({
+  ...seeing(null, { look: { workspace, view: more.view ?? found, job: null, againInMs: 30_000, reviews, isForReviews: false }, agents: more.agents ?? AGENTS }), persisted: { workspace: { tab: 'reviews' }, plugin: { reviewer: more.reviewer ?? { agent: null, effort: null } } }
 })
 
 export default defineCheck({
@@ -117,7 +136,7 @@ export default defineCheck({
   'in another project': opened(foreign),
   'nothing yet': opened({ ...ready, title: 'new-idea', branch: null, authors: [], repos: [], way: '', parts: [], why: '', reason: '', approval: null, size: size(0, 0, 0), untouched: ['api', 'web'], next: next('neutral', 'Nothing changed yet') }),
   'one repository': seeing({ ...empty, project: { ...found.project, repos: 1 } }),
-  'another computer': seeing(null, { look: { workspace: { ...workspace, isOnThisComputer: false }, view: null, job: null, againInMs: 30_000 } }),
+  'another computer': seeing(null, { look: { workspace: { ...workspace, isOnThisComputer: false }, view: null, job: null, againInMs: 30_000, reviews: quiet, isForReviews: false } }),
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] },
   repositories: second(everyone),
   'repositories in a task': second({ ...everyone, rows: [repo('api', { ...elsewhere('order-again'), home: 'order-again', isHome: true, notes: [note('neutral', 'Not on a remote yet')] }), repo('web', { ...elsewhere('try-colors'), home: 'order-again' })], home: 'order-again', isTask: true, away: ['docs', 'infra', 'mobile', 'search', 'shared'] }),
@@ -133,5 +152,16 @@ export default defineCheck({
   'without an agent to open': second(everyone, { job: pulled({ summary: { state: 'none', problem: "Choose a default agent in Settings → Agents first. Auto isn't enough, because Orca doesn't say which one that is." } }) }),
   'one of the repositories': second(everyone, { repo: 'api' }),
   'one repository after a pull': second(everyone, { repo: 'docs', job: job({ only: 'docs', title: 'docs was updated', text: '4 new commits', summary: { state: 'none', problem: '' } }) }),
-  "a repository that Git can't read": second({ ...everyone, rows: [repo('web', { branch: null, home: null, isHome: false, follows: null, fetchedAt: null, notes: [note('danger', "Git can't read it. Run git status in it to see why.")], whyNoPull: "Git can't read it. Run git status in it to see why.", whyNoFetch: "Git can't read it. Run git status in it to see why." })] }, { repo: 'web' })
+  "a repository that Git can't read": second({ ...everyone, rows: [repo('web', { branch: null, home: null, isHome: false, follows: null, fetchedAt: null, notes: [note('danger', "Git can't read it. Run git status in it to see why.")], whyNoPull: "Git can't read it. Run git status in it to see why.", whyNoFetch: "Git can't read it. Run git status in it to see why." })] }, { repo: 'web' }),
+  reviews: third(reviewsOf([request(), guess, single]), { reviewer: { agent: 'claude', effort: { id: 'high', name: 'High' } } }),
+  'reviews without an agent': third(reviewsOf([request()]), { agents: AGENTS.map((agent) => ({ ...agent, isDefault: false })) }),
+  'reviews with an agent that is gone': third(reviewsOf([request()]), { reviewer: { agent: 'gemini', effort: null } }),
+  'while a review starts': third(reviewsOf([request({ review: { state: 'starting', doing: 'Getting the newest commits', agent: '', at: null, news: '', problem: '' } })])),
+  'after a review started': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 12 * MINUTE, news: '', problem: '' } })])),
+  'something changed after a review': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 2 * HOUR, news: "api changed since then. web wasn't part of it.", problem: '' } })])),
+  "a review that couldn't start": third(reviewsOf([request({ review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: "api #187: Can't reach origin. Are you online? Nothing was started." } })])),
+  'reviews in another project': third(reviewsOf([request({ place: { name: 'shop', isHere: false }, also: 'Also part of it, but not waiting for you: example/docs#7.' }), request({ id: 'far', title: 'Fix the clock', way: '', reason: '', place: null, pulls: [waiting('clock', 3, { title: 'Fix the clock', isReadable: false, notes: [note('warning', "This repository isn't in Orca")] })] })]), { view: { ...empty, project: { ...found.project, repos: 1 } } }),
+  'nothing to review': third(quiet),
+  'nobody knows what to review': third(reviewsOf([], { login: null, at: null, isKnown: false, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal." })),
+  'reviews that can be old': third(reviewsOf([request()], { problem: "GitHub didn't answer in time." }))
 })

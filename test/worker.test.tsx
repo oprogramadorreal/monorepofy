@@ -13,8 +13,8 @@ afterEach(() => worker?.deactivate())
 type Asked = { folder: string; prompt: string }
 
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
-async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true }) } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects, openAgent }
+async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }) } = {}) {
+  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects, openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {
@@ -22,10 +22,11 @@ async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent =
       'workspace.readContext': { workspaceId: 'identity:0', branch: 'main', displayName: 'Workspace 0', terminals: [] },
       'workspace.open': { opened: true },
       'editor.open': { opened: true },
-      'commands.run': { ran: true }
+      'commands.run': { ran: true },
+      'statusBar.update': { ok: true }
     }
   })
-  worker = await mountWorker({ default: workerWith(cli, { ask: gitHub(pulls), runs: async () => [] }), deactivate }, { host })
+  worker = await mountWorker({ default: workerWith(cli, { ask: gitHub(pulls), runs: async () => [], askRequests: async () => ({ login: 'ana', pulls: [], more: 0, problem: null }) }), deactivate }, { host })
   return { cli, host, workspaces }
 }
 
@@ -94,7 +95,8 @@ test("a review file from somebody else can't show a folder that isn't a workspac
 
 test('looks nowhere outside of this computer', async () => {
   const { host } = await open([newFolder()], { hostId: 'ssh:server' })
-  assert.deepEqual(await worker.request('look', {}), { workspace: { id: 'identity:0', name: 'Workspace 0', isOnThisComputer: false }, view: null, job: null, againInMs: canWatch ? 30_000 : 5_000 })
+  const { reviews, ...rest } = await worker.request('look', {})
+  assert.deepEqual(rest, { workspace: { id: 'identity:0', name: 'Workspace 0', isOnThisComputer: false }, view: null, job: null, againInMs: canWatch ? 30_000 : 5_000, isForReviews: false })
   await assert.rejects(worker.request('openReview', { id: 'x', parts: [] }), /only works with projects on this computer/)
   await assert.rejects(worker.request('act', { workspaceId: 'identity:0', action: 'fetch', isOne: false, sure: [], repos: [] }), /only works with projects on this computer/)
   assert.deepEqual(host.callsOf('editor.open'), [])
@@ -236,7 +238,7 @@ test('has the default agent sum up what a pull brought, and only once at a time'
   const { folder, api, web } = newShared()
   const asked: Asked[] = []
   let answer = () => {}
-  await open([folder], { openAgent: (about) => new Promise((resolve) => { asked.push(about); answer = () => resolve({ isAsked: true }) }) })
+  await open([folder], { openAgent: (about) => new Promise((resolve) => { asked.push(about); answer = () => resolve({ isAsked: true, name: 'Claude' }) }) })
   const from = git(`${folder}/api`, 'rev-parse', 'HEAD')
   api.pushTheirs('main', { 'new.js': 'x\n' })
   const to = api.pushTheirs('main', { 'new.js': 'y\n' })
@@ -262,7 +264,7 @@ test('has the default agent sum up what a pull brought, and only once at a time'
 
 test('says next to the pull why no agent opened, or that it can need help', async () => {
   const { folder, api } = newShared()
-  const answers = [async () => { throw new Error('Choose a default agent first.') }, async () => ({ isAsked: false }), async () => { throw new Error('Try again.') }]
+  const answers = [async () => { throw new Error('Choose a default agent first.') }, async () => ({ isAsked: false, name: 'Claude' }), async () => { throw new Error('Try again.') }]
   await open([folder], { openAgent: () => answers.shift()!() })
   api.pushTheirs('main', { 'new.js': 'x\n' })
   await worker.request('act', await wish('pull'))
@@ -282,7 +284,7 @@ test('forgets a pull once the workspace has another folder, and asks nobody abou
   // Windows never moves a folder that the worker watches, but a link to it can change.
   const opened = newFolder()
   leadElsewhere(opened, folder)
-  const { workspaces } = await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  const { workspaces } = await open([opened], { openAgent: async (about) => (asked.push(about), { isAsked: true, name: 'Claude' }) })
   // Orca can also give the same workspace another path, and then the old folder is still there.
   for (const [text, change] of [['x\n', () => (workspaces[0].path = other)], ['y\n', () => leadElsewhere(opened, other)]] as const) {
     workspaces[0].path = opened
@@ -300,7 +302,7 @@ test('forgets a pull once the workspace has another folder, and asks nobody abou
 test('asks nobody about a repository that is not the same one anymore', async () => {
   const { folder, api } = newShared()
   const asked: Asked[] = []
-  await open([folder], { openAgent: async (about) => (asked.push(about), { isAsked: true }) })
+  await open([folder], { openAgent: async (about) => (asked.push(about), { isAsked: true, name: 'Claude' }) })
   api.pushTheirs('main', { 'new.js': 'x\n' })
   await worker.request('act', await wish('pull'))
   const { at } = await ended()

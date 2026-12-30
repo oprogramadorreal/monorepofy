@@ -2,16 +2,19 @@
 // idle and starts it again when somebody asks for something, so nothing important is only in here.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { CHANGED, fetchOne, pullOne, startJob, switchOne } from './actions.mjs'
+import { bringPull, CHANGED, fetchOne, pullOne, startJob, switchOne } from './actions.mjs'
 import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { branchesIn } from './git.mjs'
 import { homeFolder, installServer } from './home.mjs'
+import { Inbox } from './inbox.mjs'
 import * as realOrca from './orca.mjs'
 import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
+import { isForMe, requestView } from './requests.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
+import { reviewPromptFor } from './reviewing.mjs'
 import { branchRows, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
 import { broughtBy, promptFor } from './summary.mjs'
@@ -19,6 +22,7 @@ import { readTab, writeTab } from './tab.mjs'
 import { findChange, viewOf } from './view.mjs'
 import { setViewed, stateOf } from './viewed.mjs'
 import { canWatch, watchFolders } from './watch.mjs'
+import { inPlace, placeFor, placesIn } from './where.mjs'
 
 /** More projects than this at a time only happen to people who are looking for something. */
 const MOST_SESSIONS = 4
@@ -31,6 +35,8 @@ const LOOK_AGAIN_MS = canWatch ? 30_000 : 5_000
 const GOOD_NEWS_MS = 60_000
 /** Orca takes 200 messages from a plugin in 10 seconds. */
 const TELL_AGAIN_MS = 250
+/** Which workspaces have which repositories seldom changes, and finding out reads many files. */
+const PLACES_ARE_FRESH_MS = 60_000
 /** What Orca says about a workspace while its agents do something, or wait for an answer before they go on. */
 const AT_WORK = ['working', 'permission']
 
@@ -57,7 +63,11 @@ export const workerWith = (cli, others = {}) => (orca) => {
       if (isMine) void refresh(session)
     }
   })
-  stop = () => watcher.close()
+  const inbox = new Inbox({ tell: (news) => orca.host.call('notifications.show', news), changed: () => (countInStatusBar(), tellEverybody()), ask: others.askRequests })
+  stop = () => {
+    watcher.close()
+    inbox.stop()
+  }
 
   /** Watches every project that somebody looked at, and what agents write down about the work. */
   function follow(session, folders = session.folders()) {
@@ -143,16 +153,24 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.panels.handle('look', async ({ workspaceId, open, isRefresh }) => {
     const { all, front } = await workspaces(workspaceId)
-    const nothing = { view: null, job: null, againInMs: LOOK_AGAIN_MS }
-    if (!front) return { workspace: null, ...nothing }
+    void inbox.look({ isUrgent: isRefresh })
+    if (isRefresh) for (const [id, { doing }] of going) if (!doing) going.delete(id)
+    const [seen, reviews] = await Promise.all([lookAtWorkspace(all, front, { open, isRefresh }), reviewsFrom({ all, front }, isRefresh)])
+    const answer = { ...seen, againInMs: LOOK_AGAIN_MS, reviews, isForReviews }
+    isForReviews = false
+    return answer
+  })
+
+  async function lookAtWorkspace(all, front, { open, isRefresh }) {
+    if (!front) return { workspace: null, view: null, job: null }
     const workspace = { id: front.id, name: front.name, isOnThisComputer: isLocal(front) }
-    if (!workspace.isOnThisComputer) return { workspace, ...nothing }
+    if (!workspace.isOnThisComputer) return { workspace, view: null, job: null }
     const { session, found } = await lookFrom(front.path, { isRefresh })
     // GitHub takes a second or two. What's here is worth seeing before that.
     void askGitHub(session, isRefresh)
     const names = namesOf(all)
-    return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front), againInMs: LOOK_AGAIN_MS }
-  })
+    return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front) }
+  }
 
   orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
     const { front } = await localWorkspace(workspaceId)
@@ -278,6 +296,97 @@ export const workerWith = (cli, others = {}) => (orca) => {
     return branchRows(branches, standing, all)
   })
 
+  // ---- What waits for the person's review ------------------------------------------------------
+
+  /** Somebody pressed the number in the status bar, and the panel doesn't know that yet. */
+  let isForReviews = false
+  /** The places from `placesIn`, and for which workspace in front that was. */
+  let places = { until: 0, front: null, found: null }
+  /** What's going on with the reviews that are about to start, by the ID of the change, and why the last one didn't. */
+  const going = new Map()
+
+  orca.commands.register('reviews', async () => {
+    isForReviews = true
+    await cli.openPanel()
+    tellEverybody()
+  })
+
+  /** The number of changes that wait. What a whole team was asked isn't in it, and without any, there's nothing to see. */
+  function countInStatusBar() {
+    const count = inbox.changes().filter(isForMe).length
+    const update = count ? { visible: true, text: `${count} to review`, tone: 'accent', tooltip: `${count === 1 ? 'One change waits' : `${count} changes wait`} for your review` } : { visible: false }
+    orca.host.call('statusBar.update', { id: 'reviews', ...update }).catch((error) => orca.log(`Couldn't change the status bar: ${error.message}`))
+  }
+
+  async function placesFrom({ all, front }, isRefresh = false) {
+    const here = front && isLocal(front) ? front : null
+    if (isRefresh || Date.now() > places.until || places.front !== (here?.path ?? null)) {
+      const found = cli.projectsInOrca().then((projects) => placesIn(all, here, projects ?? []))
+      places = { until: Date.now() + PLACES_ARE_FRESH_MS, front: here?.path ?? null, found }
+      found.catch(() => (places.until = 0))
+    }
+    return places.found
+  }
+
+  async function reviewsFrom(where, isRefresh) {
+    const { login, at, problem, more, pulls } = inbox
+    const waiting = inbox.changes()
+    const found = waiting.length ? await placesFrom(where, isRefresh).catch(() => []) : []
+    const started = inbox.started()
+    const changes = waiting.map((change) => {
+      const place = placeFor(change, found)
+      return requestView(inPlace(change, place), { place, started, going: going.get(change.id) })
+    })
+    return { login, at, problem, more, isKnown: pulls !== null, count: waiting.filter(isForMe).length, changes }
+  }
+
+  orca.panels.handle('agents', () => cli.agentsInOrca())
+  orca.panels.handle('efforts', ({ agent }) => cli.effortsOf(agent))
+
+  /**
+   * An agent reviews one change. What it reads are the newest commits right now, which can be newer than what the panel
+   * showed, and it only starts when all of them are here. That can take minutes, so the answer doesn't wait for it.
+   */
+  orca.panels.handle('startReview', async ({ workspaceId, id, keys, agent, effort }) => {
+    const where = await workspaces(workspaceId)
+    // Somebody can press twice.
+    if (!going.get(id)?.doing) void begin(where, { id, keys, agent, effort })
+    return reviewsFrom(where)
+  })
+
+  async function begin(where, { id, ...wanted }) {
+    const say = (doing, problem = '') => going.set(id, { doing, problem })
+    say('Getting the newest commits')
+    try {
+      const problem = await startReview(where, { id, ...wanted, onOpen: () => (say('Opening the agent'), tellEverybody()) })
+      if (problem) say('', problem)
+      else going.delete(id)
+    } catch ({ message }) {
+      say('', message)
+    }
+    tellEverybody()
+  }
+
+  async function startReview(where, { id, keys, agent, effort, onOpen }) {
+    await inbox.lookAgain()
+    if (inbox.problem) throw new Problem(`${inbox.problem} So nobody knows whether these are still the newest commits. Try again.`)
+    const change = inbox.changes().find(({ id: other, pulls }) => other === id || pulls.some(({ key }) => keys.includes(key)))
+    const wanted = change?.pulls.filter(({ key }) => keys.includes(key)) ?? []
+    if (!wanted.length || wanted.length < keys.length) throw new Problem("Some of this doesn't wait for your review anymore. Look at what's left, and press again.")
+    const place = placeFor({ pulls: wanted }, await placesFrom(where, true))
+    const { pulls } = inPlace({ pulls: wanted }, place)
+    const away = pulls.filter(({ here }) => !here)
+    if (away.length) throw new Problem(`${away.map(({ repo }) => repo).join(', ')} isn't in one project with the rest. Leave it out, or add it in Orca's project settings.`)
+    const brought = await Promise.all(pulls.map(async (pull) => ({ ...pull, ...(await bringPull(pull.here, pull)) })))
+    const failed = brought.filter(({ from }) => !from)
+    if (failed.length) throw new Problem(`${failed.map(({ here, number, text }) => `${here.name} #${number}: ${text}`).join(' ')} Nothing was started.`)
+    const prompt = reviewPromptFor({ ...change, pulls: brought }, place.folder)
+    onOpen()
+    const { isAsked, name } = await cli.openAgent({ folder: place.folder, prompt, agent, effort })
+    await inbox.remember(brought, name)
+    return isAsked ? '' : `${name} is open, but Orca can't say whether it knows what to do. Look at its tab.`
+  }
+
   // ---- The review page -------------------------------------------------------------------------
 
   /** What a page is about. Its file can come from anywhere, so the folder in it has to be one of Orca's workspaces. */
@@ -336,6 +445,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
   const offerServer = () => installServer().catch((error) => orca.log(`Couldn't write the file for the agents' server: ${error.message}`))
   orca.events.on('workspace.changed', offerServer)
   void offerServer()
+  // Until GitHub answers, nobody knows of anything.
+  countInStatusBar()
+  inbox.start()
 }
 
 export default workerWith(realOrca)

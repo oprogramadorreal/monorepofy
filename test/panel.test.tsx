@@ -26,6 +26,8 @@ const view = (more: Partial<View> = {}): View => ({
 const job = (more: Partial<Job> = {}): Job => ({ kind: 'pull', at: 5, only: null, isRunning: true, isStopping: false, done: 1, total: 3, tone: 'accent', title: 'Pulling 1 of 3', text: 'web', open: [], fine: [], failed: [], summary: null, ...more })
 const branch = (name: string, more: Partial<Branch> = {}): Branch => ({ name, remote: null, at: 1, isCurrent: false, where: null, ...more })
 
+const reviews = { login: 'ana', at: 1, problem: null, isKnown: true, count: 0, more: 0, changes: [] }
+
 let panel: TestPanel
 afterEach(() => panel?.unmount())
 
@@ -46,10 +48,10 @@ async function open(world: World = {}) {
         await world.onLook?.()
         if (world.trouble) throw new Error(world.trouble)
         const other = view({ project: { name: 'Other', repos: 2, isTask: false, isMultiRepo: false }, changes: [] })
-        if (workspaceId === elsewhere.id) return { workspace: elsewhere, view: other, job: null, againInMs: 30_000 }
+        if (workspaceId === elsewhere.id) return { workspace: elsewhere, view: other, job: null, againInMs: 30_000, reviews, isForReviews: false }
         const details = Object.values(world.details ?? {})
         const found = wanted && (details.find(({ id }) => id === wanted.id) ?? details.find(({ parts }) => parts.some(({ id }) => wanted.parts.includes(id))))
-        return { workspace: here, view: view({ ...world.view, detail: found ?? null }), job: world.job ?? null, againInMs: 30_000 }
+        return { workspace: here, view: view({ ...world.view, detail: found ?? null }), job: world.job ?? null, againInMs: 30_000, reviews, isForReviews: false }
       },
       openReview: act, openWorkspace: act, openSourceControl: act, stop: act,
       summarize: () => world.summarize!(),

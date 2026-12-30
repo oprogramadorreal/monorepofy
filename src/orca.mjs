@@ -84,38 +84,71 @@ export async function openPanel() {
 }
 
 /**
- * The agent that the person chose for new tabs. Orca marks none when they let it choose, when they want no agent there,
- * or when theirs isn't installed anymore. Then this doesn't take another one, also when there's only one: they decide
- * which company gets to read their code.
+ * The agents on this computer, and which one is for new tabs. Orca marks none when the person lets it choose, when they
+ * want no agent there, or when theirs isn't installed anymore.
+ * @returns {Promise<{ id: string, name: string, isDefault: boolean }[]>}
  */
-async function defaultAgent(where) {
-  const agents = (await ask(['agent', 'installed', where]))?.agents
+export async function agentsInOrca(where) {
+  const agents = (await ask(['agent', 'installed', ...(where ? [where] : [])]))?.agents
   if (!agents) throw new Problem("Orca didn't say which agents it has. Try again in a moment.")
   if (!agents.length) throw new Problem("Orca can't find an agent on this computer. Install one, or turn one on in Settings → Agents.")
-  const agent = agents.find((item) => item.default)
+  return agents.map(({ id, name, default: isDefault }) => ({ id, name, isDefault: Boolean(isDefault) }))
+}
+
+/**
+ * How hard an agent can think, with the model that it's set to. Orca only takes that together with a model, so without
+ * knowing which one that is, there's no choice. The first time, the agent itself has to say, and that takes a while.
+ * @returns {Promise<{ model: { id: string, name: string } | null, efforts: { id: string, name: string }[] }>}
+ */
+export async function effortsOf(agent, where) {
+  const reply = await call(['agent', 'models', `--agent=${agent}`, ...(where ? [where] : [])], 60_000)
+  const model = reply?.ok ? [reply.result].flat().find((item) => item?.agent === agent)?.models?.find(({ isDefault }) => isDefault) : null
+  return model ? { model: { id: model.id, name: model.label ?? model.id }, efforts: (model.efforts ?? []).map(({ value, label }) => ({ id: value, name: label ?? value })) } : { model: null, efforts: [] }
+}
+
+/**
+ * The agent to open: the one that somebody chose for this, or their default. When there's no such agent, this doesn't take
+ * another one, also when there's only one: they decide which company gets to read their code.
+ */
+async function agentFor(where, id) {
+  const agents = await agentsInOrca(where)
+  const agent = agents.find((item) => (id ? item.id === id : item.isDefault))
+  if (!agent && id) throw new Problem("Orca can't find the agent that you chose anymore. Choose another one.")
   if (!agent) throw new Problem("Choose a default agent in Settings → Agents first. Auto isn't enough, because Orca doesn't say which one that is.")
   return agent
+}
+
+/** Without a choice, it's as always. A level that this model doesn't have is never swapped for another one. */
+async function thinking({ id, name }, effort, where) {
+  if (!effort) return []
+  const { model, efforts } = await effortsOf(id, where)
+  if (!model) throw new Problem(`Orca doesn't say which model ${name} is set to, so it can't choose how hard to think. Choose “As usual”.`)
+  if (!efforts.some((item) => item.id === effort)) throw new Problem(`${model.name} doesn't have the effort “${effort}”. Choose another one.`)
+  return [`--model=${model.id}`, `--effort=${effort}`]
 }
 
 /** What Orca says when the agent got its first message: it's in the chat, or in the terminal. */
 const ARRIVED = ['journaled', 'handed-to-terminal']
 
 /**
- * Opens the default agent in a new tab of a workspace and gives it something to do. It's a chat or a terminal, as the
- * person likes that agent, and Orca shows the tab right away.
- * @returns {Promise<{ isAsked: boolean }>} Whether it got that for sure. Otherwise only the tab is there.
+ * Opens an agent in a new tab of a workspace and gives it something to do. It's a chat or a terminal, as the person likes
+ * that agent, and Orca shows the tab right away.
+ * @param {{ folder: string, prompt: string, agent?: string | null, effort?: string | null }} what Without an `agent`, it's the
+ *   default one. Without an `effort`, it thinks as hard as always.
+ * @returns {Promise<{ isAsked: boolean, name: string }>} Whether it got that for sure. Otherwise only the tab is there.
  */
-export async function openAgent({ folder, prompt }) {
+export async function openAgent({ folder, prompt, agent = null, effort = null }) {
   const where = `--worktree=path:${folder}`
-  const { id, name } = await defaultAgent(where)
+  const chosen = await agentFor(where, agent)
+  const { id, name } = chosen
   // With the value in the same word, a text can't become an option.
-  const args = ['agent', 'launch', `--agent=${id}`, where, `--prompt=${prompt}`, '--focus']
+  const args = ['agent', 'launch', `--agent=${id}`, where, ...(await thinking(chosen, effort, where)), `--prompt=${prompt}`, '--focus']
   // Orca waits up to a minute for the agent to be ready, for example while somebody says that they trust the folder.
   let reply = await call(args, 75_000)
   // Only the answer got lost, and the agent can be there. With this ID, Orca tells about that one and never opens another.
   const lost = reply?.error?.data?.operationId
   if (lost) reply = await call([...args, `--retry-launch=${lost}`])
-  if (reply?.ok) return { isAsked: ARRIVED.includes(reply.result.prompt?.outcome) }
+  if (reply?.ok) return { isAsked: ARRIVED.includes(reply.result.prompt?.outcome), name }
   if (!reply || lost) throw new Problem(`Orca didn't say whether it opened ${name}. Look for a new tab before you press again.`)
   throw new Problem(`Orca couldn't open ${name}: ${reply.error?.message ?? "it didn't say why"}`)
 }

@@ -98,5 +98,22 @@ function orderOf(shown, changes, isForAll) {
   return { steps: [...Map.groupBy(items, (item) => steps.get(item))].sort(([a], [b]) => a - b).map(([, some]) => some), unsaid: [...unsaid.values()] }
 }
 
+/**
+ * Reads the text again, from a pull request that somebody else opened. It can say anything, so this only tells what it says.
+ * @returns {{ title: string | null, items: { name: string, step: number | null, isFromElsewhere: boolean }[] } | null}
+ *   `name` is as in example/api#7. With `isFromElsewhere`, it belongs to another change and only has to go in between.
+ */
+export function readRelated(body) {
+  // Where somebody edited it on GitHub's page, the lines end in another way.
+  const text = body?.replaceAll('\r', '').split(START)[1]?.split(END)[0]
+  if (!text) return null
+  const title = text.match(/^Part of \*\*((?:\\.|[^\\*\n])+)\*\*\./m)?.[1].replace(/\\(.)/g, '$1').replaceAll('@\u200b', '@') ?? null
+  const items = text.split('\n').flatMap((line) => {
+    const [, number, names] = line.match(/^(?:(\d{1,3})\.|-) (.+)$/) ?? []
+    return [...(names ?? '').matchAll(/([\w.-]+\/[\w.-]+#\d+)( \(from another change\))?/g)].map(([, name, other]) => ({ name, step: number ? Number(number) : null, isFromElsewhere: Boolean(other) }))
+  })
+  return items.length ? { title, items: items.slice(0, 100) } : null
+}
+
 /** Nobody gets a message because of a title, and nothing in it becomes a link or a picture. */
 const escaped = (text) => text.replace(/[\\`*_[\]<>#@!]/g, (sign) => (sign === '@' ? '@\u200b' : `\\${sign}`))
