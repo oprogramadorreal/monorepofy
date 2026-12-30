@@ -133,8 +133,9 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
       const element = [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts'))
       return JSON.stringify([...(element?.querySelectorAll('.code.added, .code.removed') ?? [])].map((cell) => cell.textContent)) === wanted
     }, JSON.stringify(words))
+    // What Git says about the index can come a moment after the lines.
+    await page.waitFor(() => [...document.querySelectorAll('.group')].some(({ textContent }) => textContent === 'Partly staged'))
     await has(['// Not ready.'])
-    assert.ok((await textsOf('.group')).includes('Partly staged'))
     await press('Staged')
     await has(['// Ready.'])
     await press('Not staged')
@@ -142,8 +143,8 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
     // Somebody stages the rest, so there's nothing left to choose.
     git(`${demo.task}/api`, 'add', 'src/stock.ts')
     await page.run(() => void heard.changed())
+    await page.waitFor(() => !document.querySelector('.file .switch'))
     await has(['// Not ready.'])
-    assert.equal((await textsOf('.file .switch')).length, 0)
     git(`${demo.task}/api`, 'reset', '-q', '--', 'src/stock.ts')
     write(demo.task, path, before)
   })
