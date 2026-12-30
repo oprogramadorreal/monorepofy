@@ -311,8 +311,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
 
   orca.commands.register('reviews', async () => {
     isForReviews = true
-    await cli.openPanel()
+    const isOpen = await cli.openPanel()
     tellEverybody()
+    if (!isOpen) throw new Problem("Orca can't show the panel right now. Open a workspace, and it's on the right.")
   })
 
   /** The number of changes that wait. What a whole team was asked isn't in it, and without any, there's nothing to see. */

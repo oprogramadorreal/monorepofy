@@ -1,4 +1,4 @@
-// Small things that both tabs of the panel show.
+// Small things that more than one tab of the panel shows.
 import { Badge, Callout, IconButton, Link, read, RelativeTime, Row, Text } from 'orca'
 import { isRefreshing, problem, refresh } from './live'
 import type { Note, Pull, View } from './protocol'

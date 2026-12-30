@@ -28,7 +28,7 @@
   "contributes": {
     "panels": [{ "id": "changes", "title": "Monorepofy", "icon": { "path": "M2 4h7l5.17 5.17M2 12h11M2 20h7l5.17-5.17M21 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z" }, "entry": "src/panel.tsx", "ui": "components" }],
     "customEditors": [{ "id": "review", "title": "Review", "extensions": [".monorepofy"], "entry": "src/review/index.html", "frame": "isolated" }],
-    "commands": [{ "id": "open", "title": "Open Monorepofy", "when": "workspace" }, { "id": "reviews", "title": "Show what waits for my review", "when": "workspace" }],
+    "commands": [{ "id": "open", "title": "Open Monorepofy", "when": "workspace" }, { "id": "reviews", "title": "Show what waits for my review" }],
     "statusBarItems": [{ "id": "reviews", "icon": "bell", "tooltip": "What waits for your review", "command": "reviews" }],
     "keybindings": [{ "command": "open", "key": "Mod+Alt+K", "when": "workspace" }],
     "events": [{ "on": "workspace.changed" }],

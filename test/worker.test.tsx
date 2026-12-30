@@ -14,7 +14,7 @@ type Asked = { folder: string; prompt: string }
 
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
 async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }) } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects, openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
+  const cli = { panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => orcaProjects, openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {

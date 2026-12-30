@@ -39,7 +39,7 @@ async function open(folders: string[], waiting: Pull[], { openAgent }: { openAge
   const started: Asked[] = []
   const github = { problem: null as string | null, asked: 0 }
   const cli = {
-    panelsOpened: 0, openPanel: async () => void cli.panelsOpened++, projectsInOrca: async () => orcaProjects,
+    panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => orcaProjects,
     openAgent: async (asked: Asked) => (started.push(asked), openAgent ? openAgent(asked) : { isAsked: true, name: 'Codex' }),
     agentsInOrca: async () => [{ id: 'codex', name: 'Codex', isDefault: true }], effortsOf: async () => ({ model: null, efforts: [] })
   }

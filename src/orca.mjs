@@ -78,9 +78,10 @@ export async function projectsInOrca() {
  */
 const realOf = (path) => realpath(path).catch(() => resolve(path))
 
-/** Shows the panel in the right sidebar. An installed plugin and a folder in development have other names. */
+/** Shows the panel in the right sidebar, and says whether it's there. An installed plugin and a folder in development have other names. */
 export async function openPanel() {
-  for (const key of pluginKeys) if (await ask(['plugin', 'open', key, '--panel=changes'])) return
+  for (const key of pluginKeys) if (await ask(['plugin', 'open', key, '--panel=changes'])) return true
+  return false
 }
 
 /**
