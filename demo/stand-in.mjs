@@ -3,11 +3,20 @@
 // agent looks ready: with its name in the title, and somewhere to type.
 import { spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 
 const [file, title, real, ...given] = process.argv.slice(2)
 if (real && ['app-server', '--version', 'login', 'features'].some((word) => given.includes(word))) {
-  // Which models there are and how hard they can think, Orca asks before that. Only the real one knows, also without a sign-in.
-  spawn(process.execPath, [real, ...given], { stdio: 'inherit' }).on('exit', (code) => process.exit(code ?? 1))
+  // Before Orca opens Codex, it asks which models there are and how hard they can think. Only the real one knows. It says that
+  // without a sign-in too, but then Orca doesn't take it. So this one says that there is one.
+  const codex = spawn(process.execPath, [real, ...given], { stdio: ['pipe', 'inherit', 'inherit'] })
+  codex.on('exit', (code) => process.exit(code ?? 1))
+  codex.stdin.on('error', () => {})
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method } = JSON.parse(line)
+    if (method === 'account/read') process.stdout.write(`${JSON.stringify({ id, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } })}\n`)
+    else codex.stdin.write(`${line}\n`)
+  }).on('close', () => codex.stdin.end())
 } else {
   appendFileSync(file, [process.cwd(), ...given, ''].join('\n'))
   process.stdin.setRawMode(true).setEncoding('utf8').on('data', (typed) => {
