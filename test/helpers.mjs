@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import { after } from 'node:test'
 import { identityOf } from '../src/disk.mjs'
 import { lookAt, workOn } from '../src/git.mjs'
+import { groupsIn } from '../src/groups.mjs'
 import { Session } from '../src/session.mjs'
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'monorepofy-test-')))
@@ -149,6 +150,19 @@ export function orcaProject(folder, { members = readdirSync(folder).map((name) =
   let project = orcaProjects.find((item) => item.folder === folder)
   if (!project) orcaProjects.push((project = { id: `project-${orcaProjects.length}`, name: basename(folder), folder, members: members.map((path) => ({ name: basename(path), folder: path, remote: null, base: null, about: null })) }))
   return project
+}
+
+/**
+ * The same when each of these is a project of its own there, and all of them are in one group. `others` are projects that
+ * aren't in it.
+ */
+export const orcaGroup = (folders, { id = 'shop', others = [] } = {}) => groupsIn([...folders, ...others].map((folder) => ({ name: basename(folder), folder, group: folders.includes(folder) ? id : null, isGit: true })), home)
+
+/** What Orca does for a new workspace in one of them: a worktree of only that one, in a folder far away. */
+export function newWorktree(repo, branch) {
+  const folder = join(newFolder(basename(repo)), branch.replaceAll('/', '-'))
+  git(repo, 'worktree', 'add', '-qb', branch, folder, 'main')
+  return folder
 }
 
 /**

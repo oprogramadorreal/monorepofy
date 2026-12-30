@@ -51,7 +51,7 @@ export class Session {
   constructor(opened, { ask = askPulls, askCommits: askList = askCommits, projects = projectsInOrca, runs = runsWhere } = {}) {
     this.opened = opened
     this.others = { ask, askCommits: askList, projects, runs }
-    this.known = { until: 0, projects: [], members: new Map(), hasAnswered: false }
+    this.known = { until: 0, projects: [], groups: [], members: new Map(), hasAnswered: false }
     /** The question to Orca that has no answer yet. */
     this.asking = null
     /** What each repository looked like, by the folder of the original. */
@@ -103,12 +103,12 @@ export class Session {
       // Several can need it at the same time, and one answer is enough.
       this.asking ??= this.others.projects().finally(() => (this.asking = null))
       const answer = await this.asking
-      const projects = answer ?? this.known.projects
+      const [projects, groups] = answer ? [false, true].map((isIt) => answer.filter(({ isGroup = false }) => isGroup === isIt)) : [this.known.projects, this.known.groups]
       /** Which of them chose a folder as one of their repositories, by `keyOf` that. */
       const members = Map.groupBy(projects.flatMap(({ id, members: chosen }) => (chosen ?? []).map((member) => ({ id, key: keyOf(member.folder) }))), ({ key }) => key)
-      this.known = { until: now + (answer ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects, members, hasAnswered: Boolean(answer) || this.known.hasAnswered }
+      this.known = { until: now + (answer ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects, groups, members, hasAnswered: Boolean(answer) || this.known.hasAnswered }
     }
-    return projectAt(await realpath(folder), this.known.projects)
+    return projectAt(await realpath(folder), [...this.known.projects, ...this.known.groups])
   }
 
   async lookNow({ from = this.opened, isWatched = false, now = Date.now() }) {
@@ -148,10 +148,11 @@ export class Session {
 
   /** The same as `folders`, before the first look. */
   async findFolders(now = Date.now()) {
-    const { folder, here, repos } = await this.projectOf(this.opened, now)
+    const project = await this.projectOf(this.opened, now)
+    const { repos } = project
     const worktrees = await Promise.all(repos.map(async (repo) => (await readRepository(repo.folder, repo))?.worktrees ?? []))
     const places = await Promise.all(worktrees.flat().map((worktree) => placeOf(worktree.folder)))
-    return [folder, here, ...repos.map((repo) => repo.folder), ...places.map(({ root }) => root)]
+    return [...homesOf(project), ...repos.map((repo) => repo.folder), ...places.map(({ root }) => root)]
   }
 
   /** Every folder where something can happen. A repository of the project can be outside of its folder. */
@@ -160,7 +161,7 @@ export class Session {
   /** Every folder where somebody works on one of these repositories, or only the ones that say yes to this. */
   places(isIts = () => true) {
     const roots = [...this.seen.values()].flatMap(({ looks }) => looks.map(({ place }) => place)).filter((place) => place.root && isIts(place)).map(({ root }) => root)
-    return [...new Set([this.project.folder, this.project.here, ...roots])]
+    return [...new Set([...homesOf(this.project), ...roots])]
   }
 
   // ---- What's from another project -------------------------------------------------------------
@@ -168,8 +169,11 @@ export class Session {
   // is about is nobody's business here. This only says that there's more to know, see `alsoIn`. Without a word from
   // Orca, nobody knows whose task it is.
 
-  /** The IDs of the other projects in Orca. */
-  otherProjects = () => this.known.projects.map(({ id }) => id).filter((id) => id !== this.project.id)
+  /** The IDs of the other projects in Orca. A group with the same folder of its own has the same repositories. */
+  otherProjects() {
+    const groups = this.known.groups.filter(({ folder }) => !folder || !isSame(folder, this.project.folder))
+    return [...this.known.projects, ...groups].map(({ id }) => id).filter((id) => id !== this.project.id)
+  }
 
   /**
    * Whether a place is this project's. A worktree that somebody made by hand can be in a repository that another one
@@ -177,7 +181,7 @@ export class Session {
    * there too.
    */
   isOurs = ({ root, project }) => {
-    const { id, folder, repos } = this.project
+    const { id, folder, isGroup, repos } = this.project
     if (project) return project === id
     if (!root) return true
     const isMember = new Set(repos.map((repo) => keyOf(repo.folder)))
@@ -185,7 +189,8 @@ export class Session {
       if (this.known.members.get(at)?.some((member) => member.id !== id)) return false
       if (at === dirname(at)) break
     }
-    return !this.known.projects.some((other) => other.id !== id && isInside(root, other.folder) && !isInside(folder, other.folder))
+    const homes = isGroup ? repos.map((repo) => repo.folder) : [folder]
+    return !this.known.projects.some((other) => other.id !== id && isInside(root, other.folder) && !homes.some((home) => isInside(home, other.folder)))
   }
 
   /** Whether everything that a task of Adversarial Collab is about is in a checkout of this project. */
@@ -201,15 +206,15 @@ export class Session {
     })
   }
 
-  /** Whether a folder is one of this project's. */
-  hasPlace = (folder) => Boolean(this.project) && this.places(this.isOurs).some((place) => isSame(place, folder))
+  /** Whether a folder is one of this project's. A repository of a group can also be in a project, and then that one counts. */
+  hasPlace = (folder) => Boolean(this.project) && this.places(this.isOurs).some((place) => isSame(place, folder)) && !(this.project.isGroup && this.known.members.has(keyOf(folder)))
 
   /** A place as this project can see it. */
   shown = (place) => (this.isOurs(place) ? place : { ...place, root: null, name: null, elsewhere: this.project.id ? 'another project' : 'another workspace' })
 
   /** The branches of repositories in this project that somebody described in another one. */
   branchesIn({ project: folder, projectId, repositories, earlier }) {
-    const project = this.known.projects.find(({ id }) => id === projectId)
+    const project = [...this.known.projects, ...this.known.groups].find(({ id }) => id === projectId)
     // What was planned in a project that isn't in Orca anymore is over.
     if (projectId !== null && !project && this.known.hasAnswered) return []
     const members = project ? membersOf(project) : []
@@ -366,6 +371,11 @@ export class Session {
     this.isAllTouched = true
   }
 
+  /** Somebody can have moved a repository into a group just now, and wants to see that. */
+  askOrcaAgain() {
+    this.known.until = 0
+  }
+
   /** The checkout that a path is in, or null. */
   checkoutOf = (path) => nearestIn(this.checkouts, path)
 
@@ -520,6 +530,9 @@ export class Session {
       .filter(({ fromRemotes, isOwn, head, commits }) => fromRemotes.length || isOwn || [head, ...(commits ?? [])].some((id) => this.reviewed.has(id)))
   }
 }
+
+/** The folders that a project is about. In a group, that's each of its repositories, and not whatever is around them. */
+const homesOf = ({ folder, here, isGroup, repos }) => (isGroup ? [...repos.map((repo) => repo.folder), here] : [folder, here])
 
 /** What a list of commits is about. For one that ended, GitHub keeps the list that it had then. */
 const listOf = (pull) => [pull.repo, pull.number, isOpen(pull), pull.baseHead, pull.head].join(' ')

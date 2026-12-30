@@ -64,6 +64,18 @@ test('knows where a project really is when it is behind a link', async () => {
   assert.deepEqual([folder, members.map((item) => item.folder)], [shop, [join(shop, 'api')]])
 })
 
+test('knows which repositories are in one group of the sidebar, and leaves out what somebody hid or has elsewhere', async () => {
+  const inGroup = (id, more = {}) => repo(id, loosely(id), { displayName: id, kind: 'git', projectGroupId: 'g', ...more })
+  const known = async (...others) => {
+    fakeOrca({ repo: { repos: [inGroup('web'), inGroup('api'), inGroup('far', { connectionId: 'server' }), inGroup('old', { hiddenAt: 1 }), ...others] }, project: { projects: [{ id: 'one', displayName: 'api', kind: 'git', sourceRepoIds: ['api'] }] } })
+    return (await projectsInOrca()).map(({ id, isGroup, name, folder, strangers, members }) => [id, isGroup, name, folder, strangers, members.map((item) => item.folder)])
+  }
+  const folders = [join(shop, 'api'), join(shop, 'web')]
+  assert.deepEqual(await known(inGroup('hidden', { projectGroupId: null, hiddenAt: 1 })), [['group:g', true, 'shop', shop, [], folders]])
+  assert.deepEqual(await known(inGroup('clock', { projectGroupId: null })), [['group:g', true, 'api and web', null, ['clock'], folders]])
+  assert.deepEqual(await known(inGroup('clock', { projectGroupId: 'other' })), [['group:g', true, 'api and web', null, ['clock'], folders]])
+})
+
 test("without an answer from Orca, nobody knows its projects", async () => {
   fakeOrca({ repo: { repos: [] } })
   assert.equal(await projectsInOrca(), null)

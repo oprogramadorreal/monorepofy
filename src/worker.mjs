@@ -7,6 +7,7 @@ import { runsFolder } from './collab.mjs'
 import { changesFolder } from './descriptions.mjs'
 import { filesIn, identityOf, isMoved } from './disk.mjs'
 import { branchesIn } from './git.mjs'
+import { sayAbout } from './groups.mjs'
 import { homeFolder, installServer } from './home.mjs'
 import { Inbox } from './inbox.mjs'
 import * as realOrca from './orca.mjs'
@@ -52,8 +53,14 @@ export const workerWith = (cli, others = {}) => (orca) => {
   const sessions = []
   /** What each of them looked like when somebody last heard about it, by the folder it was seen from. */
   const marks = new WeakMap()
-  /** The last thing that somebody started in each workspace, by its ID, see `startJob`. */
+  /**
+   * The last thing that somebody started in each workspace, by its ID, see `startJob`. The workspaces of a group have the
+   * same repositories, so there it's one for all of them.
+   */
   const jobs = new Map()
+  /** The group that a workspace is in, by its ID, as somebody saw it last. */
+  const groups = new Map()
+  const jobKeyOf = (workspaceId) => groups.get(workspaceId) ?? workspaceId
 
   stop()
   const watcher = watchFolders((paths) => {
@@ -94,7 +101,10 @@ export const workerWith = (cli, others = {}) => (orca) => {
       // Before the first look, so nothing gets lost in between.
       follow(session, await session.findFolders())
     }
-    if (isRefresh) session.touchAll()
+    if (isRefresh) {
+      session.touchAll()
+      session.askOrcaAgain()
+    }
     const found = await session.look({ from: folder, isWatched: canWatch })
     tell(session, found)
     follow(session)
@@ -170,11 +180,30 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const workspace = { id: front.id, name: front.name, isOnThisComputer: isLocal(front) }
     if (!workspace.isOnThisComputer) return { workspace, view: null, job: null }
     const { session, found } = await lookFrom(front.path, { isRefresh })
+    remember(front, found)
     // GitHub takes a second or two. What's here is worth seeing before that.
     void askGitHub(session, isRefresh)
     const names = namesOf(all)
     return { workspace, view: { ...viewOf(found, { open, names, seen: stateOf }), repositories: repositoriesOf(found, { names }) }, job: jobIn(front) }
   }
+
+  function remember({ id }, { project }) {
+    if (project.isGroup) groups.set(id, project.id)
+    else groups.delete(id)
+  }
+
+  /** Whether the repositories of a group belong together is up to the person. From then on, agents that start know it too. */
+  orca.panels.handle('group', async ({ workspaceId, id, isTogether }) => {
+    const { front } = await localWorkspace(workspaceId)
+    const { session, found } = await lookFrom(front.path)
+    if (found.project.group?.id !== id) throw new Problem("This repository isn't in that group anymore. Look at what's here now, and press again.")
+    if (jobs.get(id)?.isRunning) throw new Problem("Something is still going on in these repositories. Wait until it's done.")
+    await sayAbout(id, isTogether)
+    places.until = 0
+    remember(front, await session.look({ from: front.path }))
+    tellEverybody()
+    return null
+  })
 
   orca.panels.handle('openReview', async ({ workspaceId, id, parts, part, path }) => {
     const { front } = await localWorkspace(workspaceId)
@@ -210,39 +239,46 @@ export const workerWith = (cli, others = {}) => (orca) => {
    * get another folder, and then it isn't about what's in there now. While it's going on, somebody has to be able to stop it.
    */
   function jobIn({ id, path }) {
-    const job = jobs.get(id)
-    if (!job || (!job.isRunning && isMoved({ folder: path, identity: job.identity }))) return null
+    const job = jobs.get(jobKeyOf(id))
+    // In a group, somebody can see it from another repository than the one where it started.
+    if (!job || (!job.isRunning && isMoved({ folder: groups.has(id) ? job.folder : path, identity: job.identity }))) return null
     const shown = jobView(job)
     return !job.isRunning && !shown.summary && ['success', 'neutral'].includes(shown.tone) && Date.now() - job.endedAt > GOOD_NEWS_MS ? null : shown
   }
 
-  /** Says for a folder whether an agent is at work in it, or in one around it. Orca can leave out what it doesn't know. */
+  /**
+   * Says for a folder whether an agent is at work in it, or in one around it. Orca can leave out what it doesn't know. `busy`
+   * is every folder where one is at work.
+   */
   async function agentsNow() {
     const { workspaces: all, statusTruncated } = await orca.host.call('workspace.list', { includeStatus: true })
     const busy = all.filter((item) => isLocal(item) && (item.status ? AT_WORK.includes(item.status.state) : statusTruncated)).map(({ path }) => path)
-    return (folder) => (busy.some((path) => isInside(path, folder)) ? 'in' : busy.some((path) => isInside(folder, path)) ? 'around' : null)
+    return { busy, agentsAt: (folder) => (busy.some((path) => isInside(path, folder)) ? 'in' : busy.some((path) => isInside(folder, path)) ? 'around' : null) }
   }
 
   orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
     const { front } = await localWorkspace(workspaceId)
     const identity = identityOf(front.path)
     const { session, found } = await lookFrom(front.path)
-    const agentsAt = await agentsNow()
+    remember(front, found)
+    const { agentsAt, busy } = await agentsNow()
     // Somebody can press twice.
-    if (jobs.get(front.id)?.isRunning) return { job: jobIn(front), question: null }
+    if (jobs.get(jobKeyOf(front.id))?.isRunning) return { job: jobIn(front), question: null }
     const items = repos.map((item) => ({ to: null, ...item, standing: found.standings.find(({ repo }) => repo === item.repo) }))
     const isAsSeen = ({ mark, standing }) => mark === standing?.mark
     // The plan for many of them says what they're on, so it can be newer than what somebody saw before that.
     const isPlan = action === 'switch' && !isOne && !sure.includes('plan')
     const known = items.filter((item) => item.standing && (isPlan || isAsSeen(item)))
-    const question = known.length ? questionFor({ action, isOne, sure }, known, { isTask: found.project.isTask, agentsAt }) : null
+    // An agent in one repository of a group can be at work in the others from there.
+    const nearby = found.project.isGroup ? [...new Set(session.reposIn(busy).map(session.repoAt))].filter(Boolean) : []
+    const question = known.length ? questionFor({ action, isOne, sure }, known, { isTask: found.project.isTask, agentsAt, nearby }) : null
     if (question) return { job: null, question }
 
     const repoOf = (name) => found.project.repos.find((repo) => repo.name === name)
     // Until it's the turn of a repository, somebody can start an agent in it.
     const objection = ({ standing }) => async () => {
-      const agentsAt = await agentsNow().catch(() => null)
-      return agentsAt ? objectionTo({ action, isOne, sure }, agentsAt(standing.folder)) : "Orca doesn't say whether an agent is at work in it. Try again in a moment."
+      const now = await agentsNow().catch(() => null)
+      return now ? objectionTo({ action, isOne, sure }, now.agentsAt(standing.folder)) : "Orca doesn't say whether an agent is at work in it. Try again in a moment."
     }
     const doing = {
       fetch: ({ standing }) => fetchOne(standing),
@@ -251,30 +287,31 @@ export const workerWith = (cli, others = {}) => (orca) => {
     }[action]
     const isFine = (item) => item.standing && (action === 'fetch' || isAsSeen(item))
     const work = items.map((item) => ({ repo: item.repo, gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
-    const tell = often(TELL_AGAIN_MS, (job) => orca.panels.post('progress', { workspaceId: front.id, job: jobView(job) }))
+    const group = found.project.isGroup ? found.project.id : null
+    const tell = often(TELL_AGAIN_MS, (job) => orca.panels.post('progress', { workspaceId: front.id, group, job: jobView(job) }))
     const job = startJob(action, work, tell, async () => {
       for (const { folder } of found.standings) session.touch(folder)
       await refresh(session)
     })
-    job.identity = identity
-    jobs.set(front.id, job)
+    Object.assign(job, { folder: front.path, identity })
+    jobs.set(jobKeyOf(front.id), job)
     return { job: jobView(job), question: null }
   })
 
   orca.panels.handle('stop', ({ workspaceId }) => {
-    jobs.get(workspaceId)?.stop()
+    jobs.get(jobKeyOf(workspaceId))?.stop()
     return null
   })
 
   orca.panels.handle('forget', ({ workspaceId }) => {
-    if (!jobs.get(workspaceId)?.isRunning) jobs.delete(workspaceId)
+    if (!jobs.get(jobKeyOf(workspaceId))?.isRunning) jobs.delete(jobKeyOf(workspaceId))
     return null
   })
 
   /** An agent reads everything that this pull brought. The commits are from the pull itself, so what happened since then doesn't matter. */
   orca.panels.handle('summarize', async ({ workspaceId, at }) => {
     const { front } = await localWorkspace(workspaceId)
-    const job = jobs.get(front.id)
+    const job = jobs.get(jobKeyOf(front.id))
     if (job?.at !== at || !jobIn(front)?.summary) throw new Problem("Nobody knows this pull anymore. Something else was started since then, the workspace has another folder now, or Orca started the plugin again.")
     // Somebody can press twice.
     if (job.summary?.state === 'opening') return jobView(job)
@@ -297,7 +334,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     const standing = found.standings.find((item) => item.repo === repo)
     const branches = standing && !standing.isUnreadable ? await branchesIn(standing.folder, standing.remotes) : null
     if (!branches) throw new Problem(`Git can't say which branches ${repo} has.`)
-    return branchRows(branches, standing, all)
+    return branchRows(branches, standing, all, found.project.isGroup ? found.project.repos.find(({ name }) => name === repo).folder : null)
   })
 
   // ---- What waits for the person's review ------------------------------------------------------
@@ -397,7 +434,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
     if (!place) throw new Problem("The project that the agent would open in isn't there anymore. Look at where it opens now, and press again.")
     const { pulls } = inPlace({ pulls: change.pulls.filter(({ key }) => keys.includes(key)) }, place)
     const away = pulls.filter(({ here }) => !here)
-    if (away.length) throw new Problem(`${away.map(({ repo }) => repo).join(', ')} isn't in ${place.name}. Leave it out, or add it in Orca's project settings.`)
+    if (away.length) throw new Problem(`${away.map(({ repo }) => repo).join(', ')} isn't in ${place.isGroup ? 'this group' : place.name}. Leave it out, or ${place.isGroup ? "move it into the group in Orca's sidebar" : "add it in Orca's project settings"}.`)
     const brought = await Promise.all(pulls.map(async (pull) => ({ pull, result: await bringPull(pull.here, pull) })))
     const failed = brought.filter(({ result }) => result.state !== 'done')
     if (failed.length) throw new Problem(`${failed.map(({ pull: { here, number }, result }) => `${here.name} #${number}: ${result.text}`).join(' ')} Nothing was started.`)

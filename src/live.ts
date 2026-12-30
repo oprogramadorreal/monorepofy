@@ -1,7 +1,7 @@
 // What the panel knows, how it keeps up with the worker, and what its buttons ask for. What it looks like is in
 // panel.tsx and repositories.tsx.
 import { atom, on, plugin, read, set, update, type PanelContext } from 'orca'
-import type { Agent, Branch, Card, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Wish, Workspace } from './protocol'
+import type { Agent, Branch, Detail, Efforts, Job, Named, Question, Request, Reviews, View, Waiting, Wish, Workspace } from './protocol'
 
 /** Undefined until the first look. */
 export const workspace = atom<Workspace | null | undefined>(undefined)
@@ -149,8 +149,9 @@ export function setup({ subscriptions, visible }: PanelContext) {
       void look()
     }),
     plugin.on('changed', () => isVisible() && void look()),
-    plugin.on('progress', ({ workspaceId, job: now }) => {
-      if (read(isElsewhere) || workspaceId !== read(workspace)?.id) return
+    plugin.on('progress', ({ workspaceId, group, job: now }) => {
+      const isMine = workspaceId === read(workspace)?.id || Boolean(group && group === read(view)?.group?.id)
+      if (read(isElsewhere) || !isMine) return
       // What became of it has buttons that do something with the rows below. So it only comes together with them, from the
       // next look: the workspace can have got another folder in the meantime.
       if (now.isRunning) set(job, now)
@@ -204,7 +205,17 @@ export const review = ({ id, parts }: Detail, more: { part?: string; path?: stri
   attempt(() => plugin.request('openReview', { ...here(), id, parts: parts.map((part) => part.id), ...more }))
 
 export const goTo = (root: string) => attempt(() => plugin.request('openWorkspace', { root }))
-export const openSourceControl = ({ place }: Card) => attempt(() => plugin.request('openSourceControl', { ...here(), ...(place && { root: place.root }) }))
+/** The one of a change, or of one repository in it. */
+export const openSourceControl = (place: { root: string } | null) => attempt(() => plugin.request('openSourceControl', { ...here(), ...(place && { root: place.root }) }))
+
+/** Somebody says whether the repositories of the group belong together. */
+export const sayTogether = (isTogether: boolean) => attempt(async () => {
+  const [where, group] = [read(workspace), read(view)?.group]
+  if (!where || !group) return
+  await plugin.request('group', { workspaceId: where.id, id: group.id, isTogether }, { timeoutMs: 110_000 })
+  set(openRepo, null)
+  await look()
+})
 
 export function refresh() {
   isUrgent = true

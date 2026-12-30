@@ -1,8 +1,9 @@
 // Every call to Orca's command line goes through this file, so an Orca update has one place to break.
 import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { groupsIn } from './groups.mjs'
 import { Problem } from './problem.mjs'
 import { run } from './run.mjs'
 
@@ -55,6 +56,9 @@ const isLocal = (host) => (host ?? 'local') === 'local'
  * The projects in Orca that can hold several repositories, as far as they're on this computer. `members` are
  * the repositories that somebody chose. In a plain folder nobody chose any, so it's null: everything in there
  * belongs to it. The answer is null when Orca doesn't give one, and then the folders have to speak for themselves.
+ *
+ * After them come the groups of its sidebar that have several repositories, each of which is a project of its own there.
+ * They have `isGroup`, see `groupsIn`.
  */
 export async function projectsInOrca() {
   const [projects, repos] = await Promise.all([ask(['project', 'list']), ask(['repo', 'list'])])
@@ -69,7 +73,8 @@ export async function projectsInOrca() {
     const there = git.filter((member) => member.folder)
     return folder && (there.length || kind === 'folder') ? { id, name: displayName, folder, members: there.length ? there : null } : null
   }))
-  return found.filter(Boolean)
+  const shown = here.filter(({ hiddenAt }) => !hiddenAt).map(({ id, displayName, kind, projectGroupId }) => ({ name: displayName, folder: folderOf.get(id), group: projectGroupId ?? null, isGit: kind === 'git' }))
+  return [...found.filter(Boolean), ...groupsIn(shown, await realOf(homedir()))]
 }
 
 /**

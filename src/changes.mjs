@@ -354,9 +354,9 @@ const isUnknown = ({ github }) => ['asking', 'unknown', 'unreadable'].includes(g
 const isLost = (part) => part.isAway && !hasWork(part) && !isUnknown(part)
 /**
  * Whether somebody works on it right where this project is open, and not on another project in there. A repository from
- * somewhere else belongs to the original folder too, although it isn't in it.
+ * somewhere else belongs to the original folder too, although it isn't in it. But in a group, each one is its own place.
  */
-export const isAt = ({ folder, place }, { folder: home, here, isTask }) => Boolean(place) && !place.elsewhere && (isInside(folder, here) || (!isTask && isSame(here, home) && place.kind === 'original'))
+export const isAt = ({ folder, place }, { folder: home, here, isTask, isGroup }) => Boolean(place) && !place.elsewhere && (isInside(folder, here) || (!isTask && !isGroup && isSame(here, home) && place.kind === 'original'))
 /** Whether all of it was there before the task. */
 const isAllEarlier = (piece, run) => !piece.commits.length && piece.uncommitted > 0 && piece.uncommitted === earlierIn(piece, run).length
 

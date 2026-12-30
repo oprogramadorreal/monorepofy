@@ -1,6 +1,6 @@
 // What the panel says about the repositories themselves: the branch that each one is on, what's between that and its
 // remote, and what became of them after somebody pressed a button. The work in them is in view.mjs.
-import { isInside } from './paths.mjs'
+import { isInside, isSame } from './paths.mjs'
 import { nameOf, pullOf, switchOf, uncommitted, UNREADABLE } from './standing.mjs'
 import { broughtBy } from './summary.mjs'
 import { listed, number, plural, pullView, titleOf } from './view.mjs'
@@ -50,6 +50,17 @@ function workIn({ changes, notOnABranch }, { repo, branch, folder, home }, names
 /** Whether pulling can do something, as far as anybody knows before it asks the remote. */
 const canPull = (standing) => pullOf({ ...standing, ahead: 0, behind: 1, changed: 0 })
 
+/**
+ * Where a repository of a group is, when that's not in its original folder, and whether it's the one that's open. In every
+ * other project, all of them are in the same workspace.
+ */
+function placeIn({ isGroup, group, repos }, { repo, folder }, names) {
+  if (!isGroup) return { isMine: false, where: '', root: null }
+  const isMine = repo === group.mine
+  const { isWorktree } = repos.find(({ name }) => name === repo)
+  return { isMine, where: isWorktree && !isMine ? (names.get(folder) ?? folder) : '', root: isMine ? null : folder }
+}
+
 function rowOf(found, standing, names) {
   const { repo, mark, isUnreadable = false, branch = null, head = null, home = null, follows = null, isIts, remotes = [], fetchedAt = null } = standing
   const { work, pull } = isUnreadable ? { work: null, pull: null } : workIn(found, standing, names)
@@ -67,8 +78,15 @@ function rowOf(found, standing, names) {
     work,
     fetchedAt,
     whyNoPull: state === 'ready' ? '' : text,
-    whyNoFetch: isUnreadable ? UNREADABLE : remotes.length ? '' : 'It has no remote.'
+    whyNoFetch: isUnreadable ? UNREADABLE : remotes.length ? '' : 'It has no remote.',
+    ...placeIn(found.project, standing, names)
   }
+}
+
+/** The branch of the repository that's open in a group, unless that's where everybody is. */
+function ownBranchIn(rows, isWorktree) {
+  const mine = rows.find(({ isMine }) => isMine)
+  return mine && (!mine.isHome || isWorktree.has(mine.repo)) ? mine.branch : null
 }
 
 /** Every repository in the folder that's open, by name. The ones that need somebody come first. */
@@ -76,13 +94,16 @@ export function repositoriesOf(found, { names = new Map() } = {}) {
   const { project, standings } = found
   const isUrgent = ({ notes }) => notes.some(({ tone }) => tone !== 'neutral')
   const rows = standings.map((standing) => rowOf(found, standing, names)).sort((a, b) => Number(isUrgent(b)) - Number(isUrgent(a)) || a.repo.localeCompare(b.repo, 'en'))
-  const homes = new Set(rows.map(({ home }) => home).filter(Boolean))
+  // A worktree belongs on its own branch, and that says nothing about the others.
+  const isWorktree = new Set(project.repos.filter((repo) => repo.isWorktree).map(({ name }) => name))
+  const homes = new Set(rows.filter(({ repo }) => !isWorktree.has(repo)).map(({ home }) => home).filter(Boolean))
   const times = rows.filter(({ whyNoFetch }) => !whyNoFetch).map(({ fetchedAt }) => fetchedAt)
   return {
     rows,
     /** Null when it isn't the same for all of them. */
     home: homes.size === 1 ? [...homes][0] : null,
     isTask: project.isTask,
+    ownBranch: ownBranchIn(rows, isWorktree),
     /** Since then, nobody here knows what's new in all of them. Null when nobody asked for some of them yet. */
     fetchedAt: times.length && times.every(Boolean) ? Math.min(...times) : null,
     unfetched: times.filter((time) => !time).length,
@@ -96,9 +117,12 @@ const MOST_BRANCHES = 2000
 /**
  * The branches that a repository can go to: the one that it's on, then where it belongs, and then the newest first.
  * @param {{ path: string, name: string }[]} workspaces Orca's, because people know a folder by that name.
+ * @param {string | null} [original] The folder of the repository itself, when it's a workspace of its own. Orca calls that
+ *   one like its branch.
  */
-export function branchRows(branches, { branch, folder, home }, workspaces) {
+export function branchRows(branches, { branch, folder, home }, workspaces, original = null) {
   const whereIs = (path) => {
+    if (original && isSame(path, original)) return 'the original folder'
     const [workspace] = workspaces.filter((item) => isInside(path, item.path)).sort((a, b) => b.path.length - a.path.length)
     return workspace?.name ?? path
   }
@@ -135,10 +159,10 @@ const ask = (tone, title, text, more = {}) => ({ tone, title, text, moves: [], s
  * @param {{ action: string, isOne?: boolean, sure?: string[] }} asked `sure` is what somebody said yes to already. A
  *   doubt that came up since then is a new question.
  * @param {{ repo: string, to: string | null, remote?: string | null, standing: object }[]} items
- * @param {{ isTask: boolean, agentsAt: (folder: string) => 'in' | 'around' | null }} how Whether an agent is at work in
- *   a folder, or in one around it.
+ * @param {{ isTask: boolean, agentsAt: (folder: string) => 'in' | 'around' | null, nearby?: string[] }} how Whether an
+ *   agent is at work in a folder, or in one around it. `nearby` are the repositories of a group where one is.
  */
-export function questionFor({ action, isOne = false, sure = [] }, items, { isTask, agentsAt }) {
+export function questionFor({ action, isOne = false, sure = [] }, items, { isTask, agentsAt, nearby = [] }) {
   const again = (doubts, some = items) => ({ action, isOne, sure: [...sure, ...doubts], repos: some.map(({ repo, to, remote, standing }) => ({ repo, mark: standing.mark, ...(to && { to }), ...(remote !== undefined && { remote }) })) })
   if (action === 'pull') {
     const hasAgent = items.some(({ standing }) => canPull(standing).state === 'ready' && agentsAt(standing.folder))
@@ -146,7 +170,7 @@ export function questionFor({ action, isOne = false, sure = [] }, items, { isTas
     return ask('warning', AT_WORK, 'Pulling can change files that it has read already.', { confirm: 'Pull anyway', ask: again(['agent']) })
   }
   if (action !== 'switch') return null
-  if (isOne) return questionForOne(items[0], { isTask, agentsAt, sure, again })
+  if (isOne) return questionForOne(items[0], { isTask, agentsAt, nearby, sure, again })
 
   const plan = items.map((item) => ({ ...item, ...switchOf(item.standing, item.to), tone: 'neutral' }))
   const [moves, stays] = ['ready', 'stays'].map((state) => plan.filter((item) => item.state === state))
@@ -155,7 +179,7 @@ export function questionFor({ action, isOne = false, sure = [] }, items, { isTas
   if (sure.includes('plan')) return null
   const [to, ...others] = new Set(moves.map((item) => item.to))
   const where = others.length ? `their ${isTask ? '' : 'main '}branches` : to
-  return ask('accent', `Switch ${plural(moves.length, 'repository', 'repositories')} to ${where}?`, '', {
+  return ask('accent', `Switch ${plural(moves.length, 'repository', 'repositories')} to ${where}?`, nearby.length ? `An agent is at work in ${listed(nearby)}. It can be at work on ${moves.length > 1 ? 'these' : 'this one'} too, and doesn't expect other branches.` : '', {
     moves: moves.map((item) => ({ repo: item.repo, text: `${item.standing.branch ?? 'No branch'} → ${item.to}` })),
     stays: together(stays),
     confirm: 'Switch',
@@ -163,7 +187,7 @@ export function questionFor({ action, isOne = false, sure = [] }, items, { isTas
   })
 }
 
-function questionForOne(item, { isTask, agentsAt, sure, again }) {
+function questionForOne(item, { isTask, agentsAt, nearby, sure, again }) {
   const { repo, to, standing } = item
   // When it can't go there anyway, that's the answer.
   if (switchOf(standing, to, { isSure: true }).state !== 'ready') return null
@@ -171,6 +195,7 @@ function questionForOne(item, { isTask, agentsAt, sure, again }) {
   if (where === 'in') return ask('warning', `An agent is at work in ${repo}`, "It doesn't expect another branch. Wait until it's done.")
   const doubts = [
     where && ['agent', "An agent is at work in this workspace, and it doesn't expect another branch."],
+    !where && nearby.length > 0 && ['agent', `An agent is at work in ${listed(nearby)}. It can be at work on this one too, and doesn't expect another branch.`],
     isTask && standing.branch === standing.home && ['task', `This workspace is for ${standing.home}. What agents do in ${repo} from then on isn't on that branch.`],
     standing.added > 0 && ['files', `${plural(standing.added, "new file isn't", "new files aren't")} committed yet, and ${standing.added > 1 ? 'come' : 'comes'} along to ${to}.`]
   ].filter((doubt) => doubt && !sure.includes(doubt[0]))

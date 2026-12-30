@@ -19,9 +19,10 @@ export function listed(names, most = 4) {
 
 /** The right word for one of them, or for several. */
 const are = (names, one = 'is', many = 'are') => (names.length > 1 ? many : one)
-const say = (tone, title, text = '', more = {}) => ({ tone, title, text, inSourceControl: false, links: [], ...more })
-/** Where to do it. */
+const say = (tone, title, text = '', more = {}) => ({ tone, title, text, inSourceControl: false, places: [], links: [], ...more })
+/** Where to do it. `places` are the folders of the repositories that it's about: in a group, each one has a workspace of its own. */
 const inSourceControl = { inSourceControl: true }
+const withPlaces = (line, parts) => ({ ...line, places: parts.filter(({ folder, isCheckedOut, place }) => folder && isCheckedOut && !place?.elsewhere).slice(0, 4).map((part) => ({ repo: nameOf(part), root: part.folder })) })
 const onGitHub = (parts) => ({ links: parts.filter(({ pull }) => pull).slice(0, 4).map((part) => ({ label: named(part), url: part.pull.url })) })
 /** A repository can be in a change twice, when somebody goes on with another branch. What makes the difference is in `twice`. */
 export const nameOf = ({ repo, branch, pull, twice }) => (!twice ? repo : twice === 'pull' ? `${repo} #${pull.number}` : `${repo} ${branch ? `on ${branch}` : 'without a branch'}`)
@@ -185,7 +186,8 @@ function firstOf(stages, parts) {
     const these = inWay.filter(([, found]) => found.includes(name)).map(([part]) => part)
     if (!these.length) continue
     const line = words(these)
-    return line.inSourceControl || line.links.length ? line : { ...line, ...onGitHub(these) }
+    if (line.inSourceControl) return withPlaces(line, these)
+    return line.links.length ? line : { ...line, ...onGitHub(these) }
   }
   return null
 }
@@ -209,7 +211,7 @@ export function nextOf(change, now = Date.now()) {
     return say('warning', `${named(closed)} was closed`, `${listed(waiting)} ${are(waiting, 'needs', 'need')} it. Open it again, or ask the agent to describe ${listed(waiting)} without it.`, onGitHub([closed]))
   }
   const busy = open.find((part) => part.busy)
-  if (busy) return say('warning', `${nameOf(busy)} is in the middle of a ${busy.busy}`, busy.conflicts ? `${plural(busy.conflicts, 'file has', 'files have')} conflicts.` : '', inSourceControl)
+  if (busy) return withPlaces(say('warning', `${nameOf(busy)} is in the middle of a ${busy.busy}`, busy.conflicts ? `${plural(busy.conflicts, 'file has', 'files have')} conflicts.` : '', inSourceControl), [busy])
   if (isRunning(run, now)) return runLine(change)
   if (missed.length) return missedLine(missed, parts)
   if (open.length === parts.length && open.every((part) => obstacles(part).includes('not-started'))) return say('neutral', 'Nothing changed yet', `The plan is to change ${namesOf(parts)}.`)
@@ -469,7 +471,7 @@ export function sizeOf(parts, seen = () => 'new') {
   }
 }
 
-export function partView(part, change, { seen, names, withFiles = false } = {}) {
+export function partView(part, change, { seen, names, project = null, withFiles = false } = {}) {
   return {
     id: part.id,
     repo: part.repo,
@@ -478,6 +480,8 @@ export function partView(part, change, { seen, names, withFiles = false } = {}) 
     purpose: purposeOf(part, titleOf(change, names)),
     branch: part.branch,
     where: change.place ? '' : whereOf(part, names),
+    /** The folder of its own workspace, when that isn't the one that's open. */
+    root: project?.isGroup && part.isCheckedOut && part.place && !part.place.elsewhere && !isAt(part, project) ? part.folder : null,
     size: sizeOf([part], seen),
     commits: commitsIn(part),
     pull: part.pull && pullView(part.pull),
@@ -490,7 +494,7 @@ export function partView(part, change, { seen, names, withFiles = false } = {}) 
 }
 
 /** One change, in a few lines. */
-export function cardOf(change, { names, seen, now } = {}) {
+export function cardOf(change, { names, seen, now, project = null } = {}) {
   const { parts, place, isHere } = change
   const next = nextOf(change, now)
   return {
@@ -505,7 +509,7 @@ export function cardOf(change, { names, seen, now } = {}) {
     size: sizeOf(parts, seen),
     pulls: { all: pullsIn(parts).length, merged: pullsIn(parts).filter(({ isMerged }) => isMerged).length },
     // Orca's Source Control only knows the workspace that's open.
-    next: place?.elsewhere ? { ...next, inSourceControl: false } : next,
+    next: { ...next, inSourceControl: next.inSourceControl && !place?.elsewhere, places: project?.isGroup ? next.places : [] },
     approval: approvalOf(change, now),
     place: place?.root ? { root: place.root, name: names?.get(place.root) ?? place.name } : null,
     elsewhere: place?.elsewhere ?? null,
@@ -545,7 +549,7 @@ export function looseChange(part, project) {
  */
 export function viewOf(found, { open: wanted = null, names = new Map(), seen, now = Date.now() } = {}) {
   const { project, changes, notOnABranch, older, github } = found
-  const context = { names, seen, now }
+  const context = { names, seen, now, project }
   // This workspace first, then what somebody touched last.
   const sorted = [...changes].sort((a, b) => Number(b.isHere) - Number(a.isHere) || (b.changedAt ?? 0) - (a.changedAt ?? 0))
   // Nobody knows whether something changed where there was a problem.
@@ -553,6 +557,7 @@ export function viewOf(found, { open: wanted = null, names = new Map(), seen, no
   const open = wanted && findChange(found, wanted)
   return {
     project: { name: project.name, repos: project.repos.length, isTask: project.isTask, isMultiRepo: project.isMultiRepo },
+    group: project.group ? groupView(project.group) : null,
     changes: sorted.filter(({ isFinished }) => !isFinished).map((change) => cardOf(change, context)),
     finished: sorted.filter(({ isFinished }) => isFinished).map((change) => cardOf(change, context)),
     loose: notOnABranch.map((part) => ({ id: `loose:${part.id}`, repo: part.repo, text: looseText(part, names), size: sizeOf([part], seen) })),
@@ -565,6 +570,23 @@ export function viewOf(found, { open: wanted = null, names = new Map(), seen, no
     detail: open ? detailOf(open, context) : null,
     at: found.at
   }
+}
+
+/**
+ * What to know about a group in Orca's sidebar, and why it's one project or not. Nobody has to believe it: the person can
+ * say something else.
+ */
+export function groupView({ id, names, mine, folder, isTogether, said, strangers }) {
+  const others = names.filter((name) => name !== mine)
+  const home = folder?.split(/[\\/]/).at(-1)
+  const doubt = strangers.length
+    ? `${listed(strangers)} ${are(strangers)} in the same folder and ${are(strangers, "isn't", "aren't")} in the group, so nobody can tell.`
+    : "They don't have a folder of their own, so nobody can tell."
+  const why = {
+    together: "They're in one group in Orca's sidebar, and you said that they belong together.",
+    apart: `You said that ${mine} has nothing to do with ${listed(others)}, although they're in one group in Orca's sidebar.`
+  }[said] ?? (isTogether ? `They're in one group in Orca's sidebar, and have the folder ${home} for themselves.` : `They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. ${doubt}`)
+  return { id, mine, names, isTogether, isAsked: !isTogether && said === null, why }
 }
 
 /**

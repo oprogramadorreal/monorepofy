@@ -238,6 +238,12 @@ async function worktreesOf(shared) {
   return found.filter(Boolean)
 }
 
+/** Every folder where a branch of a repository is checked out, this one first. */
+export async function checkoutsOf(folder) {
+  const { own, shared } = await gitFolders(folder)
+  return [{ folder, branch: await branchAt(own) }, ...(await worktreesOf(shared)).filter((other) => !isSame(other.folder, folder))]
+}
+
 /** Where a repository keeps everything. It's the same folder for all its worktrees. */
 export const gitFolderOf = async (folder) => (await gitFolders(folder)).shared
 

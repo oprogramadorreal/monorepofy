@@ -125,7 +125,7 @@ function Change({ request }: { request: Request }) {
       )}
       {review.problem && <Text size="xs" tone="danger">{review.problem}</Text>}
       {place && <Start request={request} />}
-      {place && !place.isHere && <Text size="xs" muted>{`The agent opens in ${place.name}, where these repositories are.`}</Text>}
+      {place && !place.isHere && <Text size="xs" muted>{`The agent opens in ${place.name}${place.isGroup ? (pulls.length > 1 ? ', and reads the others in their own folders' : '') : ', where these repositories are'}.`}</Text>}
     </Box>
   )
 }

@@ -7,7 +7,7 @@ const here = { id: 'identity:shop', name: 'shop', isOnThisComputer: true }
 const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Order again', step: null, size: '2 files, +5 −1', isReadable: true, notes: [], ...more })
 const none = { state: 'none' as const, doing: '', agent: '', at: null, news: '', problem: '' }
 const request = (more: Partial<Request> = {}): Request => ({
-  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, reason: 'ana linked these as one change.', also: '', place: { id: 'here', name: 'shop', isHere: true }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
+  id: 'one', title: 'Order again', who: 'ana asks for your review', at: 1, reason: 'ana linked these as one change.', also: '', place: { id: 'here', name: 'shop', isHere: true, isGroup: false }, pulls: [waiting('api', 1, { step: 1 }), waiting('web', 2, { step: 2 })], review: none, ...more
 })
 const reviewsOf = (changes: Request[], more: Partial<Reviews> = {}): Reviews => ({ login: 'marta', at: 1, problem: null, isKnown: true, count: changes.length, more: 0, changes, ...more })
 const [claude, codex] = [{ id: 'claude', name: 'Claude', isDefault: true }, { id: 'codex', name: 'Codex', isDefault: false }]
@@ -45,6 +45,12 @@ test('one press starts the review of a whole change with the default agent', asy
   assert.deepEqual(asked('startReview'), [], 'nothing starts by itself')
   await panel.press(button('Review with Claude')!)
   assert.deepEqual(asked('startReview'), [{ workspaceId: here.id, keys: ['example/api#1', 'example/web#2'], shown: ['example/api#1', 'example/web#2'], place: 'here', agent: 'claude', effort: null }])
+  isClean()
+})
+
+test('says where the agent opens when every repository has a folder of its own', async () => {
+  await open({ reviews: reviewsOf([request({ place: { id: 'web', name: 'web', isHere: false, isGroup: true } })]) })
+  assert.ok(sees('The agent opens in web, and reads the others in their own folders.'))
   isClean()
 })
 
@@ -145,7 +151,7 @@ test('never shows an unknown answer as nothing to do', async () => {
 
 test('shows what waits in every workspace, and without any', async () => {
   const away = request({ id: 'far', title: 'Fix the clock', place: null, pulls: [waiting('clock', 3, { isReadable: false })] })
-  await open({ reviews: reviewsOf([request({ place: { id: 'shop', name: 'Shop', isHere: false } }), away]) }, { context: false })
+  await open({ reviews: reviewsOf([request({ place: { id: 'shop', name: 'Shop', isHere: false, isGroup: false } }), away]) }, { context: false })
   assert.ok(sees('The agent opens in Shop, where these repositories are.') && sees('Not in Orca') && sees('Fix the clock'))
   assert.equal(panel.findAll({ role: 'button', text: 'Review with Claude' }).length, 1)
   await panel.press(button('Review with Claude')!)

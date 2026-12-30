@@ -1,8 +1,11 @@
 // What the panel and the review page can ask worker.mjs, and what they hear back.
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 export type Line = { tone: Tone; title: string; text: string }
-/** What to do next, and where: in Orca's Source Control, or in these pull requests. */
-export type Next = Line & { inSourceControl: boolean; links: { label: string; url: string }[] }
+/**
+ * What to do next, and where: in Orca's Source Control, or in these pull requests. In a group, every repository has a
+ * Source Control of its own, and `places` are the ones to go to.
+ */
+export type Next = Line & { inSourceControl: boolean; places: { repo: string; root: string }[]; links: { label: string; url: string }[] }
 export type Note = { tone: Tone; text: string }
 
 /** `viewed` is how many files somebody has looked at, and `changedAgain` how many of those changed since. */
@@ -42,6 +45,8 @@ export type Part = {
   purpose: string
   branch: string | null
   where: string
+  /** Its own workspace, in a group where somebody has another one open. */
+  root: string | null
   size: Size
   commits: number
   pull: Pull | null
@@ -52,7 +57,7 @@ export type Part = {
 
 export type Detail = Card & { why: string; reason: string; untouched: string[]; parts: Part[] }
 
-/** A repository, and the branch that's checked out in this workspace. */
+/** A repository, and the branch that's checked out in this workspace. In a group, each one is in a workspace of its own. */
 export type Repo = {
   repo: string
   /** Null when no branch is checked out. Then there can still be a commit. */
@@ -73,6 +78,10 @@ export type Repo = {
   /** Why a button can't do anything, or nothing when it can. */
   whyNoPull: string
   whyNoFetch: string
+  /** In a group: whether it's the one that's open, the worktree that it's in when that isn't its original folder, and its workspace. */
+  isMine: boolean
+  where: string
+  root: string | null
 }
 
 export type Repositories = {
@@ -80,6 +89,8 @@ export type Repositories = {
   /** Null when it isn't the same for all of them. */
   home: string | null
   isTask: boolean
+  /** In a group, the branch of the one that's open, when that's only for some work. The others can be on the same one. */
+  ownBranch: string | null
   /** How many have a remote that nobody asked yet. */
   unfetched: number
   /** The oldest of all. Null when nobody asked for some of them yet. */
@@ -130,8 +141,15 @@ export type Job = Line & {
   summary: Summary | null
 }
 
+/**
+ * The group in Orca's sidebar that this repository is in, when it's a project of its own there. With `isAsked`, nobody
+ * knows yet whether they belong together.
+ */
+export type Group = { id: string; mine: string; names: string[]; isTogether: boolean; isAsked: boolean; why: string }
+
 export type View = {
   project: { name: string; repos: number; isTask: boolean; isMultiRepo: boolean }
+  group: Group | null
   changes: Card[]
   finished: Card[]
   /** Work that isn't on a branch of its own. */
@@ -176,7 +194,7 @@ export type Request = {
   reason: string
   also: string
   /** Where an agent starts. Null when Orca has none of these repositories. */
-  place: { id: string; name: string; isHere: boolean } | null
+  place: { id: string; name: string; isHere: boolean; isGroup: boolean } | null
   pulls: Waiting[]
   /** `doing` is what takes a while when one starts. */
   review: { state: 'none' | 'starting' | 'open'; doing: string; agent: string; at: number | null; news: string; problem: string }
@@ -207,6 +225,8 @@ declare module 'orca' {
     openSourceControl: { input: { workspaceId?: string; root?: string }; output: null }
     /** Fetches, pulls, or goes to another branch. The ID is the one of the workspace that the panel shows. */
     act: { input: Wish & { workspaceId: string }; output: { job: Job | null; question: Question | null } }
+    /** Whether the repositories of a group belong together. */
+    group: { input: { workspaceId: string; id: string; isTogether: boolean }; output: null }
     /** Leaves the ones alone that it didn't start yet. */
     stop: { input: { workspaceId: string }; output: null }
     /** Somebody read what became of it. */
@@ -225,7 +245,7 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Something is different now. Ask again. */
     changed: null
-    /** How far something is that somebody started in this workspace. */
-    progress: { workspaceId: string; job: Job }
+    /** How far something is that somebody started in this workspace, or in any one of this group. */
+    progress: { workspaceId: string; group: string | null; job: Job }
   }
 }

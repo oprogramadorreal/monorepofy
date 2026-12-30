@@ -13,7 +13,8 @@ From now on Orca runs your folder, and what you save is live. If you also instal
 
 | To change | Edit |
 | --- | --- |
-| What the panel looks like | [src/panel.tsx](src/panel.tsx), [src/repositories.tsx](src/repositories.tsx) for its second tab, and [src/reviews.tsx](src/reviews.tsx) for its third |
+| What the panel looks like | [src/panel.tsx](src/panel.tsx), [src/repositories.tsx](src/repositories.tsx) for its second tab, [src/reviews.tsx](src/reviews.tsx) for its third, and [src/group.tsx](src/group.tsx) for what it says about a group |
+| When repositories in a group belong together | [src/groups.mjs](src/groups.mjs) |
 | What the panel, the review and the agents' tools say about the work | [src/view.mjs](src/view.mjs) |
 | What counts as one change, and what's in the way of a merge | [src/changes.mjs](src/changes.mjs) |
 | What the second tab says about each repository | [src/rows.mjs](src/rows.mjs) |
@@ -88,13 +89,14 @@ An update that needs new access has to be approved again by everyone who uses th
 | File | What it does |
 | --- | --- |
 | `orca-plugin.json` | Tells Orca about the panel, the review tab, the shortcut, the number in the status bar, the agents' server and the access it needs |
-| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, and what they have in common |
+| `src/panel.tsx`, `src/repositories.tsx`, `src/reviews.tsx`, `src/group.tsx`, `src/pieces.tsx` | What the panel draws: its three tabs, why a group belongs together, and what the tabs have in common |
 | `src/live.ts`, `src/worker.mjs` | What the panel knows and asks for, and its half that runs in Node. `src/protocol.ts` is what they say to each other |
 | `src/panel.check.ts` | The states of the panel that `orca plugin check .` draws |
 | `src/review/`, `src/review.mjs` | The page in the review tab, and what it shows. `src/tab.mjs` writes the file behind the tab |
 | `src/mcp.mjs`, `src/server.mjs`, `src/report.mjs` | The server that every agent gets, and what it answers |
 | `src/session.mjs` | Everything known about one project. It only looks again at what changed |
 | `src/project.mjs` | Which repositories belong to a project, and where people work on them |
+| `src/groups.mjs` | Which of Orca's groups are a project too, and what somebody said about that |
 | `src/repository.mjs`, `src/work.mjs` | The branches and checkouts of one repository, and what each one adds |
 | `src/changes.mjs`, `src/view.mjs` | Puts the work of all repositories together into changes, and says it in words |
 | `src/standing.mjs`, `src/rows.mjs` | Where each repository stands and whether it can move, and that in words |

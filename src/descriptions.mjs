@@ -100,11 +100,12 @@ export function describedIn(chat, all) {
  * Adds to the description of a change, or starts one. What the agent leaves out stays as it was, so two
  * of them can each describe their own part.
  *
- * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
- * @param {{ folder: string, projectId?: string | null, others?: string[], task: string | null, place?: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean, goesTo?: string | null }>, now?: number }} context
+ * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, branch?: string, after?: string[] }[] }} said
+ * @param {{ folder: string, projectId?: string | null, others?: string[], task: string | null, place?: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean, goesTo?: string | null, others?: object[], isUnclear?: string }>, now?: number }} context
  *   `folder` is the one of the project, and `others` are as in `isFor`. `place` is the folder of the task. `checkouts`
- *   is what's checked out where the agent works, by the name of the repository. `chat` is Orca's ID of the chat it works
- *   in, when somebody knows it.
+ *   is what's checked out where the agent works, by the name of the repository. `others` is what else there is of it, for
+ *   an agent that names a branch, and `isUnclear` why it has to. `chat` is Orca's ID of the chat it works in, when
+ *   somebody knows it.
  */
 export async function describe(said, { folder, projectId = null, others = [], task, place = null, by, chat = null, checkouts, now = Date.now() }) {
   if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
@@ -200,13 +201,16 @@ function earlierOf(old, now, out) {
   return all.filter(({ repositories }, index) => ![now, ...all.slice(0, index).map((newer) => newer.repositories)].some((some) => repositories.every(isIn(some)))).slice(0, MOST_EARLIER)
 }
 
-function checkPart({ name, what, after }, checkouts, task) {
+function checkPart({ name, what, branch: wanted, after }, checkouts, task) {
   const clean = String(name ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
-  const checkout = checkouts.get(clean)
+  const usual = checkouts.get(clean)
   const adds = oneLine(what, 'what')
+  const checkout = wanted === undefined || !usual ? usual : [usual, ...(usual.others ?? [])].find(({ branch }) => branch === wanted)
   // The change can still name one that isn't here anymore.
   if (adds === '') return { name: clean, branch: checkout?.branch ?? null, what: adds }
-  if (!checkout) throw noSuchRepository(clean, checkouts)
+  if (!usual) throw noSuchRepository(clean, checkouts)
+  if (!checkout) throw new Problem(`${JSON.stringify(wanted)} isn't checked out in any folder of ${clean}. There are: ${list([usual, ...(usual.others ?? [])].map(({ branch }) => branch ?? 'no branch'))}`)
+  if (usual.isUnclear && wanted === undefined) throw new Problem(usual.isUnclear)
   if (!checkout.branch || (checkout.isLoose && !task)) {
     const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
     throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again. If the person wants the work to stay where it is, go on without a description.`)
