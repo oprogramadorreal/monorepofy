@@ -182,13 +182,18 @@ test('a group and a multi-repo project in the same folder never mix up what agen
   const theirs = talk('.', [both, known[1]])
   assert.doesNotMatch(await theirs.call('changes'), /Only for the group/)
   await theirs.call('describe_change', { title: 'For the project', repositories: [{ name: 'api', what: 'y' }] })
-  const saved = () => allDescriptions().filter(({ project }) => project === folder).map(({ title, projectId }) => [title, projectId]).sort()
-  assert.deepEqual(saved(), [['For the project', shop.id], ['Only for the group', 'group:mixed']])
-  // That stays so when the group isn't in Orca anymore.
-  const later = talk('.', [both])
-  assert.doesNotMatch(await later.call('changes'), /Only for the group/)
-  await later.call('describe_change', { title: 'For docs', repositories: [{ name: 'web', what: 'z' }] })
-  assert.deepEqual(saved().filter(([, id]) => id === 'group:mixed'), [['Only for the group', 'group:mixed']])
+  assert.deepEqual(allDescriptions().filter(({ project }) => project === folder).map(({ title, projectId }) => [title, projectId]).sort(), [['For the project', shop.id], ['Only for the group', 'group:mixed']])
+})
+
+test("nobody goes on with what somebody said in a group that isn't in Orca anymore", async () => {
+  const folder = manyRepos('api', 'docs', 'web')
+  git(join(folder, 'api'), 'switch', '-qc', 'login')
+  const talk = (place, projects) => startServer(place, {}, { projects: async () => projects })
+  await talk(join(folder, 'docs'), orcaGroup(at(folder, 'api', 'docs'), { id: 'gone' })).call('describe_change', { title: 'About the group', repositories: [{ name: 'api', branch: 'login', what: 'x' }] })
+  const shop = talk(folder, [orcaProject(folder, { members: at(folder, 'api', 'web') })])
+  assert.doesNotMatch(await shop.call('changes'), /About the group/)
+  await shop.call('describe_change', { title: 'About the project', repositories: [{ name: 'api', what: 'y' }] })
+  assert.deepEqual(allDescriptions().filter(({ project }) => project === folder).map(({ title }) => title).sort(), ['About the group', 'About the project'])
 })
 
 test("a group never goes on with what somebody said about the folder that it's in", async () => {
