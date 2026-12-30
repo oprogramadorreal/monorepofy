@@ -26,7 +26,7 @@ You need Orca 1.4.316 or newer, Git, and [Node.js](https://nodejs.org) 22 or new
 
 ## Use
 
-1. **Open your project in Orca.** That's the folder with your repositories in it. It works best as a [multi-repo project](https://orca.dev/docs/model/multi-repo-projects): then Orca gives every task a folder of its own, with the same branch in each repository.
+1. **Open your project in Orca.** That's the folder with your repositories in it. It works best as a [multi-repo project](https://orca.dev/docs/model/multi-repo-projects): then Orca gives every task a folder of its own, with the same branch in each repository. Is each repository a project of its own in your Orca? [That works too](#when-each-repository-is-a-project-of-its-own).
 2. **Open the panel** with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>K</kbd>, or <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>K</kbd> on a Mac. You can also press <img src="images/sign.svg" width="16" height="16" alt="the icon with three lines that end in one circle"> in the right sidebar. It lists every change in the project and says what each one needs next.
 3. **Press a change** to see what each repository adds to it, where its pull request stands, and what has to be merged first.
 4. **Press Review all changes** to read the files from all repositories in one tab. Press <kbd>V</kbd> when you're done with a file. If somebody changes it later, it asks for your attention again.
@@ -53,6 +53,22 @@ The **Repositories** tab of the panel shows which branch each repository is on, 
 - **Press a repository** to do the same only there, or to go to another of its branches.
 
 When something is in the way, a repository stays as it is, and the panel says why. That's so for files that aren't committed, for commits on both sides, and while an agent is at work in it. It also never replaces a file that Git ignores.
+
+### When each repository is a project of its own
+
+Some people add every repository to Orca on its own, and put the ones that belong together in one group in the sidebar. Then there's nothing to change. Open any of them, and the panel shows the work in all of them. Everything on this page works from there, also for your agents.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/group-dark.png">
+  <img src="images/group-light.png" alt="The panel in one repository of a group. On the left, the Repositories tab with the buttons Pull all 7 and Fetch all 7, first the repository that's open, then the one on the same branch, then the others. On the right, the question whether the repositories of a group belong together.">
+</picture>
+
+- **You always see which ones belong together.** The panel says which repository you're in, and the **Repositories** tab lists all of them, yours first. The buttons say how many they're for, like **Pull all 7**. To pull only one, press it in the list.
+- **When it isn't sure, it asks you once.** It knows that a group is one project when its repositories have a folder for themselves. When other projects are in that folder too, the group can be anything, so the panel asks whether they belong together. Until you say yes, everything stays as it was. If you say no, it doesn't ask again.
+- **You can always change that.** Open **Why these belong together** at the end of the **Repositories** tab and press **Keep them apart**. To add a repository or take one out, move it in Orca's sidebar. A group inside of another one counts on its own.
+- **The same branch name makes one change.** When a change needs a second repository, make a workspace with the same name there. You can go from each part of a change to its workspace.
+
+An agent starts in one repository and knows where the others are. Whether it can also write there is up to your settings for that agent, so it can ask you first.
 
 ### Reviews
 

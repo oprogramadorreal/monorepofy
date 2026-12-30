@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, orcaProject, orcaProjects, pull, read, remove, write } from './helpers.mjs'
+import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, newWorktree, orcaGroup, orcaProject, orcaProjects, pull, read, remove, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -13,8 +13,8 @@ afterEach(() => worker?.deactivate())
 type Asked = { folder: string; prompt: string }
 
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
-async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }) } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => orcaProjects, openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
+async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }), projects = (): object[] | null => orcaProjects } = {}) {
+  const cli = { panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => projects(), openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {
@@ -199,10 +199,11 @@ function newShared() {
 }
 const workspaceId = 'identity:0'
 const rowsOf = async () => (await worker.request('look', {})).view!.repositories.rows
+const rowsFor = <T extends { repo: string }>(rows: T[], names: string[]) => names.map((name) => rows.find(({ repo }) => repo === name)!)
 /** What the panel sends when somebody presses a button about these. */
 const wish = async (action: 'fetch' | 'pull' | 'switch', to: string | null = null, names = ['api', 'web'], isOne = false) => {
   const rows = await rowsOf()
-  return { workspaceId, action, isOne, sure: [], repos: names.map((repo) => ({ repo, mark: rows.find((row) => row.repo === repo)!.mark, ...(to && { to }) })) }
+  return { workspaceId, action, isOne, sure: [], repos: rowsFor(rows, names).map(({ repo, folder, mark }) => ({ repo, folder, mark, ...(to && { to }) })) }
 }
 const progress = () => worker.posts.filter(({ event }) => event === 'progress').map(({ payload }) => (payload as any).job)
 /** Waits for the end of what somebody started, and says what the panel shows then. */
@@ -403,4 +404,207 @@ test('does nothing with a repository that is another one by now', async () => {
   git(`${folder}/api`, 'switch', '-qc', 'login')
   await worker.request('act', old)
   assert.deepEqual([[await ended()].map(({ tone, title, text }) => [tone, title, text])[0], branches()], [['warning', 'api stays as it is', 'It changed after the panel showed it. Look at it, and press once more.'], ['login', 'main']])
+})
+
+// ---- Repositories that are projects of their own in Orca, in one group -----------------------------
+
+test('what somebody starts in one workspace of a group is what all of them show', async () => {
+  const { folder, api, branches } = newShared()
+  const [mine, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  orcaProjects.push(...orcaGroup([mine, other], { id: 'pulled' }))
+  const asked: Asked[] = []
+  await open([mine, other], { openAgent: async (about) => (asked.push(about), { isAsked: true, name: 'Claude' }) })
+  const seenFrom = (id: string) => worker.request('look', { workspaceId: id })
+  const [here, there] = [await seenFrom('identity:0'), await seenFrom('identity:1')]
+  assert.deepEqual([here, there].map(({ view }) => [view!.project.name, view!.group?.mine, view!.repositories.rows.map(({ repo }) => repo)]), [['shop', 'api', ['api', 'web']], ['shop', 'web', ['api', 'web']]])
+
+  api.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  await ended()
+  assert.deepEqual(worker.posts.filter(({ event }) => event === 'progress').map(({ payload }) => (payload as any).group).filter((id) => id !== 'group:pulled'), [])
+  const { job } = await seenFrom('identity:1')
+  assert.deepEqual([job?.fine, job?.summary?.state], [[{ repo: 'api', text: '1 new commit' }], 'none'])
+  // The agent opens where somebody asks for it, and hears where the others are.
+  await worker.request('summarize', { workspaceId: 'identity:1', at: job!.at })
+  assert.equal(asked[0].folder, other)
+  assert.match(asked[0].prompt, /^- api, in [^\n]+\/api"?: 1 commit on main/m)
+  // The review of a change with several of them is in the workspace that's open.
+  for (const path of [mine, other]) git(path, 'switch', '-qc', 'stores')
+  commit(mine, { 'stores.js': 'x\n' }, 'Stores')
+  write(other, 'stores.js', 'y\n')
+  const [change] = (await seenFrom('identity:1')).view!.changes
+  await worker.request('openReview', { workspaceId: 'identity:1', id: change.id, parts: [] })
+  assert.deepEqual([change.repos, worker.host.callsOf('editor.open').at(-1)], [['api', 'web'], { workspaceId: 'identity:1', path: '.orca/monorepofy/Review.monorepofy' }])
+  const { text } = { text: read(other, '.orca/monorepofy/Review.monorepofy') }
+  assert.deepEqual((await worker.request('review.load', { text, view: 'all' }) as any).parts.map((part: any) => [part.repo, part.groups[0].files.map(({ path }: any) => path)]), [['api', ['stores.js']], ['web', ['stores.js']]])
+  remove(`${other}/stores.js`)
+  for (const path of [mine, other]) git(path, 'switch', '-q', 'main')
+  await worker.request('forget', { workspaceId: 'identity:1' })
+  assert.equal((await seenFrom('identity:0')).job, null)
+
+  // An agent in one of them can be at work in the others from there.
+  git(other, 'switch', '-qc', 'login')
+  worker.host.respond('workspace.list', { workspaces: [mine, other].map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: path, path, branch: null, hostId: 'local', status: { state: index ? 'inactive' : 'working', unread: false, terminalCount: 1, lastActivityAt: null } })), truncated: false, statusTruncated: false })
+  const { question } = await worker.request('act', await wish('switch', 'main', ['web'], true))
+  assert.match(question!.text, /^An agent is at work in api\. It can be at work on this one too/)
+  assert.deepEqual(branches(), ['main', 'login'])
+  await worker.request('act', { workspaceId, ...question!.ask! })
+  await ended()
+  assert.deepEqual(branches(), ['main', 'main'])
+  assert.deepEqual(worker.refusals, [])
+})
+
+test('trying again is about the same folder and branch, also when another workspace shows what became of it', async () => {
+  const { folder, web } = newShared()
+  const [mine, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  orcaProjects.push(...orcaGroup([mine, other], { id: 'again' }))
+  const [api, login] = [mine, other].map((repo) => newWorktree(repo, 'login'))
+  git(login, 'push', '-q', '-u', 'origin', 'login')
+  await open([api, login, other])
+  // Somebody deletes the branch on the remote, so the pull can't work.
+  git(login, 'remote', 'set-url', 'origin', `${folder}/gone`)
+  await worker.request('act', await wish('pull', null, ['web']))
+  await ended()
+  const seenFrom = async (id: string) => {
+    const { job, view } = await worker.request('look', { workspaceId: id })
+    const row = view!.repositories.rows.find(({ repo }) => repo === 'web')!
+    return [job!.title, job!.failed.map(({ folder, branch }) => folder === row.folder && branch === row.branch), row.branch]
+  }
+  assert.deepEqual(await seenFrom('identity:0'), ["Couldn't pull web in Workspace 1", [true], 'login'])
+  assert.deepEqual(await seenFrom('identity:2'), ["Couldn't pull web in Workspace 1", [false], 'main'])
+  assert.ok(web)
+})
+
+test('a button does nothing in a repository that is not in the group anymore', async () => {
+  const { folder, web } = newShared()
+  const [mine, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  const group = orcaGroup([mine, other], { id: 'left' })
+  let answer: object[] | null = group
+  await open([mine, other], { projects: () => answer })
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  const [before, pull] = [git(other, 'rev-parse', 'HEAD'), await wish('pull')]
+  answer = []
+  await worker.request('act', pull)
+  await until(() => progress().at(-1)?.isRunning === false)
+  assert.deepEqual([git(other, 'rev-parse', 'HEAD'), (await worker.request('look', {})).view!.repositories.rows], [before, []])
+  // Without a word from Orca, nobody knows.
+  answer = group
+  assert.equal((await worker.request('look', { isRefresh: true })).view!.repositories.rows.length, 2)
+  answer = null
+  await assert.rejects(worker.request('act', await wish('pull')), /Orca doesn't say right now which repositories are in this group/)
+  assert.equal(git(other, 'rev-parse', 'HEAD'), before)
+})
+
+test('nobody marks a file as viewed that is not the one they looked at', async () => {
+  const [folder, elsewhere] = [manyRepos('api', 'web'), newRepo(`${newFolder()}/web`)]
+  const [api, web] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  for (const repo of [api, web, elsewhere]) {
+    git(repo, 'switch', '-qc', 'login')
+    commit(repo, { 'login.js': `${repo}\n` }, 'Add the login')
+  }
+  let answer = orcaGroup([api, web], { id: 'marked' })
+  await open([api], { projects: () => answer })
+  const { view } = await worker.request('look', {})
+  await worker.request('openReview', { id: view!.changes[0].id, parts: [], path: null })
+  const text = read(api, '.orca/monorepofy/Review.monorepofy')
+  const load = async () => (await worker.request('review.load', { text, view: 'all' }) as any).parts.map(({ id, source, groups: [{ files: [{ path, mark, seen }] }] }: any) => ({ asked: { text, view: 'all', part: id, source, group: 'all', path }, mark, seen }))
+  const [, shown] = await load()
+  // It can change right before somebody presses.
+  commit(web, { 'login.js': 'y\n' }, 'Change it')
+  const [, changed] = await load()
+  await assert.rejects(worker.request('review.mark', { ...shown.asked, mark: shown.mark, isViewed: true }), /changed since you looked at it/)
+  await worker.request('review.mark', { ...changed.asked, mark: changed.mark, isViewed: true })
+  assert.deepEqual((await load()).map(({ seen }: any) => seen), ['new', 'viewed'])
+
+  // And another repository can have the same name, branch and file.
+  answer = orcaGroup([api, elsewhere], { id: 'marked', others: [web] })
+  await worker.request('group', { workspaceId, id: 'group:marked', mark: (await worker.request('look', { isRefresh: true })).view!.group!.mark, isTogether: true })
+  await worker.request('look', { isRefresh: true })
+  const [, other] = await load()
+  assert.deepEqual([other.asked.part, other.asked.source === shown.asked.source, other.seen], [shown.asked.part, false, 'new'])
+  for (const [request, more] of [['review.patch', { isWhole: false }], ['review.open', {}], ['review.mark', { isViewed: true }]] as const) await assert.rejects(worker.request(request, { ...changed.asked, ...more } as any), /isn't part of the change/)
+  assert.deepEqual((await load()).map(({ seen }: any) => seen), ['new', 'new'])
+})
+
+test('no agent sums up what came into a repository that is not in the group anymore', async () => {
+  const { folder, web } = newShared()
+  const [api, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  const docs = newRepo(`${folder}/docs`)
+  let answer = orcaGroup([api, other], { id: 'summed' })
+  const asked: Asked[] = []
+  await open([api, docs], { projects: () => answer, openAgent: async (about) => (asked.push(about), { isAsked: true, name: 'Claude' }) })
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  await worker.request('act', await wish('pull'))
+  const { at, summary } = await ended()
+  assert.equal(summary?.state, 'none')
+  answer = orcaGroup([api, docs], { id: 'summed', others: [other] })
+  await worker.request('group', { workspaceId, id: 'group:summed', mark: (await worker.request('look', { isRefresh: true })).view!.group!.mark, isTogether: true })
+  // The one that's new in the group doesn't get it either.
+  for (const id of ['identity:0', 'identity:1']) {
+    await assert.rejects(worker.request('summarize', { workspaceId: id, at }), /Nobody knows this pull anymore/)
+    assert.equal((await worker.request('look', { workspaceId: id })).job?.summary ?? null, null)
+  }
+  assert.deepEqual(asked, [])
+})
+
+test('a button is only about the repository that the panel showed, also when another one has its name now', async () => {
+  const { folder } = newShared()
+  const [api, web] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  const others = newRepo(`${folder}/docs/web`)
+  const theirs = newRemote(others)
+  theirs.pushTheirs('main', { 'new.js': 'x\n' })
+  let answer = orcaGroup([api, web], { id: 'replaced' })
+  await open([api], { projects: () => answer })
+  const fetch = await wish('fetch')
+  answer = orcaGroup([api, others], { id: 'replaced' })
+  const before = git(others, 'rev-parse', 'origin/main')
+  await worker.request('act', fetch)
+  await until(() => progress().at(-1)?.isRunning === false)
+  const { rows } = (await worker.request('look', {})).view!.repositories
+  assert.deepEqual([git(others, 'rev-parse', 'origin/main'), rows.map(({ folder }) => git(folder, 'rev-parse', '--show-toplevel'))], [before, [api, others].map((path) => git(path, 'rev-parse', '--show-toplevel'))])
+})
+
+test('an agent that starts in another repository of the group stops a switch that waits for its turn', async () => {
+  const { folder, branches } = newShared()
+  const paths = ['api', 'web'].map((name) => `${folder}/${name}`)
+  orcaProjects.push(...orcaGroup(paths, { id: 'waiting' }))
+  await open(paths)
+  const work = (...states: string[]) => worker.host.respond('workspace.list', { workspaces: paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: path, path, branch: null, hostId: 'local', status: { state: states[index], unread: false, terminalCount: 1, lastActivityAt: null } })), truncated: false, statusTruncated: false })
+  work('inactive', 'inactive')
+  git(paths[1], 'switch', '-qc', 'login')
+  const { question } = await worker.request('act', await wish('switch', 'main', ['web']))
+  const lock = write(paths[1], '.git/index.lock', '')
+  assert.equal((await worker.request('act', { workspaceId, ...question!.ask! })).question, null)
+  work('working', 'inactive')
+  remove(lock)
+  const { title, text } = await ended()
+  assert.deepEqual([title, branches()], ['web stays as it is', ['main', 'login']])
+  assert.match(text, /^An agent started to work in api in the meantime, and it can be at work on this one too/)
+})
+
+test('somebody can say that a group belongs together, and take it back', async () => {
+  const folder = manyRepos('api', 'web', 'clock')
+  const [group] = orcaGroup([`${folder}/api`, `${folder}/web`], { id: 'asked', others: [`${folder}/clock`] })
+  orcaProjects.push(group)
+  await open([`${folder}/api`, `${folder}/web`])
+  const look = async (id = workspaceId) => (await worker.request('look', { workspaceId: id })).view!
+  const about = ({ project, group }: Awaited<ReturnType<typeof look>>) => [project.repos, group?.isTogether, group?.isAsked]
+  assert.deepEqual(about(await look()), [0, false, true])
+  const say = async (isTogether: boolean, id = group.id) => worker.request('group', { workspaceId, id, mark: (await look()).group!.mark, isTogether })
+  await assert.rejects(say(true, 'group:other'), /Other repositories are in this group now/)
+  // Somebody changes the group after the panel showed it.
+  const { mark } = (await look()).group!
+  const others = orcaGroup(['api', 'clock'].map((name) => `${folder}/${name}`), { id: 'asked', others: [`${folder}/web`] })
+  orcaProjects.splice(orcaProjects.indexOf(group), 1, ...others)
+  await assert.rejects(worker.request('group', { workspaceId, id: group.id, mark, isTogether: true }), /Other repositories are in this group now/)
+  assert.deepEqual(about(await look()), [0, false, true])
+  orcaProjects.splice(orcaProjects.indexOf(others[0]), 1, group)
+  await worker.request('look', { workspaceId, isRefresh: true })
+  await say(true)
+  assert.deepEqual([about(await look()), about(await look('identity:1'))], [[2, true, false], [2, true, false]])
+  await say(false)
+  assert.deepEqual([about(await look()), about(await look('identity:1'))], [[0, false, false], [0, false, false]])
+  // Without another project in there, nobody has to ask.
+  orcaProjects.splice(orcaProjects.indexOf(group), 1, ...orcaGroup(['api', 'web', 'clock'].map((name) => `${folder}/${name}`), { id: 'moved' }))
+  assert.deepEqual(about((await worker.request('look', { workspaceId, isRefresh: true })).view!), [3, true, false])
 })

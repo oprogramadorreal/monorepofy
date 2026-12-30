@@ -5,6 +5,7 @@ import {
   Badge, Box, Button, Callout, Collapsible, EmptyState, Heading, Link, List, ListItem, read, Row, Separator, set,
   Skeleton, Stack, Tab, Tabs, Text, Tree, update, type TreeItem
 } from 'orca'
+import { Apart } from './group'
 import { goTo, open, openSourceControl, problem, refresh, review, reviews, show, tab, unfolded, view, workspace } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
 import type { Card, Detail, File, Part, Size, View, Workspace } from './protocol'
@@ -64,7 +65,7 @@ function Changes({ title, cards }: { title: string; cards: Card[] }) {
 }
 
 function Overview({ found }: { found: View }) {
-  const { project, changes, finished, loose, waiting, quiet, older, leftOut } = found
+  const { project, group, changes, finished, loose, waiting, quiet, older, leftOut } = found
   const mine = changes.filter(({ isHere }) => isHere)
   const others = changes.filter(({ isHere }) => !isHere)
   const isEmpty = !changes.length && !loose.length && !waiting.length
@@ -73,7 +74,7 @@ function Overview({ found }: { found: View }) {
       <Row justify="between">
         <Stack gap="none">
           <Heading level={2}>{project.name}</Heading>
-          <Text size="xs" muted>{plural(project.repos, 'repository', 'repositories')}</Text>
+          <Text size="xs" muted>{`${plural(project.repos, 'repository', 'repositories')}${group?.isTogether ? ` · you're in ${group.mine}` : ''}`}</Text>
         </Stack>
         <Refresh found={found} />
       </Row>
@@ -123,7 +124,10 @@ function Overview({ found }: { found: View }) {
           </Collapsible>
         )}
         {leftOut.length > 0 && (
-          <Collapsible title={`${leftOut.length} not in this Orca project`} description="They're in the same folder. Add them in Orca's project settings to see them here.">
+          <Collapsible
+            title={`${leftOut.length} not in this ${group?.isTogether ? 'group' : 'Orca project'}`}
+            description={group?.isTogether ? "They're in the same folder. Add them to Orca and move them into the group to see them here." : "They're in the same folder. Add them in Orca's project settings to see them here."}
+          >
             <Text size="xs" muted>{leftOut.join(', ')}</Text>
           </Collapsible>
         )}
@@ -152,6 +156,8 @@ function treeOf(files: File[]): TreeItem[] {
   return [...folders].flatMap(([folder, inside]): TreeItem[] => (folder ? [{ key: `${folder}/`, label: folder, icon: 'folder', children: inside.map(item) }] : inside.map(item)))
 }
 
+const OpenWorkspace = ({ root }: { root: string }) => <Button size="sm" variant="outline" onPress={() => goTo(root)}>Open workspace</Button>
+
 function Repository({ part, change }: { part: Part; change: Detail }) {
   const isOpen = read(unfolded).includes(part.id)
   const { size, files } = part
@@ -166,6 +172,7 @@ function Repository({ part, change }: { part: Part; change: Detail }) {
       </Row>
       {part.purpose && <Text size="sm">{part.purpose}</Text>}
       {(!change.branch || part.where) && <Text size="xs" muted>{[!change.branch && (part.branch ?? 'No branch'), part.where].filter(Boolean).join(' · ')}</Text>}
+      {part.root && !change.place && <Row><OpenWorkspace root={part.root} /></Row>}
       <Notes notes={part.notes} />
       {files.length > 0 && (
         <Collapsible
@@ -210,7 +217,8 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
           {next.text && <Text size="sm">{next.text}</Text>}
           {(next.inSourceControl || next.links.length > 0) && (
             <Row gap="sm" wrap>
-              {next.inSourceControl && <Button size="sm" variant="outline" onPress={() => openSourceControl(change)}>Open Source Control</Button>}
+              {next.inSourceControl && !next.places.length && <Button size="sm" variant="outline" onPress={() => openSourceControl(place)}>Open Source Control</Button>}
+              {next.places.map((item) => <Button key={item.root} size="sm" variant="outline" onPress={() => openSourceControl(item)}>{`Source Control of ${item.repo}`}</Button>)}
               {next.links.map(({ label, url }) => <Link key={url} href={url}>{`Open ${label} ↗`}</Link>)}
             </Row>
           )}
@@ -258,7 +266,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
 function whyNothing(where: Workspace | null, found: View | null) {
   if (where === null) return { title: 'No workspace open', description: 'Open a folder that holds several Git repositories.' }
   if (!where.isOnThisComputer || !found) return { title: 'Only for this computer', description: "This workspace is on another computer, and the panel can't read its files." }
-  if (found.project.repos < 2) return { title: 'Only one repository here', description: "This panel is for projects with several. Open the folder that holds them, or add them in Orca's project settings." }
+  if (found.project.repos < 2) return { title: 'Only one repository here', description: "This panel is for projects with several. Open the folder that holds them, or put them in one group in Orca's sidebar." }
   return null
 }
 
@@ -277,7 +285,7 @@ function Screen() {
   }
   if (where === undefined) return <Skeleton lines={6} label="Looking at every repository" />
   const why = whyNothing(where, found)
-  const nothing = why && <EmptyState icon="layers" title={why.title} description={why.description} />
+  const nothing = found?.group && !found.group.isTogether && !found.project.repos ? <Stack gap="md"><Problems found={found} /><Apart group={found.group} /></Stack> : why && <EmptyState icon="layers" title={why.title} description={why.description} />
   const count = read(reviews)?.count ?? 0
   // What waits for somebody is the same in every workspace.
   return (

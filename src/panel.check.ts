@@ -1,6 +1,6 @@
 // Every state of the panel, for `orca plugin check .` and `orca plugin shot . --scenario <name>`.
 import { defineCheck } from 'orca/testing'
-import type { Branch, Card, Detail, File, Job, Named, Next, Note, Part, Repo, Repositories, Request, Reviews, Size, View, Waiting } from './protocol'
+import type { Branch, Card, Detail, File, Group, Job, Named, Next, Note, Part, Repo, Repositories, Request, Reviews, Size, View, Waiting } from './protocol'
 
 const context = { workspaceId: 'identity:shop', branch: 'main', displayName: 'shop', terminals: [] }
 const workspace = { id: context.workspaceId, name: 'shop', isOnThisComputer: true }
@@ -8,7 +8,7 @@ const HOUR = 60 * 60_000
 const at = Date.now()
 
 const size = (files: number, added: number, removed: number, more: Partial<Size> = {}): Size => ({ files, added, removed, viewed: 0, changedAgain: 0, ...more })
-const next = (tone: Next['tone'], title: string, text = '', more: Partial<Next> = {}): Next => ({ tone, title, text, inSourceControl: false, links: [], ...more })
+const next = (tone: Next['tone'], title: string, text = '', more: Partial<Next> = {}): Next => ({ tone, title, text, inSourceControl: false, places: [], links: [], ...more })
 const file = (path: string, added: number, removed: number, more: Partial<File> = {}): File => ({ path, status: 'M', added, removed, seen: 'new', isLoose: false, ...more })
 const pull = (number: number, repo: string, label = 'Open', tone: Next['tone'] = 'neutral') => ({ number, url: `https://github.com/example/${repo}/pull/${number}`, title: '', label, tone })
 const note = (tone: Note['tone'], text: string): Note => ({ tone, text })
@@ -18,7 +18,7 @@ const card = (more: Partial<Card>): Card => ({
   pulls: { all: 3, merged: 0 }, next: next('success', 'Merge shared #41 first', 'api and web wait for it.'), approval: null, place: { root: '/tasks/order-again', name: 'order-again' }, elsewhere: null, isHere: true, isFinished: false, changedAt: at - HOUR, ...more
 })
 const part = (repo: string, more: Partial<Part>): Part => ({
-  id: `${repo}\norder-again\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'order-again', where: '', size: size(4, 30, 2), commits: 2, pull: null, notes: [],
+  id: `${repo}\norder-again\ntask:1`, repo, about: null, step: null, purpose: '', branch: 'order-again', where: '', root: null, size: size(4, 30, 2), commits: 2, pull: null, notes: [],
   files: [file('src/order.ts', 24, 0, { status: 'A' }), file('src/order.test.ts', 6, 0, { status: 'A' }), file('src/index.ts', 1, 1), file('package.json', 1, 1)], moreFiles: 0, ...more
 })
 
@@ -54,7 +54,7 @@ const foreign: Detail = {
 }
 
 const repo = (name: string, more: Partial<Repo> = {}): Repo => ({
-  repo: name, branch: 'main', commit: null, mark: name, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: at - 2 * HOUR, whyNoPull: '', whyNoFetch: '', ...more
+  repo: name, branch: 'main', commit: null, mark: name, folder: `/shop/${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: at - 2 * HOUR, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more
 })
 const elsewhere = (branch: string) => ({ branch, isHome: false, follows: `origin/${branch}` })
 const everyone: Repositories = {
@@ -65,7 +65,7 @@ const everyone: Repositories = {
     repo('web', { ...elsewhere('export-csv'), notes: [note('neutral', '3 not pushed')], work: { id: 'two', title: 'export-csv' } }),
     repo('infra'), repo('mobile'), repo('shared')
   ],
-  home: 'main', isTask: false, fetchedAt: at - 2 * HOUR, unfetched: 0, away: []
+  home: 'main', isTask: false, ownBranch: null, fetchedAt: at - 2 * HOUR, unfetched: 0, away: []
 }
 const branch = (name: string, hours: number, more: Partial<Branch> = {}): Branch => ({ name, remote: null, at: at - hours * HOUR, isCurrent: false, where: null, ...more })
 const branches = [
@@ -77,6 +77,7 @@ const pulled = (more: Partial<Job> = {}) => job({ title: '3 updated · 4 had not
 
 const found: View = {
   project: { name: 'Shop', repos: 7, isTask: true, isMultiRepo: true },
+  group: null,
   changes: [
     card({}),
     card({ id: 'two', title: 'export-csv', repos: ['api', 'web'], way: early.way, hasOrder: false, isHere: false, place: null, authors: ['Codex'], size: early.size, next: early.next, changedAt: at - 3 * HOUR }),
@@ -97,10 +98,24 @@ const found: View = {
 }
 const empty: View = { ...found, changes: [], finished: [], loose: [], waiting: [], older: [], leftOut: [], quiet: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'] }
 
+/** Every repository is a project of its own in Orca, and they're in one group there. This one has api open. */
+const group: Group = { id: 'group:shop', mark: 'shop', mine: 'api', names: ['api', 'docs', 'infra', 'mobile', 'search', 'shared', 'web'], isTogether: true, isAsked: false, why: "They're in one group in Orca's sidebar, and have the folder shop for themselves." }
+const asGroup: Repositories = {
+  ...everyone,
+  rows: everyone.rows.map((row) => ({ ...row, isMine: row.repo === 'api', root: row.repo === 'api' ? null : `/shop/${row.repo}`, ...(row.repo === 'shared' && { ...elsewhere('order-again'), home: 'order-again', isHome: true, where: 'order-again' }) })),
+  ownBranch: 'order-again'
+}
+const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...found.project, name: 'api', repos: 0, isTask: false, isMultiRepo: false }, group: { id: 'group:work', mark: 'work', mine: 'api', names: ['api', 'docs', 'web'], isTogether: false, isAsked: true, why: "They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. clock and notes are in the same folder and aren't in the group, so nobody can tell.", ...more } })
+const inGroup: Detail = {
+  ...early, repos: ['api', 'web', 'shared'], way: 'shared → api → web', isHere: true,
+  next: next('warning', "Commit what's left in api and web", "3 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
+  parts: [part('shared', { branch: 'export-csv', purpose: 'Say what a line looks like', where: 'In export-csv', root: '/worktrees/shared/export-csv', notes: [note('neutral', 'Not pushed')] }), ...early.parts.map((item) => (item.repo === 'web' ? { ...item, root: '/shop/web' } : { ...item, where: 'In this workspace' }))]
+}
+
 const MINUTE = 60_000
 const waiting = (repo: string, number: number, more: Partial<Waiting> = {}): Waiting => ({ key: `example/${repo}#${number}`, repo, number, url: `https://github.com/example/${repo}/pull/${number}`, title: 'Let customers order the same things again', step: null, size: '4 files, +30 −25', isReadable: true, notes: [note('success', 'Checks passed')], ...more })
 const request = (more: Partial<Request> = {}): Request => ({
-  id: 'again', title: 'Let customers order the same things again', who: 'ana asks for your review', at: at - 4 * MINUTE, reason: 'ana linked these as one change.', also: '', place: { id: 'shop', name: 'shop', isHere: true },
+  id: 'again', title: 'Let customers order the same things again', who: 'ana asks for your review', at: at - 4 * MINUTE, reason: 'ana linked these as one change.', also: '', place: { id: 'shop', name: 'shop', isHere: true, isGroup: false },
   pulls: [waiting('shared', 41, { step: 1 }), waiting('api', 187, { step: 2, size: '9 files, +280 −71' }), waiting('web', 266, { step: 3, size: '5 files, +102 −25', notes: [note('accent', 'Checks running')] })],
   review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: '' }, ...more
 })
@@ -115,10 +130,10 @@ const seeing = (view: View | null, more: object = {}) => ({
   requests: { look: { workspace, view, job: null, againInMs: 30_000, reviews: quiet, isForReviews: false }, agents: AGENTS, efforts: EFFORTS, startReview: quiet, openReview: null, openWorkspace: null, openSourceControl: null, act: { job: null, question: null }, stop: null, forget: null, branches: { branches, more: 0 }, ...more },
   events: [{ event: 'workspace.changed' as const, payload: { context } }]
 })
-const opened = (detail: Detail) => ({ ...seeing({ ...found, detail }), persisted: { workspace: { open: { id: detail.id, parts: detail.parts.map(({ id }) => id) } } } })
+const opened = (detail: Detail, group: Group | null = null) => ({ ...seeing({ ...found, group, detail }), persisted: { workspace: { open: { id: detail.id, parts: detail.parts.map(({ id }) => id) } } } })
 /** The second tab. */
-const second = (repositories: Repositories, { job = null, repo = null }: { job?: Job | null; repo?: string | null } = {}) => ({
-  ...seeing({ ...found, repositories }, { look: { workspace, view: { ...found, repositories }, job, againInMs: 30_000, reviews: quiet, isForReviews: false } }), persisted: { workspace: { tab: 'repositories', repo } }
+const second = (repositories: Repositories, { job = null, repo = null, group = null }: { job?: Job | null; repo?: string | null; group?: Group | null } = {}) => ({
+  ...seeing({ ...found, repositories }, { look: { workspace, view: { ...found, group, repositories }, job, againInMs: 30_000, reviews: quiet, isForReviews: false } }), persisted: { workspace: { tab: 'repositories', repo } }
 })
 
 /** The third tab. */
@@ -139,11 +154,17 @@ export default defineCheck({
   'another computer': seeing(null, { look: { workspace: { ...workspace, isOnThisComputer: false }, view: null, job: null, againInMs: 30_000, reviews: quiet, isForReviews: false } }),
   'no workspace': { events: [{ event: 'workspace.changed' as const, payload: { context: null } }] },
   repositories: second(everyone),
+  'one repository of a group': seeing({ ...found, group, project: { ...found.project, isTask: false, isMultiRepo: false }, leftOut: ['scratch'] }),
+  'a change in a group': opened(inGroup, group),
+  'the repositories of a group': second(asGroup, { group }),
+  'another repository of a group': second(asGroup, { group, repo: 'shared' }),
+  'a group that can be anything': seeing(apart()),
+  'a group that somebody keeps apart': seeing(apart({ isAsked: false, why: "You said that api has nothing to do with docs and web, although they're in one group in Orca's sidebar." })),
   'repositories in a task': second({ ...everyone, rows: [repo('api', { ...elsewhere('order-again'), home: 'order-again', isHome: true, notes: [note('neutral', 'Not on a remote yet')] }), repo('web', { ...elsewhere('try-colors'), home: 'order-again' })], home: 'order-again', isTask: true, away: ['docs', 'infra', 'mobile', 'search', 'shared'] }),
   'repositories with other main branches': second({ ...everyone, rows: [...everyone.rows.slice(1), repo('old', { branch: 'master', home: 'master' }), repo('strange', { branch: 'x', home: null, isHome: false, follows: null })], home: null }),
   'while it pulls': second(everyone, { job: job({ isRunning: true, done: 3, tone: 'accent', title: 'Pulling 3 of 7', text: 'infra, mobile and shared' }) }),
   'after it pulled': second(everyone, { job: job({
-    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'], summary: { state: 'none', problem: '' }, fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
+    tone: 'danger', title: '2 updated · 2 had nothing new · 1 skipped · 2 failed', failed: ['infra', 'mobile'].map((name) => ({ repo: name, folder: `/shop/${name}`, branch: 'main' })), summary: { state: 'none', problem: '' }, fine: [{ repo: 'docs', text: '4 new commits' }, { repo: 'search', text: '1 new commit' }],
     open: [{ repos: ['infra', 'mobile'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['api'], tone: 'warning', text: '2 files not committed. To pull it anyway, press it in the list.' }]
   }) }),
   'after it pulled without problems': second(everyone, { job: pulled() }),
@@ -160,7 +181,8 @@ export default defineCheck({
   'after a review started': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 12 * MINUTE, news: '', problem: '' } })])),
   'something changed after a review': third(reviewsOf([request({ review: { state: 'open', doing: '', agent: 'Claude', at: at - 2 * HOUR, news: "api changed since then. web wasn't part of it.", problem: '' } })])),
   "a review that couldn't start": third(reviewsOf([request({ review: { state: 'none', doing: '', agent: '', at: null, news: '', problem: "api #187: Can't reach origin. Are you online? Nothing was started." } })])),
-  'reviews in another project': third(reviewsOf([request({ place: { id: 'shop', name: 'shop', isHere: false }, also: 'Also part of it, but not waiting for you: example/docs#7.' }), request({ id: 'far', title: 'Fix the clock', reason: '', place: null, pulls: [waiting('clock', 3, { title: 'Fix the clock', isReadable: false, notes: [note('warning', "This repository isn't in Orca")] })] })]), { view: { ...empty, project: { ...found.project, repos: 1 } } }),
+  'reviews in another project': third(reviewsOf([request({ place: { id: 'shop', name: 'shop', isHere: false, isGroup: false }, also: 'Also part of it, but not waiting for you: example/docs#7.' }), request({ id: 'far', title: 'Fix the clock', reason: '', place: null, pulls: [waiting('clock', 3, { title: 'Fix the clock', isReadable: false, notes: [note('warning', "This repository isn't in Orca")] })] })]), { view: { ...empty, project: { ...found.project, repos: 1 } } }),
+  'reviews in a group': third(reviewsOf([request({ place: { id: 'shared', name: 'shared', isHere: false, isGroup: true } })]), { view: { ...found, group } }),
   'nothing to review': third(quiet),
   'nobody knows what to review': third(reviewsOf([], { login: null, at: null, isKnown: false, problem: "GitHub's command line isn't signed in. Run gh auth login in a terminal." })),
   'reviews that can be old': third(reviewsOf([request()], { problem: "GitHub didn't answer in time." }))

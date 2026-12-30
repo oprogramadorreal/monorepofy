@@ -61,8 +61,8 @@ export async function standingOf(repo, look, original, lookIn = () => undefined)
     /** Commits that only this one has, and that only the other one has. Null when nobody here knows. */
     ahead: way?.onlyA ?? null,
     behind: way?.onlyB ?? null,
-    /** Where it belongs. In a task folder, that's the branch of the task. */
-    home: repo.task ? repo.task.branch : await defaultBranchOf(original, names, repo.base),
+    /** Where it belongs. In a task folder, that's the branch of the task. And in a group, somebody made a worktree for its branch. */
+    home: repo.task ? repo.task.branch : repo.isWorktree ? branch : await defaultBranchOf(original, names, repo.base),
     /** The branches that are checked out somewhere else. Git only lets a branch be in one place. */
     elsewhere: others.filter((other) => other.branch).map((other) => ({ branch: other.branch, folder: other.folder })),
     names,

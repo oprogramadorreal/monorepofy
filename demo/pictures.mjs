@@ -48,10 +48,11 @@ const drawWith = (file, size, name, options) =>
 // Right after it starts, Orca draws its own window instead, so the first picture is for nobody.
 panel('empty', 'dark')
 for (const theme of ['light', 'dark']) {
-  const [list, change, all, one, waiting, reviewed] = ['list', 'ready to merge', 'repositories', 'one of the repositories', 'reviews', 'something changed after a review'].map((state) => panel(state, theme))
+  const [list, change, all, one, waiting, reviewed, group, question] = ['list', 'ready to merge', 'repositories', 'one of the repositories', 'reviews', 'something changed after a review', 'the repositories of a group', 'a group that can be anything'].map((state) => panel(state, theme))
   const review = await draw(join(root, `review-${theme}.png`), [1040, 680, 2], `${demo.url}?theme=${theme}`, (wanted) => document.documentElement?.classList.contains(wanted) && document.querySelectorAll('.diff').length > 2, theme)
   await drawWith(`panel-${theme}.png`, [1760, 1100], 'frame.html', [['theme', theme], ['picture', list], ['picture', change]])
   await drawWith(`repositories-${theme}.png`, [1760, 1100], 'frame.html', [['theme', theme], ['picture', all], ['picture', one]])
+  await drawWith(`group-${theme}.png`, [1760, 1100], 'frame.html', [['theme', theme], ['picture', group], ['picture', question]])
   await drawWith(`reviews-${theme}.png`, [1760, 1100], 'frame.html', [['theme', theme], ['picture', waiting], ['picture', reviewed]])
   await drawWith(`review-${theme}.png`, [1760, 1100], 'frame.html', [['theme', theme], ['picture', review]])
   if (theme === 'dark') await drawWith('cover.png', [1600, 1000], 'cover.html', { change })

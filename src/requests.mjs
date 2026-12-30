@@ -129,7 +129,7 @@ export function requestView(change, { place, started, going }) {
     at,
     reason: WHY[how](change),
     also: others.length ? `Also part of it, but not waiting for you: ${listed(others, 6)}.` : '',
-    place: place && { id: place.id, name: place.name, isHere: place.isHere },
+    place: place && { id: place.id, name: place.name, isHere: place.isHere, isGroup: place.isGroup },
     pulls: pulls.map((pull) => ({
       key: pull.key, repo: nameOf(pull), number: pull.number, url: pull.url, title: pull.title, step: pull.step, size: `${plural(pull.files, 'file')}, +${number(pull.added)} −${number(pull.removed)}`,
       isReadable: Boolean(pull.here), notes: notesOf(pull, Boolean(place))

@@ -4,15 +4,16 @@ import {
   Badge, Button, Callout, Collapsible, Heading, Input, List, ListItem, Progress, read, RelativeTime, Row, set, Skeleton,
   Stack, Text
 } from 'orca'
-import { act, branches, forget, isOff, job, openRepo, question, search, show, showRepo, stop, summarize, tab } from './live'
+import { AlsoInGroup, WhyTogether } from './group'
+import { act, branches, forget, goTo, isOff, job, openRepo, question, search, show, showRepo, stop, summarize, tab } from './live'
 import { Ago, Notes, plural, Problems, PullRequest, Refresh } from './pieces'
 import type { Action, Branch, Job, Question, Repo, Summary, View } from './protocol'
 
 /** More than these are hard to look through, and searching is quicker. */
 const MOST_SHOWN = 50
 
-const wish = (action: Action, rows: Repo[], isOne: boolean) => act({ action, isOne, sure: [], repos: rows.map(({ repo, mark }) => ({ repo, mark })) })
-const goHome = (rows: Repo[], isOne: boolean) => act({ action: 'switch', isOne, sure: [], repos: rows.flatMap(({ repo, mark, home }) => (home ? [{ repo, mark, to: home }] : [])) })
+const wish = (action: Action, rows: Repo[], isOne: boolean) => act({ action, isOne, sure: [], repos: rows.map(({ repo, folder, mark }) => ({ repo, folder, mark })) })
+const goHome = (rows: Repo[], isOne: boolean) => act({ action: 'switch', isOne, sure: [], repos: rows.flatMap(({ repo, folder, mark, home }) => (home ? [{ repo, folder, mark, to: home }] : [])) })
 
 // ---- What the worker says about it ---------------------------------------------------------------
 
@@ -61,7 +62,8 @@ function Summarize({ summary: { state } }: { summary: Summary }) {
 }
 
 function Done({ now, rows }: { now: Job; rows: Repo[] }) {
-  const again = now.kind === 'switch' ? [] : rows.filter(({ repo }) => now.failed.includes(repo))
+  // Trying again has to be about the same branch in the same folder. In a group, another workspace can show others.
+  const again = now.kind === 'switch' ? [] : rows.filter(({ repo, folder, branch }) => now.failed.some((item) => item.repo === repo && item.folder === folder && item.branch === branch))
   return (
     <Callout tone={now.tone} title={now.title}>
       <Stack gap="sm">
@@ -99,7 +101,8 @@ function News({ rows, only = null }: { rows: Repo[]; only?: string | null }) {
 // ---- All of them ---------------------------------------------------------------------------------
 
 function RepoItem({ row, hasBranch }: { row: Repo; hasBranch: boolean }) {
-  const { repo, branch, commit, pull, notes } = row
+  const { repo, branch, commit, pull, notes, where } = row
+  const place = [hasBranch && (branch ?? commit), where && `in ${where}`].filter(Boolean).join(' · ')
   return (
     <ListItem onPress={() => showRepo(repo)}>
       <Stack gap="xs">
@@ -107,29 +110,34 @@ function RepoItem({ row, hasBranch }: { row: Repo; hasBranch: boolean }) {
           <Text size="sm">{repo}</Text>
           {pull && <Badge tone={pull.tone}>{`#${pull.number} ${pull.label}`}</Badge>}
         </Row>
-        {hasBranch && (branch ?? commit) && <Text size="xs" muted>{branch ?? commit}</Text>}
+        {place && <Text size="xs" muted>{place}</Text>}
         <Notes notes={notes} />
       </Stack>
     </ListItem>
   )
 }
 
-function Group({ title, rows, hasBranch = true }: { title: string; rows: Repo[]; hasBranch?: boolean }) {
+function Section({ title, rows, hasBranch = true, hasCount = true }: { title: string; rows: Repo[]; hasBranch?: boolean; hasCount?: boolean }) {
   if (!rows.length) return null
   return (
     <Stack gap="xs">
-      <Heading level={3}>{`${title} (${rows.length})`}</Heading>
+      <Heading level={3}>{hasCount ? `${title} (${rows.length})` : title}</Heading>
       <List label={title}>{rows.map((row) => <RepoItem key={row.repo} row={row} hasBranch={hasBranch} />)}</List>
     </Stack>
   )
 }
 
 function Everyone({ found }: { found: View }) {
-  const { rows, home, isTask, fetchedAt, unfetched, away } = found.repositories
+  const { rows, home, isTask, ownBranch, fetchedAt, unfetched, away } = found.repositories
+  const group = found.group?.isTogether ? found.group : null
   const others = rows.filter((row) => row.home && !row.isHome)
   const lost = rows.filter((row) => !row.home)
   const isWaiting = isOff()
   const where = home ?? (isTask ? 'the branches of the task' : 'their main branches')
+  // In a group, somebody has one of them open, and can wonder what the buttons are about.
+  const [mine, rest] = [rows.filter(({ isMine }) => isMine), rows.filter(({ isMine }) => !isMine)]
+  const mates = rest.filter(({ branch }) => ownBranch && branch === ownBranch)
+  const isListed = (row: Repo) => !row.isMine && !mates.includes(row)
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -145,17 +153,22 @@ function Everyone({ found }: { found: View }) {
       </Row>
       <Problems found={found} />
       <Row gap="sm" wrap>
-        <Button variant="solid" tone="accent" icon="download" disabled={isWaiting || rows.every(({ whyNoPull }) => whyNoPull)} onPress={() => wish('pull', rows, false)}>Pull all</Button>
-        <Button variant="outline" disabled={isWaiting || rows.every(({ whyNoFetch }) => whyNoFetch)} onPress={() => wish('fetch', rows, false)}>Fetch all</Button>
+        <Button variant="solid" tone="accent" icon="download" disabled={isWaiting || rows.every(({ whyNoPull }) => whyNoPull)} onPress={() => wish('pull', rows, false)}>{group ? `Pull all ${rows.length}` : 'Pull all'}</Button>
+        <Button variant="outline" disabled={isWaiting || rows.every(({ whyNoFetch }) => whyNoFetch)} onPress={() => wish('fetch', rows, false)}>{group ? `Fetch all ${rows.length}` : 'Fetch all'}</Button>
         {lost.length < rows.length && (
-          <Button variant="outline" icon="branch" disabled={isWaiting || !others.length} onPress={() => goHome(others, false)}>{`${isTask ? 'Back' : 'Switch'} to ${where}`}</Button>
+          <Button variant="outline" icon="branch" disabled={isWaiting || !others.length} onPress={() => goHome(others, false)}>{`${isTask ? 'Back' : 'Switch'} ${group && others.length ? `${others.length} ` : ''}to ${where}`}</Button>
         )}
       </Row>
+      {group && <Text size="xs" muted>{`These buttons are for every repository below, not only for ${group.mine}. Press a repository to do it only there.`}</Text>}
       <News rows={rows} />
-      <Group title={`Not on ${where}`} rows={others} />
-      <Group title={`On ${where}`} rows={rows.filter(({ isHome }) => isHome)} hasBranch={!home} />
-      <Group title={lost.length < rows.length ? 'No main branch known' : 'Repositories'} rows={lost} />
+      <Section title="This workspace" rows={mine} hasCount={false} />
+      <Section title={`Also on ${ownBranch}`} rows={mates} hasBranch={false} />
+      <Section title={`Not on ${where}`} rows={others.filter(isListed)} />
+      <Section title={`On ${where}`} rows={rows.filter((row) => row.isHome && isListed(row))} hasBranch={!home} />
+      <Section title={lost.length < rows.length ? 'No main branch known' : 'Repositories'} rows={lost.filter(isListed)} />
       {away.length > 0 && <Text size="xs" muted>Not in this workspace: {away.join(', ')}.</Text>}
+      {group && <WhyTogether group={group} />}
+      {!group && found.group && <AlsoInGroup group={found.group} />}
     </Stack>
   )
 }
@@ -170,7 +183,7 @@ function BranchItem({ branch, row }: { branch: Branch; row: Repo }) {
       icon={isCurrent ? 'check' : 'branch'}
       current={isCurrent}
       disabled={isOff() || isCurrent || where !== null}
-      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, mark: row.mark, to: name, remote }] })}
+      onPress={() => act({ action: 'switch', isOne: true, sure: [], repos: [{ repo: row.repo, folder: row.folder, mark: row.mark, to: name, remote }] })}
     >
       <Stack gap="none">
         <Row justify="between" gap="sm">
@@ -202,7 +215,7 @@ function Branches({ row }: { row: Repo }) {
 }
 
 function OneRepo({ found, row }: { found: View; row: Repo }) {
-  const { repo, branch, commit, home, isHome, follows, notes, pull, work, fetchedAt, whyNoPull, whyNoFetch } = row
+  const { repo, branch, commit, home, isHome, follows, notes, pull, work, fetchedAt, whyNoPull, whyNoFetch, where, root } = row
   const { isTask } = found.repositories
   const isWaiting = isOff()
   const goToWork = (id: string) => {
@@ -222,6 +235,7 @@ function OneRepo({ found, row }: { found: View; row: Repo }) {
           {pull && <PullRequest pull={pull} />}
         </Row>
         {(branch ?? commit) && <Text size="sm">{`${branch ? `On ${branch}` : `At ${commit}`}${follows && follows !== `origin/${branch}` ? `, which follows ${follows}` : ''}`}</Text>}
+        {where && <Text size="xs" muted>{`In ${where}, because it's on the same branch as this workspace`}</Text>}
         <Notes notes={notes} />
         {fetchedAt ? <Text size="xs" muted>Fetched <RelativeTime at={fetchedAt} muted /></Text> : !whyNoFetch && <Text size="xs" muted>Not fetched yet</Text>}
       </Stack>
@@ -234,10 +248,11 @@ function OneRepo({ found, row }: { found: View; row: Repo }) {
         {whyNoPull && <Text size="xs" muted>{whyNoPull}</Text>}
       </Stack>
       <News rows={[row]} only={repo} />
-      {work && (
+      {(work || root) && (
         <Row gap="sm" wrap>
-          <Button size="sm" variant="outline" icon="file-text" onPress={() => goToWork(work.id)}>See what changed</Button>
-          {work.title && <Text size="xs" muted>{`Part of “${work.title}”`}</Text>}
+          {work && <Button size="sm" variant="outline" icon="file-text" onPress={() => goToWork(work.id)}>See what changed</Button>}
+          {root && <Button size="sm" variant="outline" onPress={() => goTo(root)}>Open workspace</Button>}
+          {work?.title && <Text size="xs" muted>{`Part of “${work.title}”`}</Text>}
         </Row>
       )}
       <Branches row={row} />

@@ -34,12 +34,16 @@ test('speaks with older agents and with newer ones', async () => {
   assert.equal((await broken).error.code, -32700)
 })
 
-test('stays out of the way where there is only one repository, and asks nobody about it', async () => {
-  let asked = 0
-  const { send } = startServer(join(manyRepos('api', 'web'), 'api'), {}, { projects: async () => (asked++, []) })
+test('stays out of the way where there is only one repository', async () => {
+  const { send } = startServer(join(manyRepos('api', 'web'), 'api'), {}, { projects: async () => [] })
   assert.equal('instructions' in (await send('initialize', { protocolVersion: '2025-11-25' })).result, false)
   assert.deepEqual((await send('tools/list')).result.tools, [])
-  assert.equal(asked, 0)
+  // That's also so in one repository of a project or a task.
+  const folder = manyRepos('api', 'web')
+  const shop = orcaProject(folder)
+  for (const place of [join(folder, 'api'), join(newTask(folder, 'login', ['api', 'web'], { project: shop.id }), 'api')]) {
+    assert.deepEqual((await startServer(place, {}, { projects: async () => [shop] }).send('tools/list')).result.tools, [], place)
+  }
 })
 
 test('offers what the panel shows, also when a repository of the project is somewhere else', async () => {

@@ -5,8 +5,9 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isGroupId } from './groups.mjs'
 import { homeFolder, readIfThere, replaceFile } from './home.mjs'
-import { isSame } from './paths.mjs'
+import { isSame, keyOf } from './paths.mjs'
 import { Problem } from './problem.mjs'
 
 export const changesFolder = () => join(homeFolder(), 'changes')
@@ -31,10 +32,39 @@ export function allDescriptions() {
 
 /**
  * Whether a description is for a project. Somebody in a task folder knows the project's ID even when Orca doesn't say
- * where it is.
+ * where it is. A group is only itself: it can be gone tomorrow, and another project can have the same folder with other
+ * repositories in it.
  * @param {string[]} [others] The IDs of the other projects in Orca. One of them can have the same folder.
  */
-export const isFor = (folder, id = null, others = []) => ({ project, projectId }) => (id !== null && projectId === id) || (isSame(project, folder) && !others.includes(projectId))
+export const isFor = (folder, id = null, others = []) => ({ project, projectId }) => (id !== null && projectId === id) || (![id, projectId].some(isGroupId) && isSame(project, folder) && !others.includes(projectId))
+
+/**
+ * What some descriptions say, with the names that the repositories of a group have now. Who else is in the group can change
+ * those, and another repository can have the name that one had before. So only the folder says which one it is. One that
+ * left the group stays in there under a name that no other one has: something can still wait for it, and it can come back.
+ */
+export function withNamesIn(repos, descriptions) {
+  return descriptions.map((item) => {
+    const names = new Map(repos.map(({ folder, name }) => [keyOf(folder), name]))
+    const nameOf = ({ name, folder }) => {
+      if (!folder) return name
+      if (!names.has(keyOf(folder))) names.set(keyOf(folder), nameOfGone(name, [...names.values()]))
+      return names.get(keyOf(folder))
+    }
+    const renamed = (parts) => {
+      const now = new Map(parts.map((part) => [part.name, nameOf(part)]))
+      return parts.map((part) => ({ ...part, name: nameOf(part), after: part.after.map((name) => now.get(name)) }))
+    }
+    return { ...item, repositories: renamed(item.repositories), without: item.without.map((out) => ({ ...out, name: nameOf(out) })), earlier: item.earlier.map((older) => ({ ...older, repositories: renamed(older.repositories) })) }
+  })
+}
+
+function nameOfGone(name, taken) {
+  const own = name.replace(/ \(left the group\)( \(\d+\))?$/, '')
+  let free = `${own} (left the group)`
+  for (let number = 2; taken.includes(free); number++) free = `${own} (left the group) (${number})`
+  return free
+}
 
 export const descriptionsFor = (...where) => allDescriptions().filter(isFor(...where))
 
@@ -59,7 +89,7 @@ function read(file) {
       updatedAt: last,
       repositories: partsIn(repositories, last),
       /** What somebody took out again, and when. A review can still have been about it. */
-      without: (Array.isArray(without) ? without : []).map((item) => (typeof item === 'string' ? { name: item } : item)).filter((item) => typeof item?.name === 'string').map(({ name, at }) => ({ name, at: Number(at) || last })),
+      without: (Array.isArray(without) ? without : []).map((item) => (typeof item === 'string' ? { name: item } : item)).filter((item) => typeof item?.name === 'string').map(({ name, folder, at }) => ({ name, ...(typeof folder === 'string' && { folder }), at: Number(at) || last })),
       /** What it said before somebody went on with other branches, see `earlierOf`. */
       earlier: (Array.isArray(earlier) ? earlier : []).filter((item) => Array.isArray(item?.repositories)).map((item) => ({ updatedAt: Number(item.updatedAt) || 0, repositories: partsIn(item.repositories, Number(item.updatedAt) || 0) }))
     }
@@ -71,12 +101,13 @@ function read(file) {
 /**
  * What it says about each repository. `at` is when somebody last said something about that one, and `orderAt` when that
  * was about what it waits for: what an agent leaves out stays as it was, and doesn't get newer. `goesTo` is the name
- * that the branch had on the remote, when that was another one. Once the branch is gone here, nothing else says that.
+ * that the branch had on the remote, when that was another one. Once the branch is gone here, nothing else says that. In a
+ * group, `folder` is the one of the repository, see `withNamesIn`.
  */
 function partsIn(repositories, last) {
   const parts = repositories
     .filter((item) => typeof item?.name === 'string' && typeof item.branch === 'string')
-    .map(({ name, branch, goesTo, what, after, at, orderAt }) => ({ name, branch, goesTo: typeof goesTo === 'string' ? goesTo : null, what: what ?? '', after: Array.isArray(after) ? after : [], at: Number(at) || last, orderAt: Number(orderAt) || last }))
+    .map(({ name, folder, branch, goesTo, what, after, at, orderAt }) => ({ name, ...(typeof folder === 'string' && { folder }), branch, goesTo: typeof goesTo === 'string' ? goesTo : null, what: what ?? '', after: Array.isArray(after) ? after : [], at: Number(at) || last, orderAt: Number(orderAt) || last }))
   return isOrder(parts) ? parts : parts.map((part) => ({ ...part, after: [] }))
 }
 
@@ -100,34 +131,38 @@ export function describedIn(chat, all) {
  * Adds to the description of a change, or starts one. What the agent leaves out stays as it was, so two
  * of them can each describe their own part.
  *
- * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, after?: string[] }[] }} said
- * @param {{ folder: string, projectId?: string | null, others?: string[], task: string | null, place?: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean, goesTo?: string | null }>, now?: number }} context
- *   `folder` is the one of the project, and `others` are as in `isFor`. `place` is the folder of the task. `checkouts`
- *   is what's checked out where the agent works, by the name of the repository. `chat` is Orca's ID of the chat it works
- *   in, when somebody knows it.
+ * @param {{ title?: string, why?: string, repositories?: { name: string, what?: string, branch?: string, after?: string[] }[] }} said
+ * @param {{ folder: string, projectId?: string | null, others?: string[], group?: { name: string, folder: string }[] | null, task: string | null, place?: string | null, by: string | null, chat?: string | null, checkouts: Map<string, { branch: string | null, isLoose: boolean, goesTo?: string | null, others?: object[], isUnclear?: string }>, now?: number }} context
+ *   `folder` is the one of the project, and `others` are as in `isFor`. `group` are the repositories of a group. `place` is the folder of the task. `checkouts`
+ *   is what's checked out where the agent works, by the name of the repository. `others` is what else there is of it, for
+ *   an agent that names a branch, and `isUnclear` why it has to. `chat` is Orca's ID of the chat it works in, when
+ *   somebody knows it.
  */
-export async function describe(said, { folder, projectId = null, others = [], task, place = null, by, chat = null, checkouts, now = Date.now() }) {
+export async function describe(said, { folder, projectId = null, others = [], group = null, task, place = null, by, chat = null, checkouts, now = Date.now() }) {
   if (said.repositories !== undefined && !Array.isArray(said.repositories)) throw new Problem('"repositories" has to be a list, with a name for each one.')
   const parts = (said.repositories ?? []).map((part) => checkPart(part ?? {}, checkouts, task))
   const title = oneLine(said.title, 'title')
   const why = long(said.why, 'why')
   return withLock(async () => {
-    const all = descriptionsFor(folder, projectId, others).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
+    const known = descriptionsFor(folder, projectId, others)
+    const all = (group ? withNamesIn(group, known) : known).filter((item) => item.task === task).sort((a, b) => b.updatedAt - a.updatedAt)
     // Two of them can be about the same branch. Then an agent means its own.
     const mine = describedIn(chat, all)
-    const known = [...new Set([...mine, ...all])]
-    const old = task ? changeInTask(known, parts, title, mine) : changeInFolder(known, parts, mine)
+    const sorted = [...new Set([...mine, ...all])]
+    const old = task ? changeInTask(sorted, parts, title, mine) : changeInFolder(sorted, parts, mine)
     const stranger = parts.find(({ name, what }) => what === '' && !checkouts.has(name) && !old?.repositories.some((part) => part.name === name))
     if (stranger) throw noSuchRepository(stranger.name, checkouts)
     if (!old && !title) throw new Problem('Give the change a title: a few words that say what it does for the people who use it.')
     if (!old && !parts.length) throw new Problem('Name the repositories that this change touches.')
     const repositories = new Map((old?.repositories ?? []).map((part) => [part.name, part]))
     const without = new Map((old?.without ?? []).map((item) => [item.name, item]))
+    /** Which repository it is, when a name isn't enough for that. */
+    const folderOf = (name, before) => group && { folder: before?.folder ?? group.find((repo) => repo.name === name)?.folder }
     for (const { name, branch, goesTo, what, after } of parts) {
       const before = repositories.get(name)
       if (what === '') repositories.delete(name)
-      else repositories.set(name, { name, branch, goesTo: goesTo ?? (before?.branch === branch ? before.goesTo : null), what: what ?? before?.what ?? '', after: after ?? before?.after ?? [], at: now, orderAt: after || !before ? now : before.orderAt })
-      if (what === '') without.set(name, { name, at: now })
+      else repositories.set(name, { name, ...folderOf(name, before), branch, goesTo: goesTo ?? (before?.branch === branch ? before.goesTo : null), what: what ?? before?.what ?? '', after: after ?? before?.after ?? [], at: now, orderAt: after || !before ? now : before.orderAt })
+      if (what === '') without.set(name, { name, ...folderOf(name, before), at: now })
       else without.delete(name)
     }
     if (!repositories.size) throw new Problem('A change needs at least one repository.')
@@ -200,13 +235,16 @@ function earlierOf(old, now, out) {
   return all.filter(({ repositories }, index) => ![now, ...all.slice(0, index).map((newer) => newer.repositories)].some((some) => repositories.every(isIn(some)))).slice(0, MOST_EARLIER)
 }
 
-function checkPart({ name, what, after }, checkouts, task) {
+function checkPart({ name, what, branch: wanted, after }, checkouts, task) {
   const clean = String(name ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
-  const checkout = checkouts.get(clean)
+  const usual = checkouts.get(clean)
   const adds = oneLine(what, 'what')
+  const checkout = wanted === undefined || !usual ? usual : [usual, ...(usual.others ?? [])].find(({ branch }) => branch === wanted)
   // The change can still name one that isn't here anymore.
   if (adds === '') return { name: clean, branch: checkout?.branch ?? null, what: adds }
-  if (!checkout) throw noSuchRepository(clean, checkouts)
+  if (!usual) throw noSuchRepository(clean, checkouts)
+  if (!checkout) throw new Problem(`${JSON.stringify(wanted)} isn't checked out in any folder of ${clean}. There are: ${list([usual, ...(usual.others ?? [])].map(({ branch }) => branch ?? 'no branch'))}`)
+  if (usual.isUnclear && wanted === undefined) throw new Problem(usual.isUnclear)
   if (!checkout.branch || (checkout.isLoose && !task)) {
     const where = checkout.branch ? `is on ${checkout.branch}` : "isn't on a branch"
     throw new Problem(`${clean} ${where}, so nobody can tell this change from other work. Create a branch there first, with the same name in every repository that you change, then describe it again. If the person wants the work to stay where it is, go on without a description.`)

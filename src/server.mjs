@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { isAt } from './changes.mjs'
 import { describe } from './descriptions.mjs'
 import { isRepository, isShared, reposIn } from './git.mjs'
-import { isInside, wayTo } from './paths.mjs'
+import { isInside, isSame, wayTo } from './paths.mjs'
 import { Problem } from './problem.mjs'
 import { projectAt, readTask } from './project.mjs'
 import { afterDescribing, relatedTexts, report } from './report.mjs'
@@ -53,6 +53,7 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
       const tool = TOOLS.find((item) => item.name === name)
       if (!tool) throw Object.assign(new Error(`There's no tool called ${name}.`), { code: -32602 })
       try {
+        await place
         // Orca says which chat this server is for, but not to every agent.
         const me = { by: nameOf(_meta?.[`${META}clientInfo`]?.name ?? agent), chat: process.env.ORCA_AGENT_SESSION_ID ?? null, last, remember: (id) => (last = id) }
         return { content: [{ type: 'text', text: await tool.run(said ?? {}, session, me) }] }
@@ -94,17 +95,24 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
 
 /**
  * The repositories where the agent works, as the panel knows them. Null when there aren't several, and then nobody needs
- * any of this. In a single repository, that's clear without a question to Orca.
+ * any of this. A single repository can be in a group with others, and only Orca knows that.
  */
 async function placeAt(folder, session, patienceMs) {
-  if (isInRepository(folder) && !(await reposIn(folder)).length) return null
-  const { here, repos } = (await Promise.race([session.projectOf(folder).catch(() => null), sleep(patienceMs, null, { ref: false })])) ?? (await projectAt(folder))
+  Object.assign(session, { group: null, told: null })
+  const isLate = sleep(patienceMs, null, { ref: false })
+  const projectOf = async (opened) => (await Promise.race([session.projectOf(opened).catch(() => null), isLate])) ?? (await projectAt(opened))
+  // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
+  const around = repositoryAround(folder)
+  const inGroup = around && (await projectOf(around))
+  if (inGroup?.isGroup) Object.assign(session, { opened: around, group: inGroup.id, told: foldersOf(inGroup) })
+  else if (around && !(await reposIn(folder)).length) return null
+  const { here, repos, isGroup, group, folder: home } = inGroup?.isGroup ? inGroup : await projectOf(folder)
   const mine = repos.filter(({ checkout }) => checkout)
-  return mine.length > 1 ? { here, repos: mine, task: await readTask(here) } : null
+  return mine.length > 1 ? { here, repos: mine, task: await readTask(here), group: isGroup ? { ...group, home } : null } : null
 }
 
-function isInRepository(folder) {
-  for (let at = folder; ; at = dirname(at)) if (isRepository(at) || at === dirname(at)) return isRepository(at)
+function repositoryAround(folder) {
+  for (let at = folder; ; at = dirname(at)) if (isRepository(at) || at === dirname(at)) return isRepository(at) ? at : null
 }
 
 /** Agents call themselves claude-code or codex-mcp-client. People don't. */
@@ -117,12 +125,13 @@ function nameOf(client) {
 const MOST_NAMES = 40
 
 /** Every agent in the folder reads this before anything else, so it's short. */
-function howTo({ here, repos, task }) {
+function howTo({ here, repos, task, group }) {
+  if (group) return howToInGroup({ repos, group })
   const all = repos.map(({ name, checkout }) => {
     const way = isInside(checkout, here) ? wayTo(checkout, here) : checkout
     return way === name ? name : `${name} (${way ? `in ${way}` : 'this folder itself'})`
   })
-  const names = all.length > MOST_NAMES ? `${all.slice(0, MOST_NAMES).join(', ')} and ${all.length - MOST_NAMES} more` : all.join(', ')
+  const names = someOf(all)
   const where = repos.every(({ checkout }) => isInside(checkout, here)) ? 'folder' : 'project'
   const branch = task
     ? `Every repository here is already on ${task.branch ? `the branch ${task.branch}, which` : 'a branch that'} Orca made for this task. Stay on it.`
@@ -131,10 +140,30 @@ function howTo({ here, repos, task }) {
 
 When a task needs changes in more than one repository:
 1. ${branch}
-2. As soon as you know which repositories it takes, call describe_change: what the change is for, what each repository adds to it, and which ones have to be merged first. Call it again when that's different.
+${REST}`
+}
+
+const someOf = (names) => (names.length > MOST_NAMES ? `${names.slice(0, MOST_NAMES).join(', ')} and ${names.length - MOST_NAMES} more` : names.join(', '))
+
+const REST = `2. As soon as you know which repositories it takes, call describe_change: what the change is for, what each repository adds to it, and which ones have to be merged first. Call it again when that's different.
 3. Once their pull requests are open, call related_pull_requests and add each text to the description of its pull request.
 
 The changes tool shows what's going on in all of them, also in work that isn't yours. None of this asks you to commit, push or open a pull request: do that when the person wants it. If you only review or answer a question, don't describe anything.`
+
+/** The same for an agent that is in one of them, while the others have workspaces of their own. Somebody can be at work in each. */
+function howToInGroup({ repos, group: { mine, home, folder } }) {
+  const others = repos.filter(({ name }) => name !== mine)
+  const isUsual = ({ name, checkout }) => folder && isInside(checkout, home) && wayTo(checkout, home) === name
+  const all = others.map((repo) => (isUsual(repo) ? repo.name : `${repo.name} (in ${repo.checkout})`))
+  const where = others.some(isUsual) ? ` They're in ${home}, each in the folder with its name${others.every(isUsual) ? '' : ", unless it says something else here"}.` : ''
+  return `This repository, ${mine}, is one of ${repos.length} Git repositories that belong together. The others are ${someOf(all)}.${where} Each one keeps its own branches, commits and pull requests. The person you work with follows them as one change, in Orca's Monorepofy panel.
+
+When a task needs changes in more than one repository:
+1. Before you edit, create a branch in each repository that you change, with the same name in all of them. When this one is already on a branch for the task, that's the name. Only work on the main branch when the person wants that.
+   When another repository is already on that branch, that's where this work goes on. Otherwise somebody else can be at work in its folder, so look at it first, with git status. When it has files that aren't committed, or is on a branch that isn't its main one, leave it as it is, and make a worktree for your branch next to it.
+${REST}
+
+When you aren't allowed to read or write in the folder of another repository, ask the person for that. Don't look for a way around it.`
 }
 
 // ---- The tools ---------------------------------------------------------------------------------
@@ -169,6 +198,7 @@ const TOOLS = [
             properties: {
               name: text("The name of the repository. That's its folder, or its name in Orca when it's somewhere else."),
               what: text('What this repository adds to the change, in one sentence. Leave it empty to take the repository out again, when nothing has to change there after all.'),
+              branch: text("The branch with the work. Leave it out, unless that's in another folder than the usual one, like a worktree that you made for it."),
               after: { type: 'array', items: { type: 'string' }, description: "The repositories that have to be merged before this one, because it doesn't work without them. Leave it out when the order doesn't matter." }
             },
             required: ['name', 'what'],
@@ -182,7 +212,7 @@ const TOOLS = [
     async run(said, session, { by, chat, remember }) {
       const { project } = await lookAgain(session, { withGitHub: false })
       const task = await readTask(project.here)
-      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), task: task && `task:${task.id}`, place: task && project.here, by, chat, checkouts: checkoutsIn(session) })
+      const { id } = await describe(said, { folder: project.folder, projectId: project.id, others: session.otherProjects(), group: project.isGroup ? project.repos : null, task: task && `task:${task.id}`, place: task && project.here, by, chat, checkouts: checkoutsIn(session) })
       remember(id)
       return afterDescribing(await lookAgain(session), `described:${id}`)
     }
@@ -206,10 +236,31 @@ const TOOLS = [
 
 /** Agents don't ask often, so each time everything is read again. */
 async function lookAgain(session, { withGitHub = true } = {}) {
+  // An agent can ask for several things at once. Then it doesn't know yet what the answer to the first one says.
+  const { told } = session
   session.touchAll()
-  await session.look()
+  // Somebody can have changed a group since the agent started, or put this repository in one.
+  const { project } = await session.look({ isSure: true })
+  if ((project.isGroup ? project.id : null) !== session.group) throw new Problem("This repository isn't in the same project anymore as when you started, so nothing here is about it. The person can change that in Orca's sidebar or in the Monorepofy panel. An agent that starts now knows how it is.")
+  if (session.group) checkNames(session, project, told)
   if (withGitHub) await session.askGitHub({ isUrgent: true })
   return session.found
+}
+
+const foldersOf = ({ repos }) => new Map(repos.map(({ name, folder }) => [name, folder]))
+
+/**
+ * An agent only knows the repositories of a group by their names. When one of those is about another repository now, it
+ * has to hear that first, and once is enough. Otherwise it would say about that one what it knows about the other.
+ * @param {Map<string, string>} told The folder of each one, as the agent knew it when it asked.
+ */
+function checkNames(session, project, told) {
+  const now = foldersOf(project)
+  const others = [...now].filter(([name, folder]) => told.has(name) && !isSame(told.get(name), folder))
+  session.told = new Map([...session.told, ...now])
+  if (!others.length) return
+  const all = others.map(([name, folder]) => `${name} is the one in ${folder}`)
+  throw new Problem(`Somebody changed which repositories belong together, and ${others.length > 1 ? 'some names are' : 'a name is'} about another repository than before. Now ${someOf(all)}. What you know about the one from before isn't about it. Look at it, then call this again.`)
 }
 
 /**
@@ -218,10 +269,22 @@ async function lookAgain(session, { withGitHub = true } = {}) {
  */
 function checkoutsIn(session) {
   const checkouts = new Map()
+  const { project } = session
   for (const { repo, looks } of session.seen.values()) {
-    const all = looks.filter(({ look, place }) => !look.isBare && isAt({ folder: look.folder, place: session.shown(place) }, session.project))
-      .map(({ look }) => ({ branch: look.branch, isLoose: !look.branch || isShared(look, look.branch), goesTo: nameThere(look, session.pieces) }))
-    if (all.length) checkouts.set(repo.name, all.find(({ isLoose }) => !isLoose) ?? all[0])
+    const all = looks.filter(({ look, place }) => {
+      const shown = session.shown(place)
+      return !look.isBare && (project.isGroup ? !shown.elsewhere : isAt({ folder: look.folder, place: shown }, project))
+    }).map(({ look }) => ({ branch: look.branch, isLoose: !look.branch || isShared(look, look.branch), goesTo: nameThere(look, session.pieces), folder: look.folder }))
+    const usual = project.isGroup ? all.find(({ folder }) => isSame(folder, repo.checkout)) : (all.find(({ isLoose }) => !isLoose) ?? all[0])
+    if (usual) checkouts.set(repo.name, { ...usual, others: all.filter((item) => item !== usual) })
+  }
+  if (!project.isGroup) return checkouts
+  const mine = checkouts.get(project.group.mine)
+  // Without the same name, nobody can tell whether it's the agent's work or somebody else's.
+  const isOnBranch = mine && !mine.isLoose
+  for (const [name, checkout] of checkouts) if (checkout !== mine && !checkout.isLoose && !(isOnBranch && checkout.branch === mine.branch)) {
+    const [here, wanted] = !isOnBranch ? [mine ? "isn't on a branch for this change" : "is one that Git can't read", 'a branch of your own'] : [`is on ${mine.branch}`, `the branch ${mine.branch}`]
+    checkout.isUnclear = `${name} is on ${checkout.branch}, and this repository ${here}. If ${checkout.branch} has your work, say so with "branch". If it's somebody else's, leave it as it is, make a worktree of ${name} with ${wanted}, and describe the change again.`
   }
   return checkouts
 }

@@ -3,6 +3,7 @@ import { isAt } from './changes.mjs'
 import { describedIn } from './descriptions.mjs'
 import { Problem } from './problem.mjs'
 import { relatedTo } from './related.mjs'
+import { isInside } from './paths.mjs'
 import { cardOf, detailOf, listed, looseText, movedText, nameOf, plural, pullsIn, reposOf } from './view.mjs'
 
 /** Everything after this is only a number. Agents pay for each word. */
@@ -15,6 +16,12 @@ const block = (title, lines) => (lines.length ? [`## ${title}`, ...lines, ''].jo
 /** Whether it's what somebody works on right here. The original folder also has branches that aren't checked out. */
 const isWorkIn = (change, project) => change.isHere && (project.isTask || change.parts.some((part) => part.isCheckedOut && isAt(part, project)))
 
+/** What kind of folder the agent is in. */
+function whereFrom({ isTask, isGroup, group }) {
+  if (isGroup) return `Each one has a folder of its own, and you're in ${group.mine}.`
+  return isTask ? 'This folder is the workspace of one task.' : 'This is the original folder.'
+}
+
 /** Everything that's going on, the work in this folder first. */
 export function report({ project, changes, notOnABranch, looseRuns, github, problems }) {
   const open = changes.filter(({ isFinished }) => !isFinished)
@@ -25,8 +32,8 @@ export function report({ project, changes, notOnABranch, looseRuns, github, prob
   const said = new Set(here.flatMap(({ untouched }) => untouched))
   const quiet = project.repos.map(({ name }) => name).filter((name) => !busy.has(name) && !said.has(name))
   return [
-    `# ${project.name}\n${plural(project.repos.length, 'repository', 'repositories')}. ${project.isTask ? 'This folder is the workspace of one task.' : 'This is the original folder.'}\n`,
-    block(project.isTask ? 'In this workspace' : 'Checked out here', [here.length ? here.map(changeText).join('\n\n') : 'Nothing changed yet.']),
+    `# ${project.name}\n${plural(project.repos.length, 'repository', 'repositories')}. ${whereFrom(project)}\n`,
+    block(project.isTask ? 'In this workspace' : 'Checked out here', [here.length ? here.map((change) => changeText(change, project)).join('\n\n') : 'Nothing changed yet.']),
     block('Other work', [...others.slice(0, MOST_CHANGES).map(shortText), ...(others.length > MOST_CHANGES ? [`- And ${others.length - MOST_CHANGES} more.`] : [])]),
     block('Not on a branch yet', notOnABranch.map((part) => `- ${part.repo}: ${looseText(part)}${filesText(part)}`)),
     block('Just started', looseRuns.map(({ title, lead }) => `- ${title}${lead ? `, by ${lead}` : ''}`)),
@@ -37,24 +44,26 @@ export function report({ project, changes, notOnABranch, looseRuns, github, prob
 }
 
 /** All of one change, a repository after the other in the order to merge them. */
-function changeText(change) {
+function changeText(change, project) {
   const { title, authors, why, reason, next, approval, parts, untouched } = detailOf(change)
   return [
     `### ${title}${authors.length ? ` (${listed(authors)})` : ''}`,
     why,
     `Next: ${line(next)}`,
     approval && `Review: ${line(approval)}`,
-    ...parts.map((part, index) => partText(part, change.parts[index])),
+    ...parts.map((part, index) => partText(part, change.parts[index], project)),
     untouched.length > 0 && `Nothing changed in ${listed(untouched, 20)}.`,
     change.isGuess ? reason : movedText(change)
   ].filter(Boolean).join('\n')
 }
 
-function partText({ repo, step, purpose, branch, size, commits, pull, notes }, part) {
+function partText({ repo, step, purpose, branch, size, commits, pull, notes }, part, project) {
   const facts = part.isLost ? [] : [size.files ? `${plural(size.files, 'file')} (+${size.added} −${size.removed})` : 'No files', plural(commits, 'commit'), pull && `${pull.label.toLowerCase()} pull request ${pull.url}`]
   const loose = part.files.filter(({ isLoose }) => isLoose).map(({ path }) => path)
+  // In a group, it can be in any of the worktrees, and nobody would find it.
+  const where = project.isGroup && part.isCheckedOut && !part.place?.elsewhere && !isInside(part.folder, project.here) ? `, in ${part.folder}` : ''
   return [
-    `${step ? `${step}.` : '-'} ${repo}, on ${branch ?? 'no branch'}${purpose ? `: ${purpose}` : ''}`,
+    `${step ? `${step}.` : '-'} ${repo}, on ${branch ?? 'no branch'}${where}${purpose ? `: ${purpose}` : ''}`,
     facts.length && `   ${facts.filter(Boolean).join(', ')}.`,
     notes.length && `   ${notes.map(({ text }) => text).join('. ')}.`,
     loose.length && `   Not committed: ${shortList(loose)}`
@@ -78,11 +87,13 @@ export function afterDescribing({ project, changes, notOnABranch }, id) {
   const change = changes.find((item) => item.id === id)
   if (!change) return 'Saved. It shows up once something changes in one of these repositories.'
   const unknown = change.parts.filter(({ how }) => how !== 'described').map(nameOf)
+  // In a group, the others can have anybody's work. Only what the change is about is the agent's business.
+  const isMine = (part) => isAt(part, project) || (project.isGroup && change.parts.some(({ repo, folder }) => repo === part.repo && folder === part.folder))
   // What was there before the task belongs to the person. An agent has no business with it.
-  const loose = notOnABranch.filter((part) => !part.isFromBefore && isAt(part, project)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
+  const loose = notOnABranch.filter((part) => !part.isFromBefore && isMine(part)).map(({ repo, branch }) => `${repo} (${branch ? `on ${branch}` : 'without a branch'})`)
   return [
     'Saved. This is how it looks for the person now:\n',
-    `${changeText(change)}\n`,
+    `${changeText(change, project)}\n`,
     unknown.length > 0 && `${listed(unknown, 20)} ${unknown.length > 1 ? 'have' : 'has'} changes too, and nobody said what for. Describe ${unknown.length > 1 ? 'them' : 'it'} as well if ${unknown.length > 1 ? 'they belong' : 'it belongs'} to this.`,
     loose.length > 0 && `There's also work outside of any change, in ${listed(loose, 20)}. If it belongs to this one, move it to a branch with the same name.`
   ].filter(Boolean).join('\n').trimEnd()
