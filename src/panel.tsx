@@ -3,7 +3,7 @@
 // own controls.
 import {
   Badge, Box, Button, Callout, Collapsible, EmptyState, Heading, Link, List, ListItem, read, Row, Separator, set,
-  Skeleton, Stack, Tab, Tabs, Text, Tree, update, type TreeItem
+  Skeleton, Stack, Tab, Tabs, Text, update
 } from 'orca'
 import { Apart, Top } from './group'
 import { folds, goTo, open, openSourceControl, problem, refresh, review, reviews, show, tab, view, workspace } from './live'
@@ -136,23 +136,33 @@ function Overview({ found }: { found: View }) {
 // ---- One change ----------------------------------------------------------------------------------
 
 const STATUS_WORDS: Record<string, string> = { A: 'new', D: 'deleted', R: 'renamed', C: 'copied', undone: 'staged, then undone' }
-/** With more rows than this, a list scrolls on its own, and what's below it stays close. */
-const MOST_ROWS = 14
+/** A longer list scrolls on its own, and what's below it stays close. In pixels. */
+const HIGHEST_LIST = 400
+/** With more files than this in all of the lists together, each one gets shorter. Orca refuses a panel with too much in it. */
+const MOST_FILES = 250
 
-/** The files by folder, as a tree that a long list still fits in. */
-function treeOf(files: File[]): TreeItem[] {
-  const folders = new Map<string, File[]>()
+/** The files by folder. The ones without a folder come first, or they would look like a part of the one above them. */
+function foldersOf(files: File[]) {
+  const folders = new Map<string, File[]>([['', []]])
   for (const file of files) {
     const folder = file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')))
     folders.set(folder, [...(folders.get(folder) ?? []), file])
   }
-  const item = ({ path, status, added, removed, seen }: File): TreeItem => ({
-    key: path,
-    label: path.slice(path.lastIndexOf('/') + 1),
-    description: [STATUS_WORDS[status], added > 0 && `+${inFull(added)}`, removed > 0 && `−${inFull(removed)}`, seen === 'changed' && 'changed again'].filter(Boolean).join(' '),
-    icon: seen === 'viewed' ? 'check' : 'file'
-  })
-  return [...folders].flatMap(([folder, inside]): TreeItem[] => (folder ? [{ key: `${folder}/`, label: folder, icon: 'folder', children: inside.map(item) }] : inside.map(item)))
+  return [...folders]
+}
+
+function FileItem({ file, onPress }: { file: File; onPress: () => void }) {
+  const { path, status, added, removed, seen } = file
+  const isAgain = seen === 'changed'
+  const about = [STATUS_WORDS[status], added > 0 && `+${inFull(added)}`, removed > 0 && `−${inFull(removed)}`, isAgain && 'changed again'].filter(Boolean).join(' ')
+  return (
+    <ListItem icon={seen === 'viewed' ? 'check' : 'file'} onPress={onPress}>
+      <Row justify="between" gap="sm" wrap>
+        <Text size="sm" truncate>{path.slice(path.lastIndexOf('/') + 1)}</Text>
+        {about && <Text size="xs" tone={isAgain ? 'accent' : 'neutral'} muted={!isAgain}>{about}</Text>}
+      </Row>
+    </ListItem>
+  )
 }
 
 const OpenWorkspace = ({ root }: { root: string }) => <Button size="sm" variant="outline" onPress={() => goTo(root)}>Open workspace</Button>
@@ -161,7 +171,7 @@ const OpenWorkspace = ({ root }: { root: string }) => <Button size="sm" variant=
  * What isn't committed in a repository, or what is. A file that somebody committed and changed again is in both, each time
  * with other lines, and pressing it shows those.
  */
-function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<Way, 'loose' | 'committed'> }) {
+function Half({ part, change, way, most }: { part: Part; change: Detail; way: Extract<Way, 'loose' | 'committed'>; most: number }) {
   const { size, files, more, problem: why } = part[way]
   if (why) return <Text size="xs" tone="warning">{why}</Text>
   if (!files.length) return null
@@ -170,10 +180,8 @@ function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<
   const known = read(folds)
   const isOpen = known[key] ?? isLoose
   const fold = (what: string, isNow: boolean) => update(folds, (now) => ({ ...now, [what]: isNow }))
-  const items = treeOf(files)
-  const isFolder = (item: { key: string }) => item.key.endsWith('/')
   const isUnfolded = (folder: string) => known[`${key}\n${folder}`] ?? true
-  const show = (path: string) => void review(change, way, { part: part.id, path })
+  const rest = more + Math.max(0, files.length - most)
   const title = isLoose ? 'Not committed' : 'Committed'
   return (
     <Stack gap="xs">
@@ -184,28 +192,24 @@ function Half({ part, change, way }: { part: Part; change: Detail; way: Extract<
       </Row>
       {isOpen && (
         <Box paddingX="sm" gap="xs">
-          <Tree
-            label={`${title} in ${part.repo}`}
-            items={items}
-            // With its own record, Orca would close a folder that somebody adds later.
-            expanded={items.filter(isFolder).map((item) => item.key).filter(isUnfolded)}
-            onToggle={(item) => fold(`${key}\n${item.key}`, item.expanded)}
-            maxHeight={items.length + files.length > MOST_ROWS ? 'md' : 'none'}
-            // Orca doesn't say anything about a press on what's selected already. But somebody can want the same file again,
-            // after they went on in the review or closed it.
-            selected=""
-            onSelect={(item) => (isFolder(item) ? fold(`${key}\n${item.key}`, !isUnfolded(item.key)) : show(item.key))}
-            // Enter. It also comes after a double click, and that has opened or closed a folder already.
-            onAction={(item) => (isFolder(item) ? undefined : show(item.key))}
-          />
-          {more > 0 && <Text size="xs" muted>And {plural(more, 'more file')} in the review.</Text>}
+          {/* Not Orca's Tree: when the panel changes in the moment of a press, Orca loses the press, and that row of a Tree
+              doesn't listen anymore. */}
+          <Box maxHeight={HIGHEST_LIST} scroll="y">
+            <List label={`${title} in ${part.repo}`}>
+              {foldersOf(files.slice(0, most)).flatMap(([folder, inside]) => [
+                folder !== '' && <ListItem key={`${folder}/`} icon={isUnfolded(folder) ? 'expand' : 'next'} onPress={() => fold(`${key}\n${folder}`, !isUnfolded(folder))}><Text size="sm" muted truncate>{folder}</Text></ListItem>,
+                isUnfolded(folder) && inside.map((file) => <FileItem key={file.path} file={file} onPress={() => review(change, way, { part: part.id, path: file.path })} />)
+              ])}
+            </List>
+          </Box>
+          {rest > 0 && <Text size="xs" muted>And {plural(rest, 'more file')} in the review.</Text>}
         </Box>
       )}
     </Stack>
   )
 }
 
-function Repository({ part, change }: { part: Part; change: Detail }) {
+function Repository({ part, change, most }: { part: Part; change: Detail; most: number }) {
   return (
     <Stack gap="xs">
       <Row justify="between" gap="sm">
@@ -219,8 +223,8 @@ function Repository({ part, change }: { part: Part; change: Detail }) {
       {(!change.branch || part.where) && <Text size="xs" muted>{[!change.branch && (part.branch ?? 'No branch'), part.where].filter(Boolean).join(' · ')}</Text>}
       {part.root && !change.place && <Row><OpenWorkspace root={part.root} /></Row>}
       <Notes notes={part.notes} />
-      <Half part={part} change={change} way="loose" />
-      <Half part={part} change={change} way="committed" />
+      <Half part={part} change={change} way="loose" most={most} />
+      <Half part={part} change={change} way="committed" most={most} />
     </Stack>
   )
 }
@@ -230,6 +234,8 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
   const reading = readingOf(size)
   // Without a commit, that's the same as everything.
   const isBoth = uncommitted > 0 && parts.some(({ committed }) => committed.files.length)
+  const listed = parts.reduce((sum, { loose, committed }) => sum + loose.files.length + committed.files.length, 0)
+  const most = listed > MOST_FILES ? Math.floor(MOST_FILES / parts.length / 2) : listed
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -276,7 +282,7 @@ function OneChange({ found, change }: { found: View; change: Detail }) {
           {parts.map((part, index) => (
             <Stack key={part.id} gap="sm">
               {index > 0 && <Separator />}
-              <Repository part={part} change={change} />
+              <Repository part={part} change={change} most={most} />
             </Stack>
           ))}
         </Stack>

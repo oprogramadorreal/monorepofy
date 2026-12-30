@@ -82,13 +82,27 @@ const pressTab = (name) => window.waitFor((wanted) => {
 }, name)
 /** Presses a file in one of the lists of a change. */
 const pressFile = (list, name) => window.waitFor((label, wanted) => {
-  const tree = [...document.querySelectorAll('[aria-label]')].find((item) => item.getAttribute('aria-label') === label)
-  const found = [...(tree?.querySelectorAll('*') ?? [])].find((item) => !item.children.length && item.textContent.trim() === wanted)
+  const files = [...document.querySelectorAll('[aria-label]')].find((item) => item.getAttribute('aria-label') === label)
+  const found = [...(files?.querySelectorAll('*') ?? [])].find((item) => !item.children.length && item.textContent.trim() === wanted)
   found?.click()
   return Boolean(found)
 }, list, name).catch(async () => {
-  throw new Error(`Nobody can press ${name} in "${list}":\n${await window.run(() => document.querySelector('[role="tree"]')?.outerHTML ?? document.body.innerText)}`)
+  throw new Error(`Nobody can press ${name} in "${list}":\n${await window.run(() => document.body.innerText)}`)
 })
+/**
+ * Presses again when nothing happens, as a person would. Orca loses a press when the panel changes in the same moment. When
+ * the next one doesn't help either, something else is wrong.
+ */
+async function pressUntil(press, happens) {
+  await press()
+  try {
+    return await happens()
+  } catch (error) {
+    console.log(`A press did nothing: ${error.message.split('\n')[0]}`)
+  }
+  await press()
+  return happens()
+}
 /** The terminals in a workspace. */
 const terminalsIn = (folder) => orca('terminal', 'list', '--worktree', `path:${folder}`).terminals.map(({ handle }) => handle)
 const standIn = join(plugin, 'demo/stand-in.mjs')
@@ -239,33 +253,24 @@ test('a file that is committed and changed again has two lists to press it in, e
     const [page, panel] = await Promise.all([review, window].map((where) => where.run(() => document.body.innerText)))
     throw new Error(`The review never had ${JSON.stringify(lines)} in "${way}", only this:\n${page}\n\nAnd in the window:\n${panel}`)
   })
-  await pressFile(local, 'again.js')
-  await added('Not committed', ['export const isNew = true'])
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
   shot('local-changes.png', '--window')
   shot('change.png', '--panel', 'changes', '--width', '400')
   // Somebody can want the same file again.
-  await press('Review all changes')
-  await added('All work', ['export const route = 1', 'export const isNew = true'])
-  await pressFile(local, 'again.js')
-  await added('Not committed', ['export const isNew = true'])
-  await pressFile(committed, 'again.js')
-  await added('Committed', ['export const route = 1'])
-  await pressFile(local, 'again.js')
-  await added('Not committed', ['export const isNew = true'])
+  await pressUntil(() => press('Review all changes'), () => added('All work', ['export const route = 1', 'export const isNew = true']))
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
+  await pressUntil(() => pressFile(committed, 'again.js'), () => added('Committed', ['export const route = 1']))
+  await pressUntil(() => pressFile(local, 'again.js'), () => added('Not committed', ['export const isNew = true']))
   // Pressing a folder closes it, and opens it again.
   const shows = (isThere) => window.waitFor((label, wanted) => [...document.querySelector(`[aria-label="${label}"]`).querySelectorAll('*')].some((item) => !item.children.length && item.textContent.trim() === 'again.js') === wanted, local, isThere)
-  await pressFile(local, 'src')
-  await shows(false)
-  await pressFile(local, 'src')
-  await shows(true)
+  await pressUntil(() => pressFile(local, 'src'), () => shows(false))
+  await pressUntil(() => pressFile(local, 'src'), () => shows(true))
   // While somebody looks, an agent goes on in a new folder. That's open too.
   write(api, 'later/something.js', 'export const later = 1\n')
   await sees('something.js')
   rmSync(join(api, 'later'), { recursive: true })
-  await press('Only uncommitted (2)')
-  await added('Not committed', ['export const isNew = true'])
-  await press('Review all changes')
-  await added('All work', ['export const route = 1', 'export const isNew = true'])
+  await pressUntil(() => press('Only uncommitted (2)'), () => added('Not committed', ['export const isNew = true']))
+  await pressUntil(() => press('Review all changes'), () => added('All work', ['export const route = 1', 'export const isNew = true']))
   assert.deepEqual(review.errors, [])
   restore()
   await sees("1 file isn't in a commit yet.")
@@ -583,8 +588,7 @@ test('the buttons are for all of a group, and the others are one press away', as
   assert.equal(git(join(market, 'docs'), 'rev-parse', 'HEAD'), git(theirs, 'rev-parse', 'HEAD'))
   shot('group-repositories.png', '--panel', 'changes', '--width', '400')
   await press('web')
-  await press('Open workspace')
-  await lookFrom('web')
+  await pressUntil(() => press('Open workspace'), () => lookFrom('web'))
   // What somebody started in one of them is what all of them show.
   assert.match(request('look').job.title, /^1 updated/)
 })

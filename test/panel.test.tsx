@@ -79,6 +79,16 @@ const sees = (text: string | RegExp) => panel.find({ text }) !== null || panel.f
 /** A change in the list is a button too, and says more than its title. */
 const press = (name: string) => panel.press(panel.find({ role: 'button', text: name }) ?? panel.find({ role: 'button', text: new RegExp(`^${name} `) }) ?? { label: name })
 const isClean = () => assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+/** The lists of files that are open, and the names of the files and folders in one of them. */
+const allLists = () => panel.findAll({ type: 'List' }).filter(({ props }) => /^(Not c|C)ommitted in /.test(String(props.label)))
+const lists = () => allLists().map(({ props }) => props.label)
+const rowsIn = (list: string) => {
+  const { path } = allLists().find(({ props }) => props.label === list)!
+  return panel.findAll({ type: 'ListItem' }).filter((item) => item.path.startsWith(`${path}/`))
+}
+const nameOf = ({ text }: { text: string }) => text.trim().split(/\s/)[0]
+const namesIn = (list: string) => rowsIn(list).map(nameOf)
+const pressIn = (list: string, name: string) => panel.press(rowsIn(list).find((item) => nameOf(item) === name)!)
 
 test('goes from the list into one change and back', async () => {
   await open({ details: { two: detail('two') } })
@@ -96,27 +106,24 @@ test('opens the review at the start, or at one file', async () => {
   await open({ details: { one: detail('one') } })
   await press('Change one')
   await press('Review all changes')
-  assert.ok(!panel.find({ type: 'Tree' }) && !sees('Not committed') && !sees(/^Only uncommitted/), 'what is committed only shows when somebody wants to see it')
+  assert.ok(!lists().length && !sees('Not committed') && !sees(/^Only uncommitted/), 'what is committed only shows when somebody wants to see it')
   await press('Committed')
-  const list = { label: 'Committed in api' }
-  await panel.selectItem(list, 'src/a.ts')
-  assert.equal(panel.valueOf(list), '', 'Orca only says something about a press on what is not selected yet, and somebody can want the same file again')
+  const list = 'Committed in api'
+  // What isn't in a folder comes first. Below one, it would look like it's inside.
+  assert.deepEqual(rowsIn(list).map(({ text, props }) => [text.replace(/\s+/g, ' ').trim(), props.icon]), [['README.md +1 −1', 'check'], ['src', 'expand'], ['a.ts new +4', 'file']])
+  await pressIn(list, 'a.ts')
   // Pressing a folder opens or closes it.
-  const openIn = () => panel.find(list)?.props.expanded
-  assert.deepEqual(openIn(), ['src/'])
-  await panel.selectItem(list, 'src/')
-  assert.deepEqual(openIn(), [])
-  await panel.activateItem(list, 'src/')
-  assert.deepEqual(openIn(), [], 'a double click has done that already')
-  await panel.selectItem(list, 'src/')
-  assert.deepEqual(openIn(), ['src/'])
+  await pressIn(list, 'src')
+  assert.deepEqual(namesIn(list), ['README.md', 'src'])
+  await pressIn(list, 'src')
+  assert.deepEqual(namesIn(list), ['README.md', 'src', 'a.ts'])
   const parts = ['api\nstores\ntask:1', 'web\nstores\ntask:1']
   assert.deepEqual(asked('openReview'), [{ workspaceId: here.id, id: 'one', parts, view: 'all' }, { workspaceId: here.id, id: 'one', parts, view: 'committed', part: parts[0], path: 'src/a.ts' }])
-  // Enter
-  await panel.activateItem(list, 'src/a.ts')
+  // Somebody can want the same file again, after they went on in the review or closed it.
+  await pressIn(list, 'a.ts')
   assert.equal(asked('openReview').length, 3)
   await press('Committed')
-  assert.equal(panel.find({ type: 'Tree' }), null)
+  assert.deepEqual(lists(), [])
   isClean()
 })
 
@@ -125,16 +132,16 @@ test('tells what is not committed apart from what is, also in the same file', as
   await open({ view: { changes: [card('one', { uncommitted: 2 })] }, details: { one: detail('one', { uncommitted: 2, parts: [api, web] }) } })
   assert.ok(sees('2 not committed'), 'before somebody opens it')
   await press('Change one')
-  assert.deepEqual(panel.findAll({ type: 'Tree' }).map(({ label }) => label), ['Not committed in api', 'Not committed in web'], 'these are open already')
+  assert.deepEqual(lists(), ['Not committed in api', 'Not committed in web'], 'these are open already')
   await press('Committed')
-  await panel.selectItem({ label: 'Not committed in api' }, 'src/a.ts')
-  await panel.selectItem({ label: 'Committed in api' }, 'src/a.ts')
+  await pressIn('Not committed in api', 'a.ts')
+  await pressIn('Committed in api', 'a.ts')
   await press('Only uncommitted (2)')
   assert.deepEqual(asked('openReview').map(({ view: way, part: id, path }) => [way, id, path]), [['loose', api.id, 'src/a.ts'], ['committed', api.id, 'src/a.ts'], ['loose', undefined, undefined]])
   // Whoever closes one of them doesn't want it back when an agent writes the next file.
   await press('Not committed')
   await panel.post('changed', null)
-  assert.deepEqual(panel.findAll({ type: 'Tree' }).map(({ label }) => label), ['Committed in api', 'Not committed in web'])
+  assert.deepEqual(lists(), ['Committed in api', 'Not committed in web'])
   isClean()
 })
 
@@ -143,16 +150,25 @@ test('a folder that turns up while somebody looks is open, and one that they clo
   const world: World = { details: withFiles(file('src/a.ts', 1, 0), file('lib/b.ts', 1, 0)) }
   await open(world)
   await press('Change one')
-  const list = { label: 'Not committed in api' }
-  // What the panel says is open. The stand-in for Orca only listens to that once.
-  const isOpen = () => panel.find(list)!.props.expanded
-  assert.deepEqual(isOpen(), ['src/', 'lib/'])
-  await panel.collapse(list, 'lib/')
+  const list = 'Not committed in api'
+  assert.deepEqual(namesIn(list), ['src', 'a.ts', 'lib', 'b.ts'])
+  await pressIn(list, 'lib')
   world.details = withFiles(file('src/a.ts', 1, 0), file('lib/b.ts', 1, 0), file('test/c.ts', 1, 0))
   await panel.post('changed', null)
-  assert.deepEqual(isOpen(), ['src/', 'test/'])
-  await panel.expand(list, 'lib/')
-  assert.deepEqual(isOpen(), ['src/', 'lib/', 'test/'])
+  assert.deepEqual(namesIn(list), ['src', 'a.ts', 'lib', 'test', 'c.ts'])
+  await pressIn(list, 'lib')
+  assert.deepEqual(namesIn(list), ['src', 'a.ts', 'lib', 'b.ts', 'test', 'c.ts'])
+  isClean()
+})
+
+test('a lot of files in a lot of repositories are not too much for Orca', async () => {
+  const some = (name: string) => files(...Array.from({ length: 100 }, (_, index) => file(`src/a-long-name-for-a-folder-${index}/${name}-${index}.ts`, 1000 + index, 1000, { seen: 'changed' })))
+  const parts = Array.from({ length: 40 }, (_, index) => part(`repository-${index}`, { loose: some('loose'), committed: some('committed') }))
+  await open({ details: { one: detail('one', { uncommitted: 4000, parts }) } })
+  await press('Change one')
+  for (const item of panel.findAll({ role: 'button', text: 'Committed' })) await panel.press(item)
+  assert.equal(lists().length, 80)
+  assert.ok(namesIn('Not committed in repository-39').length > 1 && sees('And 97 more files in the review.'))
   isClean()
 })
 
