@@ -470,16 +470,23 @@ test('asks once whether a group belongs together, and somebody can change their 
   await goToRepositories()
   await press('Show separately')
   assert.deepEqual(asked('group').at(-1), { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: false })
-  world.view = { project: { name: 'api', repos: 0, isTask: false, isMultiRepo: false }, changes: [], quiet: [], group: { ...group, isTogether: false, isAsked: false, why: 'You chose to see api on its own.' } }
+  world.view = { project: { name: 'api', repos: 0, isTask: false, isMultiRepo: false }, changes: [], quiet: [], group: { ...group, isTogether: false, isAsked: false, why: 'You chose to see api without docs and web.' } }
   await panel.post('changed', null)
-  assert.ok(sees('You chose to see api on its own.') && !sees('Keep them separate'))
+  assert.ok(sees('Only one repository here') && sees('You chose to see api without docs and web.') && !sees('Keep them separate'))
+  // It's still only one when a worktree of it is inside.
+  world.view = { ...world.view, project: { name: 'api', repos: 1, isTask: false, isMultiRepo: false } }
+  await panel.post('changed', null)
+  assert.ok(sees('You chose to see api without docs and web.'))
+  await goToRepositories()
+  assert.ok(sees('You chose to see api without docs and web.'))
   await press('Show them together')
   assert.deepEqual(asked('group').at(-1), { workspaceId: here.id, id: group.id, mark: group.mark, isTogether: true })
   isClean()
 })
 
 test('a repository with others inside of it still says that it is in a group', async () => {
-  await open({ view: { project: { name: 'api', repos: 2, isTask: false, isMultiRepo: false }, group: { ...group, isTogether: false, isAsked: true, why: 'Nobody can tell.' } } })
+  const world: World = { view: { project: { name: 'api', repos: 2, isTask: false, isMultiRepo: false }, group: { ...group, isTogether: false, isAsked: true, why: 'Nobody can tell.' } } }
+  await open(world)
   assert.ok(sees('Change one') && !sees('Do these belong together?') && !sees(/you're in api/))
   await goToRepositories()
   assert.ok(sees('Pull all') && !sees('Pull all 3'))
@@ -490,5 +497,8 @@ test('a repository with others inside of it still says that it is in a group', a
   // The same is at the top of both tabs, where the way back is too.
   await press('Show with its group')
   assert.deepEqual(asked('group'), [answer, answer])
+  world.view = { ...world.view, group: { ...group, isTogether: false, isAsked: false, why: 'You chose to see api without docs and web.' } }
+  await panel.post('changed', null)
+  assert.ok(sees('You chose to see api without docs and web.') && !sees('Only one repository here'))
   isClean()
 })

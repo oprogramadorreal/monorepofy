@@ -5,12 +5,12 @@ import { isOff, sayTogether } from './live'
 import { Refresh } from './pieces'
 import type { Group, View } from './protocol'
 
-/** Nobody can tell whether they belong together, or somebody said that they don't. */
-export function Apart({ group: { mine, names, isAsked, why } }: { group: Group }) {
+/** Nobody can tell whether they belong together, or somebody said that they don't. Then there's one repository here, or there are others inside of it. */
+export function Apart({ group: { mine, names, isAsked, why }, hasOthers = false }: { group: Group; hasOthers?: boolean }) {
   return (
     <Stack gap="md">
       <Stack gap="xs">
-        <Heading level={2}>{isAsked ? 'Do these belong together?' : 'Only one repository here'}</Heading>
+        {(isAsked || !hasOthers) && <Heading level={2}>{isAsked ? 'Do these belong together?' : 'Only one repository here'}</Heading>}
         <Text size="sm" muted>{why}</Text>
       </Stack>
       {isAsked && <List label="Repositories in the group">{names.map((name) => <ListItem key={name} icon="branch" title={name} description={name === mine ? 'This workspace' : undefined} />)}</List>}
@@ -29,7 +29,7 @@ export function Apart({ group: { mine, names, isAsked, why } }: { group: Group }
 export function AlsoInGroup({ group }: { group: Group }) {
   return (
     <Collapsible title={`Also in a group with ${group.names.filter((name) => name !== group.mine).join(', ')}`}>
-      <Apart group={group} />
+      <Apart group={group} hasOthers />
     </Collapsible>
   )
 }
@@ -38,7 +38,7 @@ export function AlsoInGroup({ group }: { group: Group }) {
 function Other({ group: { isTogether, mine, names } }: { group: Group }) {
   const others = names.filter((name) => name !== mine)
   return isTogether ? (
-    <Button size="xs" variant="outline" tooltip="Each repository is on its own again, here and for agents that start from now on." disabled={isOff()} onPress={() => sayTogether(false)}>Show separately</Button>
+    <Button size="xs" variant="outline" tooltip="Each one without the others again, here and for agents that start from now on." disabled={isOff()} onPress={() => sayTogether(false)}>Show separately</Button>
   ) : (
     <Button size="xs" variant="outline" tooltip={`Together with ${others.join(', ')}, here and for your agents.`} disabled={isOff()} onPress={() => sayTogether(true)}>Show with its group</Button>
   )

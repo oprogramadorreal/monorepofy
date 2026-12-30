@@ -756,10 +756,12 @@ export async function workOn(look, { base, starts = [base], head, isCheckedOut }
 export const sinceLastCommit = async (look) => (await workOn(look, { base: look.head, head: look.head, isCheckedOut: true }))?.files ?? null
 
 async function withLoose(look, from, inCommits, loose) {
-  const isNew = new Set(loose.filter((file) => file.isNew).map(({ path }) => path))
-  let onDisk = await filesBetween(look, { from, to: null })
+  const [isNew, isConflict] = ['isNew', 'isConflict'].map((kind) => new Set(loose.filter((file) => file[kind]).map(({ path }) => path)))
+  // One with conflicts stays a file of its own next to the others that aren't committed, whatever else has its text.
+  const isApart = isConflict.size > 0 && from === look.head
+  let onDisk = await filesBetween(look, { from, to: null }, { withRenames: !isApart })
   // Git also says that a file was renamed when it's still there, but not in the index anymore.
-  if (onDisk?.some((file) => isNew.has(file.from))) onDisk = await filesBetween(look, { from, to: null }, { withRenames: false })
+  if (onDisk?.some((file) => isNew.has(file.from) || isConflict.has(file.from))) onDisk = await filesBetween(look, { from, to: null }, { withRenames: false })
   if (!onDisk) return null
   const byName = new Map(loose.map((file) => [file.path, file]))
   const names = new Set(loose.flatMap(namesOf))

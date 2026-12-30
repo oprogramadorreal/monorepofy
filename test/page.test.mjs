@@ -138,6 +138,16 @@ describe('the review page', { skip: !hasBrowser && "there's no browser on this c
     await has(['// Not ready.'])
     await press('Staged')
     await has(['// Ready.'])
+    // Who only looks at one half hasn't read the file.
+    const viewedBox = () => page.run(() => {
+      const box = [...document.querySelectorAll('.file')].find((item) => item.querySelector('.path').textContent.endsWith('src/stock.ts')).querySelector('.viewed-box input')
+      return [box.disabled, box.checked]
+    })
+    assert.deepEqual(await viewedBox(), [true, false])
+    // The list in the panel has all of its edits, so that's what pressing it there shows.
+    await demo.review({ view: 'loose', repo: 'api', path: 'src/stock.ts' })
+    await has(['// Not ready.'])
+    assert.deepEqual(await viewedBox(), [false, false])
     await press('Not staged')
     await has(['// Ready.', '// Not ready.'])
     // Somebody stages the rest, so there's nothing left to choose.

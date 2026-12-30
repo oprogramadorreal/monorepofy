@@ -288,8 +288,9 @@ class FileView {
           Object.entries(HALVES).map(([half, words]) => el('button', { type: 'button', data: { 'aria-pressed': half === this.half }, on: { click: () => this.setHalf(half) } }, words))) : '',
         this.isOpen && this.canGrow() ? el('button', { type: 'button', className: 'quiet', on: { click: () => this.setWhole(!this.isWhole) } }, this.isWhole ? 'Only the changes' : 'Whole file') : '',
         this.isOnDisk ? el('button', { type: 'button', className: 'quiet', title: 'Open this file in Orca', on: { click: () => void this.openFile() } }, 'Open') : '',
-        el('label', { className: 'viewed-box', title: 'Viewed. It comes back when the file changes again.' },
-          el('input', { type: 'checkbox', checked: seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
+        // Who only looks at one half hasn't read the file.
+        el('label', { className: 'viewed-box', title: this.half ? 'This is for all edits of the file, so go back to those first.' : 'Viewed. It comes back when the file changes again.' },
+          el('input', { type: 'checkbox', disabled: Boolean(this.half), checked: !this.half && seen === 'viewed', on: { change: ({ target }) => void this.setViewed(target.checked) } }), 'Viewed')))
   }
 
   canGrow = () => Boolean(this.patch?.hunks.length) && !['added', 'new', 'deleted'].includes(this.file.status)
@@ -350,6 +351,7 @@ class FileView {
   }
 
   setHalf(half) {
+    if (half === this.half) return
     this.half = half
     this.drawHead()
     void this.load()
@@ -519,6 +521,8 @@ function choose(item) {
 function follow({ part, path }) {
   if (!part) return true
   const file = path && [...files.values()].find((item) => item.asked.part === part && item.file.path === path)
+  // The list in the panel has all edits of it.
+  if (file) file.setHalf('')
   if (path) choose(file)
   else goTo(partElements.get(part))
   return Boolean(path ? file : partElements.has(part))
@@ -556,6 +560,7 @@ function press(event) {
     k: () => choose(list[index - 1]),
     v: () => {
       if (!current) return
+      if (current.half) return current.setHalf('')
       const isViewed = current.file.seen !== 'viewed'
       void current.setViewed(isViewed)
       if (isViewed) choose([...list.slice(index + 1), ...list.slice(0, index)].find(({ file }) => file.seen !== 'viewed'))

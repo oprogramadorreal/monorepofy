@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { outlineOf, patchFor } from '../src/review.mjs'
@@ -94,6 +95,50 @@ test('shows a file with conflicts against the branch, and not both sides at once
   const { text } = await patch('loose', 'api', 'conflicts', 'app.js')
   assert.match(text, /^@@ -1,4 \+1,8 @@$/m)
   assert.deepEqual(added({ text }), ['<<<<<<< HEAD', '=======', 'theirs', '>>>>>>> theirs'])
+})
+
+test('a file with conflicts stays one of its own, also when a new one has its text', async () => {
+  const { outline, patch } = await newReview(({ api }) => {
+    git(api, 'rm', '-q', 'app.js')
+    commit(api, {}, 'Take it out')
+    git(api, 'switch', '-qc', 'other', 'main')
+    commit(api, { 'app.js': `${APP}eleven\n` }, 'Add a line')
+    assert.throws(() => git(api, 'merge', '-q', 'login'))
+    write(api, 'copy.js', `${APP}eleven\n`)
+    git(api, 'add', 'copy.js')
+    rmSync(join(api, 'app.js'))
+  })
+  const loose = await outline('loose')
+  assert.deepEqual(listOf(loose), { view: 'loose', api: [['With conflicts', ['app.js deleted']], ['Staged', ['copy.js added']]] })
+  assert.deepEqual(loose.parts[0].groups.flatMap(({ files }) => files.map(({ note }) => note)), ['conflict', ''])
+  assert.equal((await patch('loose', 'api', 'conflicts', 'app.js')).text.split('\n').filter((line) => /^-(?!--)/.test(line)).length, 11)
+})
+
+test('the old name of a file is staged as soon as the new one is', async () => {
+  const { api, session, outline, patch } = await newReview(({ api: folder }) => {
+    git(folder, 'mv', 'app.js', 'changed.js')
+    write(folder, 'changed.js', 'quite\nanother\ntext\n')
+  })
+  assert.deepEqual(listOf(await outline('loose')), { view: 'loose', api: [['Staged', ['app.js deleted']], ['Partly staged', ['changed.js added']]] })
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'changed.js')), ['quite', 'another', 'text'])
+  assert.deepEqual(added(await patch('loose', 'api', 'partly', 'changed.js', { half: 'staged' })), [], 'only its name')
+  // Somebody makes another one with the old name. Only that isn't staged.
+  write(api, 'app.js', `${APP}eleven\n`)
+  await session.look()
+  assert.deepEqual(listOf(await outlineOf(session.found.changes[0], { view: 'loose', session })), { view: 'loose', api: [['Partly staged', ['app.js changed', 'changed.js added']]] })
+})
+
+test('who read all of the work did not read a commit that somebody took back since', async () => {
+  const { session, outline } = await newReview(({ api: folder }) => {
+    commit(folder, { 'app.js': APP.replace('one', 'committed') }, 'Change it')
+    write(folder, 'app.js', APP)
+    git(folder, 'add', 'app.js')
+  })
+  const [part] = session.found.changes[0].parts
+  const seen = async (view) => (await outline(view, { seen: stateOf })).parts[0].groups[0].files.map(({ note, seen: state }) => [note, state])
+  assert.deepEqual(await seen('all'), [['undone', 'new']])
+  await setViewed(part, part.files, true)
+  assert.deepEqual([await seen('all'), await seen('committed'), await seen('loose')], [[['undone', 'viewed']], [['', 'new']], [['', 'new']]])
 })
 
 test('shows what a pull request has, when this computer has it too', async () => {

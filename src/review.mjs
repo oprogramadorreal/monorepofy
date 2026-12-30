@@ -110,11 +110,15 @@ async function groupsOf(part, view, session) {
   return groups.includes(null) ? { groups: groups.filter(Boolean), problem: `Git can't compare the files in ${part.repo}.` } : { groups }
 }
 
-/** Adds how much of a file is ready for the next commit, as `git status` says it. With another name, it can have two lines about that. */
+/**
+ * Adds how much of a file is ready for the next commit, as `git status` says it. With another name, it can have two lines
+ * about that. And when its new name is staged, the line about that is the only one that says that the old one is gone.
+ */
 function withStage({ files }) {
   const byName = new Map(files.map((file) => [file.path, file]))
+  const byOldName = new Map(files.filter(({ from, state }) => from && state.startsWith('R')).map((file) => [file.from, { ...file, isUnstaged: false }]))
   return (file) => {
-    const lines = namesOf(file).map((name) => byName.get(name)).filter(Boolean)
+    const lines = [...namesOf(file).map((name) => byName.get(name)), byOldName.get(file.path)].filter(Boolean)
     const staged = lines.find(({ isStaged }) => isStaged)
     if (lines.some(({ isConflict }) => isConflict)) return { ...file, stage: 'conflicts' }
     if (!staged) return { ...file, stage: 'unstaged' }

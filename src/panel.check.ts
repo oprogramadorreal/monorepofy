@@ -113,7 +113,7 @@ const asGroup: Repositories = {
   ownBranch: 'order-again'
 }
 const apart = (more: Partial<Group> = {}): View => ({ ...empty, project: { ...found.project, name: 'api', repos: 0, isTask: false, isMultiRepo: false }, group: { id: 'group:work', mark: 'work', mine: 'api', names: ['api', 'docs', 'web'], isTogether: false, isAsked: true, why: "They're in one group in Orca's sidebar. That can be for one project, or for several that have nothing to do with each other. clock and notes are in the same folder and aren't in the group, so nobody can tell.", ...more } })
-const KEPT: Partial<Group> = { isAsked: false, why: "You chose to see api on its own. docs and web are in the same group in Orca's sidebar." }
+const KEPT: Partial<Group> = { isAsked: false, why: "You chose to see api without docs and web. They're in the same group in Orca's sidebar." }
 const inGroup: Detail = {
   ...early, repos: ['api', 'web', 'shared'], way: 'shared → api → web', isHere: true,
   next: next('warning', "Commit what's left in api and web", "4 files aren't in a commit yet.", { inSourceControl: true, places: [{ repo: 'api', root: '/shop/api' }, { repo: 'web', root: '/shop/web' }] }),
