@@ -136,7 +136,7 @@ export type Job = Line & {
   open: { repos: string[]; tone: Tone; text: string }[]
   fine: { repo: string; text: string }[]
   /** The ones that can work another time. */
-  failed: string[]
+  failed: { repo: string; checkout: string | null }[]
   /** Null when there's nothing to sum up. */
   summary: Summary | null
 }

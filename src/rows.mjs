@@ -61,6 +61,9 @@ function placeIn({ isGroup, group, repos }, { repo, folder }, names) {
   return { isMine, where: isWorktree && !isMine ? (names.get(folder) ?? folder) : '', root: isMine ? null : folder }
 }
 
+/** Which checkout this is about, and the branch in it. In a group, another workspace can have another one of the same repository. */
+export const checkoutOf = ({ folder, branch }) => `${folder}\n${branch ?? ''}`
+
 function rowOf(found, standing, names) {
   const { repo, mark, isUnreadable = false, branch = null, head = null, home = null, follows = null, isIts, remotes = [], fetchedAt = null } = standing
   const { work, pull } = isUnreadable ? { work: null, pull: null } : workIn(found, standing, names)
@@ -70,6 +73,7 @@ function rowOf(found, standing, names) {
     branch,
     commit: branch || !head ? null : head.slice(0, 7),
     mark,
+    checkout: checkoutOf(standing),
     home,
     isHome: Boolean(branch) && branch === home,
     follows: follows && isIts ? nameOf(follows) : null,
@@ -170,20 +174,22 @@ export function questionFor({ action, isOne = false, sure = [] }, items, { isTas
     return ask('warning', AT_WORK, 'Pulling can change files that it has read already.', { confirm: 'Pull anyway', ask: again(['agent']) })
   }
   if (action !== 'switch') return null
+  // Somebody can have said yes before there was an agent.
+  const isNews = nearby.length > 0 && !sure.includes('agent')
   if (isOne) return questionForOne(items[0], { isTask, agentsAt, nearby, sure, again })
 
   const plan = items.map((item) => ({ ...item, ...switchOf(item.standing, item.to), tone: 'neutral' }))
   const [moves, stays] = ['ready', 'stays'].map((state) => plan.filter((item) => item.state === state))
   if (!moves.length) return ask('neutral', 'No repository can switch now', '', { stays: together(stays) })
   if (moves.some(({ standing }) => agentsAt(standing.folder))) return ask('warning', AT_WORK, "It doesn't expect other branches. Wait until it's done, or switch one repository at a time.")
-  if (sure.includes('plan')) return null
+  if (sure.includes('plan') && !isNews) return null
   const [to, ...others] = new Set(moves.map((item) => item.to))
   const where = others.length ? `their ${isTask ? '' : 'main '}branches` : to
   return ask('accent', `Switch ${plural(moves.length, 'repository', 'repositories')} to ${where}?`, nearby.length ? `An agent is at work in ${listed(nearby)}. It can be at work on ${moves.length > 1 ? 'these' : 'this one'} too, and doesn't expect other branches.` : '', {
     moves: moves.map((item) => ({ repo: item.repo, text: `${item.standing.branch ?? 'No branch'} → ${item.to}` })),
     stays: together(stays),
     confirm: 'Switch',
-    ask: again(['plan'], moves)
+    ask: again(nearby.length ? ['plan', 'agent'] : ['plan'], moves)
   })
 }
 
@@ -213,11 +219,14 @@ const TONES = { done: 'success', same: 'neutral', alone: 'neutral', stays: 'warn
 export const NO_SUMMARY = { state: 'none', problem: '' }
 
 /** What the panel shows of what somebody started, while it's going on and after that. See `startJob`. */
-export function jobView({ kind, at, total, doing, results, isRunning, isStopping, isEnding, summary = null }) {
-  const only = total === 1 ? (results[0]?.repo ?? doing[0] ?? null) : null
+export function jobView({ kind, at, total, doing, results: all, isRunning, isStopping, isEnding, summary = null }) {
+  const results = all.map((result) => ({ ...result, repo: result.label ?? result.repo }))
+  const called = total === 1 ? (results[0]?.repo ?? doing[0] ?? null) : null
+  const only = called && (all[0]?.repo ?? called)
+  const failed = all.filter(({ state }) => state === 'failed').map(({ repo, checkout = null }) => ({ repo, checkout }))
   const job = { kind, at, only, isRunning, isStopping, done: results.length, total, tone: 'accent', title: '', text: '', open: [], fine: [], failed: [], summary: !isRunning && broughtBy(results).length ? (summary ?? NO_SUMMARY) : null }
-  if (isRunning) return { ...job, title: `${DOING[kind]} ${only ?? `${number(results.length)} of ${number(total)}`}`, text: isEnding ? 'Looking at them again' : only ? '' : listed(doing, 3) }
-  if (only) return { ...job, ...lineFor(kind, results[0]), failed: results[0].state === 'failed' ? [only] : [] }
+  if (isRunning) return { ...job, title: `${DOING[kind]} ${called ?? `${number(results.length)} of ${number(total)}`}`, text: isEnding ? 'Looking at them again' : only ? '' : listed(doing, 3) }
+  if (only) return { ...job, ...lineFor(kind, results[0]), failed }
 
   const by = Map.groupBy(results, ({ state }) => state)
   const words = { done: DID[kind], same: kind === 'pull' ? 'had nothing new' : `didn't have to`, alone: 'not on a remote', stays: 'skipped', failed: 'failed', unsure: 'unclear', stopped: 'not started' }
@@ -231,7 +240,7 @@ export function jobView({ kind, at, total, doing, results, isRunning, isStopping
     title: Object.keys(words).filter((state) => by.has(state)).map((state) => `${number(by.get(state).length)} ${words[state]}`).join(' · '),
     open: together(open),
     fine: (by.get('done') ?? []).filter(({ text }) => text).map(({ repo, text }) => ({ repo, text })).sort((a, b) => a.repo.localeCompare(b.repo, 'en')),
-    failed: (by.get('failed') ?? []).map(({ repo }) => repo)
+    failed
   }
 }
 

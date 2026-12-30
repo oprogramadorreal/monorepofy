@@ -16,7 +16,7 @@ const part = (repo: string, more: Partial<Part> = {}): Part => ({
   files: [{ path: 'src/a.ts', status: 'A', added: 4, removed: 0, seen: 'new', isLoose: false }, { path: 'README.md', status: 'M', added: 1, removed: 1, seen: 'viewed', isLoose: true }], moreFiles: 0, ...more
 })
 const detail = (id: string, more: Partial<Detail> = {}): Detail => ({ ...card(id), why: 'Because people say store.', reason: 'Claude described them as one change.', untouched: ['docs'], parts: [part('api'), part('web', { step: 2 })], ...more })
-const repo = (name: string, more: Partial<Repo> = {}): Repo => ({ repo: name, branch: 'main', commit: null, mark: `mark-${name}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: 1, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more })
+const repo = (name: string, more: Partial<Repo> = {}): Repo => ({ repo: name, branch: 'main', commit: null, mark: `mark-${name}`, checkout: `/code/${name}\n${more.branch ?? 'main'}`, home: 'main', isHome: true, follows: 'origin/main', notes: [], pull: null, work: null, fetchedAt: 1, whyNoPull: '', whyNoFetch: '', isMine: false, where: '', root: null, ...more })
 const everyone = [repo('api', { branch: 'stores', isHome: false, follows: 'origin/stores', work: { id: 'one', title: 'Change one' }, notes: [{ tone: 'neutral', text: '1 not pushed' }] }), repo('web', { branch: 'stores', isHome: false, follows: 'fork/stores' }), repo('docs', { notes: [{ tone: 'accent', text: '2 to pull' }] })]
 const all = (rows: Repo[] = everyone) => ({ rows, home: 'main', isTask: false, ownBranch: null, fetchedAt: 1, unfetched: 0, away: [] })
 const view = (more: Partial<View> = {}): View => ({
@@ -215,7 +215,7 @@ test('shows which branch every repository is on, and pulls all of them', async (
   assert.ok(panel.find({ label: 'Pulling 2 of 3' }))
   await press('Stop')
   assert.ok(isDisabled('Stopping') && asked('stop').length === 1)
-  world.job = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 skipped · 1 failed', text: '', open: [{ repos: ['web'], tone: 'danger', text: "Can't reach origin. Are you online?" }], fine: [{ repo: 'docs', text: '2 new commits' }], failed: ['web'] })
+  world.job = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 skipped · 1 failed', text: '', open: [{ repos: ['web'], tone: 'danger', text: "Can't reach origin. Are you online?" }], fine: [{ repo: 'docs', text: '2 new commits' }], failed: [{ repo: 'web', checkout: '/code/web\nstores' }] })
   await panel.post('progress', { workspaceId: here.id, job: world.job })
   assert.ok(sees('1 updated · 1 skipped · 1 failed') && sees("Can't reach origin. Are you online?") && !isDisabled('Pull all'))
   await press('Try again')
@@ -230,7 +230,7 @@ test('says what became of a pull only together with the rows that it is about', 
   const world: World = { job: job() }
   await open(world)
   await goToRepositories()
-  const theirs = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 failed', open: [{ repos: ['web'], tone: 'danger', text: 'No answer.' }], failed: ['web'], summary: { state: 'none', problem: '' } })
+  const theirs = job({ isRunning: false, done: 3, tone: 'warning', title: '1 updated · 1 failed', open: [{ repos: ['web'], tone: 'danger', text: 'No answer.' }], failed: [{ repo: 'web', checkout: '/code/web\nstores' }], summary: { state: 'none', problem: '' } })
   const isWaiting = () => sees('Pulling 1 of 3') && !sees('1 updated · 1 failed') && !sees('Try again') && !sees('Summarize changes') && isDisabled('Pull all')
   // The worker can't answer right now.
   world.trouble = 'Orca is busy.'
@@ -369,7 +369,7 @@ test('in one repository of a group, it says where that is, and that the buttons 
   assert.ok(sees(/· you're in api/))
   await goToRepositories()
   assert.ok(sees('This workspace') && sees('Also on stores (1)') && sees('On main (1)') && sees('in web-stores'))
-  assert.ok(sees('This is for every repository below, not only for api. Press one to do it only there.'))
+  assert.ok(sees('These buttons are for every repository below, not only for api. Press a repository to do it only there.'))
   await press('Pull all 3')
   assert.deepEqual(asked('act'), [{ workspaceId: here.id, action: 'pull', isOne: false, sure: [], repos: marks('api', 'web', 'docs') }])
   // Somebody else in the group can have started it, in another workspace.

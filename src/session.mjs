@@ -10,6 +10,7 @@ import { hasCommits, isRepository, sinceLastCommit } from './git.mjs'
 import { askCommits, askPulls, gitHubRepo, learnHosts } from './github.mjs'
 import { projectsInOrca } from './orca.mjs'
 import { isInside, isSame, keyOf } from './paths.mjs'
+import { Problem } from './problem.mjs'
 import { membersOf, placeOf, projectAt } from './project.mjs'
 import { readRepository } from './repository.mjs'
 import { standingOf, unreadable } from './standing.mjs'
@@ -89,9 +90,10 @@ export class Session {
 
   /**
    * Looks at the whole project.
-   * @param {{ from?: string, isWatched?: boolean, now?: number }} [how] `from` is the folder that somebody
+   * @param {{ from?: string, isWatched?: boolean, isSure?: boolean, now?: number }} [how] `from` is the folder that somebody
    *   has open now, which can be another one of the same project every time. With `isWatched`, somebody calls
-   *   `touch` for every file that changes, so the other repositories don't have to be read again.
+   *   `touch` for every file that changes, so the other repositories don't have to be read again. With `isSure`, a
+   *   group has to have these repositories right now: anybody can move one out of it in Orca's sidebar.
    * @returns {Promise<object>} What's there, seen from that folder.
    */
   look(how = {}) {
@@ -106,14 +108,19 @@ export class Session {
       const [projects, groups] = answer ? [false, true].map((isIt) => answer.filter(({ isGroup = false }) => isGroup === isIt)) : [this.known.projects, this.known.groups]
       /** Which of them chose a folder as one of their repositories, by `keyOf` that. */
       const members = Map.groupBy(projects.flatMap(({ id, members: chosen }) => (chosen ?? []).map((member) => ({ id, key: keyOf(member.folder) }))), ({ key }) => key)
-      this.known = { until: now + (answer ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects, groups, members, hasAnswered: Boolean(answer) || this.known.hasAnswered }
+      this.known = { until: now + (answer ? PROJECTS_ARE_FRESH_MS : ASK_ORCA_AGAIN_MS), projects, groups, members, answeredAt: answer ? now : null, hasAnswered: Boolean(answer) || this.known.hasAnswered }
     }
     return projectAt(await realpath(folder), [...this.known.projects, ...this.known.groups])
   }
 
-  async lookNow({ from = this.opened, isWatched = false, now = Date.now() }) {
+  async lookNow({ from = this.opened, isWatched = false, isSure = false, now = Date.now() }) {
     this.opens.set(keyOf(from), identityOf(from))
-    const project = await this.projectOf(from, now)
+    let project = await this.projectOf(from, now)
+    if (isSure && project.isGroup && this.known.answeredAt !== now) {
+      this.askOrcaAgain()
+      project = await this.projectOf(from, now)
+      if (this.known.answeredAt !== now) throw new Problem("Orca doesn't say right now which repositories are in this group. Try again in a moment.")
+    }
     this.opened = from
     const isEverything = !isWatched || this.isAllTouched
     const touched = new Set([...this.touched].map((path) => this.ownerOf(path)))
@@ -169,11 +176,8 @@ export class Session {
   // is about is nobody's business here. This only says that there's more to know, see `alsoIn`. Without a word from
   // Orca, nobody knows whose task it is.
 
-  /** The IDs of the other projects in Orca. A group with the same folder of its own has the same repositories. */
-  otherProjects() {
-    const groups = this.known.groups.filter(({ folder }) => !folder || !isSame(folder, this.project.folder))
-    return [...this.known.projects, ...groups].map(({ id }) => id).filter((id) => id !== this.project.id)
-  }
+  /** The IDs of the other projects in Orca. They can have the same folder as this one, and other repositories in it. */
+  otherProjects = () => [...this.known.projects, ...this.known.groups].map(({ id }) => id).filter((id) => id !== this.project.id)
 
   /**
    * Whether a place is this project's. A worktree that somebody made by hand can be in a repository that another one

@@ -62,7 +62,8 @@ function Summarize({ summary: { state } }: { summary: Summary }) {
 }
 
 function Done({ now, rows }: { now: Job; rows: Repo[] }) {
-  const again = now.kind === 'switch' ? [] : rows.filter(({ repo }) => now.failed.includes(repo))
+  // Trying again has to be about the same branch in the same folder. In a group, another workspace can show others.
+  const again = now.kind === 'switch' ? [] : rows.filter(({ repo, checkout }) => now.failed.some((item) => item.repo === repo && item.checkout === checkout))
   return (
     <Callout tone={now.tone} title={now.title}>
       <Stack gap="sm">
@@ -159,7 +160,7 @@ function Everyone({ found }: { found: View }) {
           <Button variant="outline" icon="branch" disabled={isWaiting || !others.length} onPress={() => goHome(others, false)}>{`${isTask ? 'Back' : 'Switch'} ${group && others.length ? `${others.length} ` : ''}to ${where}`}</Button>
         )}
       </Row>
-      {group && <Text size="xs" muted>{`This is for every repository below, not only for ${group.mine}. Press one to do it only there.`}</Text>}
+      {group && <Text size="xs" muted>{`These buttons are for every repository below, not only for ${group.mine}. Press a repository to do it only there.`}</Text>}
       <News rows={rows} />
       <Section title="This workspace" rows={mine} hasCount={false} />
       <Section title={`Also on ${ownBranch}`} rows={mates} hasBranch={false} />

@@ -332,23 +332,25 @@ const STILL_HERE_MS = 60_000
 /**
  * Does something in several repositories, a few at a time.
  * @param {string} kind What it is: fetch, pull or switch.
- * @param {{ repo: string, gitFolder: string, work: () => Promise<Result> }[]} items
+ * @param {{ repo: string, label?: string, checkout?: string | null, gitFolder: string, work: () => Promise<Result> }[]} items `label` is
+ *   what to call it when the name isn't enough, and `checkout` which one of its folders it is, see `checkoutOf`.
  * @param {(job: Job) => void} tell Hears about every step.
  * @param {() => Promise<unknown>} [last] What belongs to it once Git is done with all of them.
- * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, identity?: string | null, summary?: import('./protocol').Summary }} Job
+ * @typedef {{ kind: string, at: number, total: number, doing: string[], results: (Result & { repo: string, label: string, checkout: string | null })[], isRunning: boolean, isStopping: boolean, isEnding: boolean, endedAt: number | null, stop: () => void, ended: Promise<void>, identity?: string | null, summary?: import('./protocol').Summary }} Job
  * The panel's worker adds `identity`, which folder the workspace was, and `summary`, how it goes with the agent that sums it up.
  * @returns {Job} With `stop`, the ones that nobody started yet stay as they are. The others get to their end: Git doesn't
  *   clean up when somebody ends it on Windows.
  */
 export function startJob(kind, items, tell, last = async () => {}) {
   const job = { kind, at: Date.now(), total: items.length, doing: [], results: [], isRunning: true, isStopping: false, isEnding: false, endedAt: null, stop: () => void (job.isStopping = true) }
-  const one = ({ repo, gitFolder, work }) => inTurn(() => inLine(gitFolder, async () => {
-    if (job.isStopping) return job.results.push({ repo, state: 'stopped', text: '' })
-    job.doing.push(repo)
+  const one = ({ repo, label = repo, checkout = null, gitFolder, work }) => inTurn(() => inLine(gitFolder, async () => {
+    const about = { repo, label, checkout }
+    if (job.isStopping) return job.results.push({ ...about, state: 'stopped', text: '' })
+    job.doing.push(label)
     tell(job)
     const result = await work().catch(({ message }) => say('unsure', message))
-    job.doing = job.doing.filter((name) => name !== repo)
-    job.results.push({ repo, ...result })
+    job.doing = job.doing.filter((name) => name !== label)
+    job.results.push({ ...about, ...result })
     tell(job)
   }))
   const reminder = setInterval(() => tell(job), STILL_HERE_MS)

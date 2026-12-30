@@ -20,9 +20,12 @@ export function listed(names, most = 4) {
 /** The right word for one of them, or for several. */
 const are = (names, one = 'is', many = 'are') => (names.length > 1 ? many : one)
 const say = (tone, title, text = '', more = {}) => ({ tone, title, text, inSourceControl: false, places: [], links: [], ...more })
-/** Where to do it. `places` are the folders of the repositories that it's about: in a group, each one has a workspace of its own. */
+/**
+ * Where to do it. `places` are the folders of the repositories that it's about: in a group, each one has a workspace of its
+ * own. `away` are the ones that aren't checked out anywhere, see `nextIn`.
+ */
 const inSourceControl = { inSourceControl: true }
-const withPlaces = (line, parts) => ({ ...line, places: parts.filter(({ folder, isCheckedOut, place }) => folder && isCheckedOut && !place?.elsewhere).slice(0, 4).map((part) => ({ repo: nameOf(part), root: part.folder })) })
+const withPlaces = (line, parts) => ({ ...line, places: parts.filter(({ folder, isCheckedOut, place }) => folder && isCheckedOut && !place?.elsewhere).slice(0, 4).map((part) => ({ repo: nameOf(part), root: part.folder })), away: parts.filter(({ isCheckedOut }) => !isCheckedOut) })
 const onGitHub = (parts) => ({ links: parts.filter(({ pull }) => pull).slice(0, 4).map((part) => ({ label: named(part), url: part.pull.url })) })
 /** A repository can be in a change twice, when somebody goes on with another branch. What makes the difference is in `twice`. */
 export const nameOf = ({ repo, branch, pull, twice }) => (!twice ? repo : twice === 'pull' ? `${repo} #${pull.number}` : `${repo} ${branch ? `on ${branch}` : 'without a branch'}`)
@@ -493,10 +496,17 @@ export function partView(part, change, { seen, names, project = null, withFiles 
   }
 }
 
+/** The next step as the panel shows it. Orca's Source Control only knows the workspace that's open. */
+function nextIn({ away = [], places, ...next }, place, project) {
+  const isHere = next.inSourceControl && !place?.elsewhere
+  if (!project?.isGroup) return { ...next, inSourceControl: isHere, places: [] }
+  const lost = isHere && away.length ? `${listed(away.map(({ repo, branch }) => `${branch} in ${repo}`))} ${are(away, "isn't", "aren't")} checked out anywhere, so make a workspace with ${are(away, 'it', 'them')} first.` : ''
+  return { ...next, text: [next.text, lost].filter(Boolean).join(' '), inSourceControl: isHere && places.length > 0, places }
+}
+
 /** One change, in a few lines. */
 export function cardOf(change, { names, seen, now, project = null } = {}) {
   const { parts, place, isHere } = change
-  const next = nextOf(change, now)
   return {
     id: change.id,
     title: titleOf(change, names),
@@ -508,8 +518,7 @@ export function cardOf(change, { names, seen, now, project = null } = {}) {
     hasOrder: change.hasOrder,
     size: sizeOf(parts, seen),
     pulls: { all: pullsIn(parts).length, merged: pullsIn(parts).filter(({ isMerged }) => isMerged).length },
-    // Orca's Source Control only knows the workspace that's open.
-    next: { ...next, inSourceControl: next.inSourceControl && !place?.elsewhere, places: project?.isGroup ? next.places : [] },
+    next: nextIn(nextOf(change, now), place, project),
     approval: approvalOf(change, now),
     place: place?.root ? { root: place.root, name: names?.get(place.root) ?? place.name } : null,
     elsewhere: place?.elsewhere ?? null,

@@ -31,10 +31,12 @@ export async function projectAt(opened, all = [], { isQuick = false } = {}) {
   const here = task?.root ?? real
   const inside = await checkoutsIn(here)
   // Somebody can also open only one repository of a project, or a worktree of it.
-  const alone = !inside.length && isRepository(here) ? await checkoutAt(here, '') : null
+  const itself = isRepository(here) ? await checkoutAt(here, '') : null
+  const alone = inside.length ? null : itself
   const project = closest(await fittingIn(known, { task, here, inside, alone }), here, around?.project)
-  // What somebody put into the folder of a task has to do with that one, and not with a group.
-  const group = alone && !project && !around ? await groupAt(alone, all.filter(({ isGroup }) => isGroup), known, isQuick) : null
+  // What somebody put into the folder of a task has to do with that one, and not with a group. And a group says more than
+  // what else is in the folder of a repository, like a submodule.
+  const group = itself && !project && !around ? await groupAt(itself, all.filter(({ isGroup }) => isGroup), known, isQuick) : null
   if (group?.isGroup) return group
   // What somebody chose for a project is the original there, also when it's a worktree of something else.
   const isChosen = Boolean(project) && (isSame(project.folder, here) || Boolean(alone && project.members?.some((member) => isSame(member.folder, here))))
@@ -65,7 +67,7 @@ export async function projectAt(opened, all = [], { isQuick = false } = {}) {
     isTask,
     isMultiRepo: Boolean(project?.members),
     isGroup: false,
-    group,
+    group: alone && group,
     repos: repos.map((repo) => ({
       name: repo.name,
       folder: repo.folder,

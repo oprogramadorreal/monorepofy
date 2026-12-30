@@ -203,7 +203,7 @@ test('says what became of all of them, and what somebody has to look at', () => 
   const job = jobOf('pull', [['web', 'done', '3 new commits'], ['api', 'done', '1 new commit'], ['docs', 'same', 'Nothing new.'], ['lib', 'stays', '2 files not committed.'], ['mobile', 'failed', "Can't reach origin. Are you online?"], ['infra', 'failed', "Can't reach origin. Are you online?"]])
   assert.deepEqual([job.tone, job.title], ['danger', '2 updated · 1 had nothing new · 1 skipped · 2 failed'])
   assert.deepEqual(job.open, [{ repos: ['mobile', 'infra'], tone: 'danger', text: "Can't reach origin. Are you online?" }, { repos: ['lib'], tone: 'warning', text: '2 files not committed.' }])
-  assert.deepEqual([job.fine, job.failed], [[{ repo: 'api', text: '1 new commit' }, { repo: 'web', text: '3 new commits' }], ['mobile', 'infra']])
+  assert.deepEqual([job.fine, job.failed], [[{ repo: 'api', text: '1 new commit' }, { repo: 'web', text: '3 new commits' }], ['mobile', 'infra'].map((repo) => ({ repo, checkout: null }))])
   assert.deepEqual([jobOf('fetch', [['api', 'done'], ['web', 'done']])].map(({ tone, title, fine }) => [tone, title, fine]), [['success', '2 fetched', []]])
   // Nobody can say about this one that it had nothing new.
   assert.deepEqual([jobOf('pull', [['api', 'same', 'Nothing new.'], ['web', 'alone', "login isn't on a remote yet."]])].map(({ tone, title, open }) => [tone, title, open]), [['success', '1 had nothing new · 1 not on a remote', []]])
@@ -230,7 +230,7 @@ test('says what became of a single one, and how far something is', () => {
   assert.deepEqual(one('pull', [['api', 'same', 'Nothing new.']]), ['neutral', 'Nothing new for api', '', []])
   assert.deepEqual(one('pull', [['api', 'alone', "login isn't on a remote yet."]]), ['neutral', 'Nothing to pull for api', "login isn't on a remote yet.", []])
   assert.deepEqual(one('switch', [['api', 'stays', '1 file not committed.']]), ['warning', 'api stays as it is', '1 file not committed.', []])
-  assert.deepEqual(one('fetch', [['api', 'failed', "origin isn't there."]]), ['danger', "Couldn't fetch api", "origin isn't there.", ['api']])
+  assert.deepEqual(one('fetch', [['api', 'failed', "origin isn't there."]]), ['danger', "Couldn't fetch api", "origin isn't there.", [{ repo: 'api', checkout: null }]])
   assert.deepEqual(one('switch', [['api', 'unsure', 'It took more than 10 minutes.']]), ['danger', 'Look at api', 'It took more than 10 minutes.', []])
   const running = (more) => [jobOf('pull', [['api', 'done']], { total: 4, isRunning: true, ...more })].map(({ title, text, done, total }) => [title, text, done, total])[0]
   assert.deepEqual(running({ doing: ['web', 'docs'] }), ['Pulling 1 of 4', 'web and docs', 1, 4])

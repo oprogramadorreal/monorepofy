@@ -97,11 +97,13 @@ export function serve({ input, output, folder, others, patienceMs = PATIENCE_MS 
  * any of this. A single repository can be in a group with others, and only Orca knows that.
  */
 async function placeAt(folder, session, patienceMs) {
+  const projectOf = async (opened) => (await Promise.race([session.projectOf(opened).catch(() => null), sleep(patienceMs, null, { ref: false })])) ?? (await projectAt(opened))
+  // An agent can start somewhere in a repository. Without a group, what's in there is all that it's about.
   const around = repositoryAround(folder)
-  // An agent can start somewhere in it.
-  if (around && !(await reposIn(folder)).length) session.opened = around
-  const { opened } = session
-  const { here, repos, isGroup, group, folder: home } = (await Promise.race([session.projectOf(opened).catch(() => null), sleep(patienceMs, null, { ref: false })])) ?? (await projectAt(opened))
+  const inGroup = around && (await projectOf(around))
+  if (inGroup?.isGroup) session.opened = around
+  else if (around && !(await reposIn(folder)).length) return null
+  const { here, repos, isGroup, group, folder: home } = inGroup?.isGroup ? inGroup : await projectOf(folder)
   const mine = repos.filter(({ checkout }) => checkout)
   return mine.length > 1 ? { here, repos: mine, task: await readTask(here), group: isGroup ? { ...group, home } : null } : null
 }
@@ -232,8 +234,8 @@ const TOOLS = [
 /** Agents don't ask often, so each time everything is read again. */
 async function lookAgain(session, { withGitHub = true } = {}) {
   session.touchAll()
-  const { project } = await session.look()
-  // Somebody can have changed that since the agent started.
+  // Somebody can have changed a group since the agent started.
+  const { project } = await session.look({ isSure: true })
   if (!project.repos.length) throw new Problem("This repository doesn't belong to a project with several repositories anymore, so there's nothing to say about the others. The person can change that in Orca's Monorepofy panel.")
   if (withGitHub) await session.askGitHub({ isUrgent: true })
   return session.found
@@ -256,8 +258,9 @@ function checkoutsIn(session) {
   }
   const mine = project.isGroup && checkouts.get(project.group.mine)
   // Without the same name, nobody can tell whether it's the agent's work or somebody else's.
-  if (mine && !mine.isLoose) for (const [name, checkout] of checkouts) if (!checkout.isLoose && checkout.branch !== mine.branch) {
-    checkout.isUnclear = `${name} is on ${checkout.branch}, and this repository is on ${mine.branch}. If ${checkout.branch} has your work, say so with "branch". If it's somebody else's, leave it as it is, make a worktree of ${name} with the branch ${mine.branch}, and describe the change again.`
+  for (const [name, checkout] of mine ? checkouts : []) if (checkout !== mine && !checkout.isLoose && (mine.isLoose || checkout.branch !== mine.branch)) {
+    const [here, wanted] = mine.isLoose ? ["isn't on a branch for this change", 'a branch of your own'] : [`is on ${mine.branch}`, `the branch ${mine.branch}`]
+    checkout.isUnclear = `${name} is on ${checkout.branch}, and this repository ${here}. If ${checkout.branch} has your work, say so with "branch". If it's somebody else's, leave it as it is, make a worktree of ${name} with ${wanted}, and describe the change again.`
   }
   return checkouts
 }

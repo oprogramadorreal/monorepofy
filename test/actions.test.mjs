@@ -484,7 +484,7 @@ test('does many at once but one after the other in the same repository, and stop
   const job = startJob('fetch', [item('a', '/x'), item('b', '/x'), item('broken'), ...Array.from({ length: 12 }, (_, index) => item(`r${index}`))], ({ doing, results, isRunning }) => seen.push([doing.length, results.length, isRunning]), last)
   await job.ended
   assert.deepEqual([job.isRunning, job.results.length, most], [false, 15, 6])
-  assert.deepEqual(job.results.find(({ repo }) => repo === 'broken'), { repo: 'broken', state: 'unsure', text: 'No idea' })
+  assert.deepEqual(job.results.find(({ repo }) => repo === 'broken'), { repo: 'broken', label: 'broken', checkout: null, state: 'unsure', text: 'No idea' })
   assert.deepEqual([seen.length, seen.slice(-3)], [33, [[0, 15, true], 'last', [0, 15, false]]])
 
   const stopped = startJob('fetch', Array.from({ length: 20 }, (_, index) => item(`s${index}`)), () => {})

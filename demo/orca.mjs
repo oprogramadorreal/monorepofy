@@ -486,8 +486,7 @@ test('repositories that are projects of their own are one project when they are 
 
   // Orca makes a workspace of only one repository at a time. The same name makes it one change.
   const [api, web] = ['api', 'web'].map((name) => orca('worktree', 'create', '--repo', `path:${join(market, name)}`, '--name', 'gift-cards', '--no-parent', ...(name === 'api' ? ['--activate'] : [])).worktree.path)
-  const { changes: [empty], leftOut } = await lookFrom('api')
-  assert.deepEqual([empty.isHere, leftOut], [true, []])
+  assert.deepEqual((await lookFrom('api')).leftOut, [])
   commit(api, 'src/gifts.js', 'export const route = 1\n', 'Take gift cards')
   commit(web, 'src/gifts.js', 'export const field = 1\n', 'Ask for a gift card')
   const { child, send, call } = startAgent(api)
@@ -524,7 +523,7 @@ test('the buttons are for all of a group, and the others are one press away', as
   await press('Open workspace')
   await lookFrom('web')
   // What somebody started in one of them is what all of them show.
-  assert.equal(request('look').job.title, '1 updated')
+  assert.match(request('look').job.title, /^1 updated/)
 })
 
 test('when a group can be anything, it asks, and remembers the answer', async () => {
@@ -535,6 +534,7 @@ test('when a group can be anything, it asks, and remembers the answer', async ()
   orca('repo', 'add', '--path', notes)
   request('look', { isRefresh: true })
   await sees('Do these belong together?')
+  await sees('Keep them apart')
   shot('group-question.png', '--panel', 'changes', '--width', '400')
   await press('Show them together')
   await lookFrom('web')

@@ -16,7 +16,7 @@ import { Problem } from './problem.mjs'
 import { isForMe, requestView } from './requests.mjs'
 import { findFile, outlineOf, patchFor } from './review.mjs'
 import { reviewPromptFor } from './reviewing.mjs'
-import { branchRows, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
+import { branchRows, checkoutOf, jobView, NO_SUMMARY, objectionTo, questionFor, repositoriesOf } from './rows.mjs'
 import { Session } from './session.mjs'
 import { broughtBy, promptFor } from './summary.mjs'
 import { readTab, writeTab } from './tab.mjs'
@@ -92,7 +92,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
   }
 
   /** Looks at the project of a folder. Somebody else can look at the same one from another folder. */
-  async function lookFrom(folder, { isRefresh = false } = {}) {
+  async function lookFrom(folder, { isRefresh = false, isSure = false } = {}) {
     let session = sessions.find((item) => isSame(item.opened, folder) || item.hasPlace(folder))
     if (!session) {
       session = new Session(folder, { projects: cli.projectsInOrca, ...others })
@@ -105,7 +105,7 @@ export const workerWith = (cli, others = {}) => (orca) => {
       session.touchAll()
       session.askOrcaAgain()
     }
-    const found = await session.look({ from: folder, isWatched: canWatch })
+    const found = await session.look({ from: folder, isWatched: canWatch, isSure })
     tell(session, found)
     follow(session)
     return { session, found }
@@ -257,9 +257,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
   }
 
   orca.panels.handle('act', async ({ workspaceId, action, isOne, sure, repos }) => {
-    const { front } = await localWorkspace(workspaceId)
+    const { all, front } = await localWorkspace(workspaceId)
     const identity = identityOf(front.path)
-    const { session, found } = await lookFrom(front.path)
+    const { session, found } = await lookFrom(front.path, { isSure: true })
     remember(front, found)
     const { agentsAt, busy } = await agentsNow()
     // Somebody can press twice.
@@ -286,7 +286,9 @@ export const workerWith = (cli, others = {}) => (orca) => {
       switch: ({ to, remote, ...item }) => switchOne(repoOf(item.repo), item.standing, { to, remote, isSure: sure.includes('files'), objection: objection(item) })
     }[action]
     const isFine = (item) => item.standing && (action === 'fetch' || isAsSeen(item))
-    const work = items.map((item) => ({ repo: item.repo, gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
+    // All workspaces of a group show what became of it, and they can have other folders of the same repository.
+    const labelOf = (repo) => (repo?.isWorktree ? `${repo.name} in ${namesOf(all).get(repo.checkout) ?? repo.checkout}` : undefined)
+    const work = items.map((item) => ({ repo: item.repo, label: labelOf(repoOf(item.repo)), checkout: item.standing && checkoutOf(item.standing), gitFolder: item.standing?.gitFolder ?? item.repo, work: async () => (isFine(item) ? doing(item) : CHANGED) }))
     const group = found.project.isGroup ? found.project.id : null
     const tell = often(TELL_AGAIN_MS, (job) => orca.panels.post('progress', { workspaceId: front.id, group, job: jobView(job) }))
     const job = startJob(action, work, tell, async () => {

@@ -2,7 +2,7 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { canWatch } from '../src/watch.mjs'
 import { deactivate, workerWith } from '../src/worker.mjs'
-import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, orcaGroup, orcaProject, orcaProjects, pull, read, remove, write } from './helpers.mjs'
+import { commit, git, gitHub, home, isThere, leadElsewhere, manyRepos, newFolder, newRemote, newRepo, newTask, newWorktree, orcaGroup, orcaProject, orcaProjects, pull, read, remove, write } from './helpers.mjs'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -13,8 +13,8 @@ afterEach(() => worker?.deactivate())
 type Asked = { folder: string; prompt: string }
 
 /** A worker, and one of Orca's workspaces for each folder. The first one is in front. */
-async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }) } = {}) {
-  const cli = { panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => orcaProjects, openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
+async function open(paths: string[], { pulls = {}, hostId = 'local', openAgent = async (_: Asked) => ({ isAsked: true, name: 'Claude' }), projects = (): object[] | null => orcaProjects } = {}) {
+  const cli = { panelsOpened: 0, openPanel: async () => cli.panelsOpened++ < 9, projectsInOrca: async () => projects(), openAgent, agentsInOrca: async () => [], effortsOf: async () => ({ model: null, efforts: [] }) }
   const workspaces = paths.map((path, index) => ({ id: `identity:${index}`, kind: 'worktree', name: `Workspace ${index}`, path, branch: 'main', hostId }))
   const host = mockHost({
     results: {
@@ -440,6 +440,47 @@ test('what somebody starts in one workspace of a group is what all of them show'
   await ended()
   assert.deepEqual(branches(), ['main', 'main'])
   assert.deepEqual(worker.refusals, [])
+})
+
+test('trying again is about the same folder and branch, also when another workspace shows what became of it', async () => {
+  const { folder, web } = newShared()
+  const [mine, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  orcaProjects.push(...orcaGroup([mine, other], { id: 'again' }))
+  const [api, login] = [mine, other].map((repo) => newWorktree(repo, 'login'))
+  git(login, 'push', '-q', '-u', 'origin', 'login')
+  await open([api, login, other])
+  // Somebody deletes the branch on the remote, so the pull can't work.
+  git(login, 'remote', 'set-url', 'origin', `${folder}/gone`)
+  await worker.request('act', await wish('pull', null, ['web']))
+  await ended()
+  const seenFrom = async (id: string) => {
+    const { job, view } = await worker.request('look', { workspaceId: id })
+    const row = view!.repositories.rows.find(({ repo }) => repo === 'web')!
+    return [job!.title, job!.failed.map(({ checkout }) => checkout === row.checkout), row.branch]
+  }
+  assert.deepEqual(await seenFrom('identity:0'), ["Couldn't pull web in Workspace 1", [true], 'login'])
+  assert.deepEqual(await seenFrom('identity:2'), ["Couldn't pull web in Workspace 1", [false], 'main'])
+  assert.ok(web)
+})
+
+test('a button does nothing in a repository that is not in the group anymore', async () => {
+  const { folder, web } = newShared()
+  const [mine, other] = ['api', 'web'].map((name) => `${folder}/${name}`)
+  const group = orcaGroup([mine, other], { id: 'left' })
+  let answer: object[] | null = group
+  await open([mine, other], { projects: () => answer })
+  web.pushTheirs('main', { 'new.js': 'x\n' })
+  const [before, pull] = [git(other, 'rev-parse', 'HEAD'), await wish('pull')]
+  answer = []
+  await worker.request('act', pull)
+  await until(() => progress().at(-1)?.isRunning === false)
+  assert.deepEqual([git(other, 'rev-parse', 'HEAD'), (await worker.request('look', {})).view!.repositories.rows], [before, []])
+  // Without a word from Orca, nobody knows.
+  answer = group
+  assert.equal((await worker.request('look', { isRefresh: true })).view!.repositories.rows.length, 2)
+  answer = null
+  await assert.rejects(worker.request('act', await wish('pull')), /Orca doesn't say right now which repositories are in this group/)
+  assert.equal(git(other, 'rev-parse', 'HEAD'), before)
 })
 
 test('somebody can say that a group belongs together, and take it back', async () => {

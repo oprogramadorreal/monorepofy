@@ -14,7 +14,10 @@ export function Apart({ group: { mine, names, isAsked, why } }: { group: Group }
       </Stack>
       {isAsked && <List label="Repositories in the group">{names.map((name) => <ListItem key={name} icon="branch" title={name} description={name === mine ? 'This workspace' : undefined} />)}</List>}
       <Stack gap="xs">
-        <Row><Button variant={isAsked ? 'solid' : 'outline'} tone={isAsked ? 'accent' : 'neutral'} icon="layers" disabled={isOff()} onPress={() => sayTogether(true)}>Show them together</Button></Row>
+        <Row gap="sm" wrap>
+          <Button variant={isAsked ? 'solid' : 'outline'} tone={isAsked ? 'accent' : 'neutral'} icon="layers" disabled={isOff()} onPress={() => sayTogether(true)}>Show them together</Button>
+          {isAsked && <Button variant="outline" disabled={isOff()} onPress={() => sayTogether(false)}>Keep them apart</Button>}
+        </Row>
         <Text size="xs" muted>{`Then you and your agents see the work in all ${names.length} from each of them. Nothing changes in Orca, and you can take it back in the Repositories tab.`}</Text>
       </Stack>
     </Stack>
